@@ -47,7 +47,7 @@ train:
   lr: 0.0002
   mirror_p: 0.5
   objective: x0
-  out: data/ckpt/l1_m5_capacity
+  out: data/ckpt/l1_m5_capacity_2h
   sample_budget: 0.05
   sample_chunks: 2
   sample_every_steps: 1500
@@ -64,3 +64,4 @@ train:
   warmup: 500
   weight_decay: 0.01
   auto_commit: true
+  auto_commit_push: true
