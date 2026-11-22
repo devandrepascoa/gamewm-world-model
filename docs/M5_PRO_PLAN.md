@@ -141,6 +141,12 @@ steps=1 chunk 10.1 ms. That is ~60× under the 200 ms/chunk realtime budget — 
 a playable demo comfortably, and the one-hour pilot is limited by *training* throughput, not
 inference.
 
+**Measured 384/12 training speed (2026-11-22, scratch, 33.38 M params):** `s/step` ≈ 0.08
+before the aux ramp, then **~0.10–0.20 (steady ≈ 0.15)** with depth-11 aux active; 400 steps ran
+clean on MPS. Rough budgets at 0.15 s/step + ~10 % eval/save overhead: **1 h ≈ 20k steps**
+(4 evals, every 5k), **2 h ≈ 40k** (6 evals, every ~6.7k), **3 h ≈ 60k** (8 evals, every 7.5k).
+Recompute once one real routine eval is timed (the 400-step bench skips evaluation).
+
 ```bash
 cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
 # 1) inference latency (verifies MPS execution) — random-init model is fine
