@@ -37,6 +37,10 @@ Run continues toward 60k; the 30k checkpoint is the pinned decision point.
 |---|---|---|---|---|
 | 40 000 | 24.10 | 23.46 | 24.35 | 16.69 |
 | 42 500 | 24.32 | 23.49 | 24.35 | 16.63 |
+| 45 000 | 24.45 | 23.60 | 24.49 | 16.68 |
+| 47 500 | 24.43 | 23.53 | 24.52 | 16.65 |
+| 50 000 | — | — | — | — |
+| 52 500 | 24.84 | 23.66 | 24.52 | 16.58 |
 
 - render ~40k: PSNR 26.92, SSIM 0.916, LPIPS 0.030, grad 0.868
 - control ~42k: JUMP **84.6%** ✅, LEFT/RIGHT **0.0%**, dx R +2.27 (exp 29.1)
@@ -52,6 +56,15 @@ finite-LPIPS enforcement. Older numbers are not comparable.
 | `l1_sharp10` (warm-started reference) | 28.48 | 0.942 | 0.014 | 0.940 | 0.066 | 20.27 | 17.44 | 16.35 |
 | clean 20k | 25.25 | 0.873 | 0.046 | 0.732 | 0.103 | 19.64 | 18.33 | 17.58 |
 | clean 24.5k | 25.71 | 0.887 | 0.042 | 0.794 | 0.091 | 19.78 | 18.04 | 17.83 |
+
+## 5 s-objective chain (armed after 60k, all from this run's checkpoints)
+
+- 116-frame windows (5.0 s after seed), depth-24 generated-context curriculum, dose p=0.25/w=0.5
+- seam A/B (post-conv vs no-conv) from pinned 30k EMA
+- action+5 s A/B from pinned 30k EMA using v10 diverse banks (fresh-bank gate requires >=50 distinct)
+- long-horizon continuation from the 60k EMA (15k decision pilot @5e-5; extend only if 5 s free MSE improves without render/control regression)
+- evaluations: quality/LPIPS/edge, engine control (trained+fresh), free-run MSE and drift at 3 s and 5 s incl. late-5 s band h80-h100
+- 116-frame smoke verified: 678,837 valid windows, aux depth 24, 0.118 s/step, 799 MB
 
 ## Drift / 3–5 s gate at clean ~37k (15-chunk, 234 frozen val clips)
 
