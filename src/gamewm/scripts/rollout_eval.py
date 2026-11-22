@@ -138,10 +138,11 @@ def pick_clips(args, ds, need):
             sys.exit(f"clips file need={data.get('need')} != {need}; use --regen-clips")
         if data.get("split") not in (None, args.split):
             sys.exit(f"clips file split={data.get('split')} != {args.split}")
+        uniq = {(str(Path(c["file"])), int(c["start"])) for c in data["clips"]}
         clips = validate_clips(data["clips"], ds, need, args.split)
-        if len(clips) != len(data["clips"]):
+        if len(clips) != len(uniq):
             sys.exit(f"clips file invalid for split={args.split}: "
-                     f"{len(data['clips']) - len(clips)} clips failed validation")
+                     f"{len(uniq) - len(clips)} clips failed validation")
         return clips
     clips = find_clips(ds, need, per_run=args.per_run, max_runs=args.limit)
     if not clips:
@@ -397,6 +398,10 @@ def main():
     ap.add_argument("--preview", default=None)
     ap.add_argument("--clip-seed", type=int, default=0)
     args = ap.parse_args()
+    if args.per_run < 1:
+        sys.exit("--per-run must be >= 1")
+    if args.limit is not None and args.limit < 1:
+        sys.exit("--limit must be >= 1")
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
