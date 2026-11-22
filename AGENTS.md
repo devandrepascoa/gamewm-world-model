@@ -78,8 +78,8 @@ command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
   GPU-only policy applies: `python -c "import gamewm.platform as p; print(p.get_device())"` must print `mps`.
 - **Data transfer Mac ⇄ cloud:** use R2 bucket `gamewm-mac` (S3 creds above).
   Large files: upload from the laptop with the rclone `r2:` remote (multipart, no 300 MiB cap),
-  then share a **presigned link** (`rclone link r2:gamewm-mac/<key> --expire 168h`) sent in
-  chat only — never commit presigned URLs.
+  then share a **presigned link** (`rclone link r2:gamewm-mac/<key> --expire 168h`). Default is
+  chat only; the committed Mac-kit URL below is the user-approved exception.
 - **Single published key:** `gamewm_mac_kit.tar` (~297 MB: 20 train + 12 test validation-eligible
   runs, required dataset metadata, engine bank, 5 s and 10 s Mac clip manifests). Its presigned
   URL + sha256 are committed in `gamewm/docs/M5_PRO_PLAN.md` §2 (user-approved exception;
