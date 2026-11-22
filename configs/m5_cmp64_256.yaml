@@ -65,4 +65,4 @@ train:
   weight_decay: 0.01
   auto_commit: true
   auto_commit_push: true
-  auto_commit_push_every: true
+  auto_commit_push_every: false

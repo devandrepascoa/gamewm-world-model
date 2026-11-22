@@ -317,12 +317,16 @@ realtime demo will fit the 200 ms/chunk budget on the Mac.
 
 ### Fair/fast comparison run (64-frame / depth-11 recipe)
 
-`configs/m5_capacity_384_cmp64.yaml` replicates the RTX 3060 clean-60k recipe (window_extra 44,
+`configs/m5_cmp64_256.yaml` replicates the RTX 3060 clean-60k recipe (256-wide, depth 8,
+4 heads — same model as `l1_clean60k`; the 384 name was misleading) (window_extra 44,
 aux depth 11, context noise 0.3 / stale 0.1, lr 2e-4 cosine, batch 8) on the Mac subset, with
 MPS-safe settings (`fp16: false`, `workers: 2`, `preload: false`), 50k steps for a ~2 h budget,
-eval every 2500, media every 1500, auto-commit + per-eval push on. Use it to get an
+eval every 2500, media every 1500, auto-commit on and **push only at the final step**
+(per-eval pushes would add up to 4 min each to a timed run). 50k is a time-budget choice: the
+cosine schedule differs from the 60k baseline, so compare at matched updates and report the LR
+difference; with the compact Mac kit this is a same-recipe subset pilot. Use it for the
 apples-to-apples short-horizon number against `l1_clean60k`; the 116-frame/depth-24 run remains
-the long-horizon candidate.
+the separate long-horizon experiment, evaluated at the same rollout horizons.
 
 ### Results branch (do this before launching / committing)
 
