@@ -8,14 +8,14 @@ while pgrep -f "l1_clean60k" >/dev/null 2>&1; do sleep 10; done
 log "clean60k process exited"
 .venv/bin/python - <<'PY'
 import torch, sys
-k=torch.load("data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt",map_location="cpu",weights_only=False)
+k=torch.load("data/ckpt/l1_clean60k_keep30k/ckpt_0030000.pt",map_location="cpu",weights_only=False)
 assert int(k["step"])==30000, k["step"]
 f=torch.load("data/ckpt/l1_clean60k/final.pt",map_location="cpu",weights_only=False)
 assert int(f["step"])==60000, f["step"]
 print("verified pinned steps 30000 and 60000")
 PY
 C=data/ckpt/l1_clean60k
-K=data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt
+K=data/ckpt/l1_clean60k_keep30k/ckpt_0030000.pt
 log "eval 30k"; .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$K" --chunks 25 --limit 12 --out reports/quality_clean_30k.json
 .venv/bin/python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz --ckpt "$K" --out reports/engine_clean_30k.md
 .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$K" --split val --chunks 15 --clips-file reports/clips_val_15.json --out reports/rollout_clean_30k_val15.json
