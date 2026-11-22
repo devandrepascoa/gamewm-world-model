@@ -7,7 +7,7 @@ Action-conditioned world model for SuperTux level 1 (`welcome_antarctica`), 48×
 
 1. **Render properly** — coherent frames, no checkerboard/patch seams, no blurry mean-collapse.
 2. **Action-conditioned** — engine same-state bank: LEFT/RIGHT ≥ 80 %, JUMP/NOOP ≥ 80 %,
-   ≥50 eligible states, ≥ half the engine's camera-corrected displacement.
+   ≥50 eligible distinct states, ≥ half the engine's camera-corrected displacement.
 3. **Stable 3–5 s rollouts** — 3 s free MSE ≤ 0.088, 5 s ≥ 20 % better than GT-context
    control, drift ≤ 1.5×, no catastrophic meltdown.
 
@@ -15,56 +15,69 @@ Action-conditioned world model for SuperTux level 1 (`welcome_antarctica`), 48×
 
 `l1_clean60k` — from scratch, 60k steps, batch 8, 64-frame windows, depth-11 generated-context
 curriculum (start 2 500, ramp 2 000), mirror 0.5, edge loss 0.10, action dropout 0.10, t=1 25 %,
-lr 2e-4 cosine, eval every 2 500.
+lr 2e-4 cosine, eval every 2 500. **Pinned 30k EMA at `data/ckpt/l1_clean60k_keep30k/`**
+(`ckpt_0030000.pt`, `ema_030000.pt`). Run was interrupted once by a host-level kill at
+~28–29k and resumed from `last.pt` (not bit-exact; same recipe/optimizer).
 
 | step | val dB | test dB | roll5 h4 | roll5 h20 |
 |---|---|---|---|---|
 | 2 500 | 16.20 | 16.27 | 17.74 | 15.67 |
-| 5 000 | 16.40 | 16.80 | 18.65 | 15.63 |
 | 7 500 | 16.79 | 17.07 | 19.47 | 15.73 |
-| 10 000 | 18.48 | 18.71 | 20.84 | 15.86 |
-| 12 500 | 19.62 | 20.54 | 21.60 | 16.05 |
 | 15 000 | 20.31 | 21.26 | 22.09 | 16.15 |
-| 17 500 | 22.07 | 21.78 | 22.36 | 16.27 |
-| 20 000 | 21.21 | 22.14 | 22.69 | 16.38 |
+| 22 500 | 21.91 | 22.51 | 22.97 | 16.44 |
+| 25 000 | — | — | — | — |
+| 27 500 | 21.75 | 22.78 | 23.42 | 16.46 |
+| **30 000** | **22.54** | **22.84** | **23.59** | 16.57 |
 
-## Fixed-evaluator reference (12 fixed clips, 5.8 s span)
+Run continues toward 60k; the 30k checkpoint is the pinned decision point.
 
-Evaluator fixes (unit-range PSNR, LPIPS on [-1,1], shared free/reset noise) — older numbers
-are not comparable.
+## Fixed-evaluator render reference (12 fixed clips, 5.8 s span)
+
+Evaluator: unit-range PSNR, LPIPS on [-1,1], shared free/reset noise, CPU-generated fixed noise,
+finite-LPIPS enforcement. Older numbers are not comparable.
 
 | checkpoint | h1–4 PSNR | SSIM | LPIPS | grad-ratio | moving-edge | 1 s free | 3 s free | 5 s free |
 |---|---|---|---|---|---|---|---|---|
 | `l1_sharp10` (warm-started reference) | 28.48 | 0.942 | 0.014 | 0.940 | 0.066 | 20.27 | 17.44 | 16.35 |
-| clean 17k | 23.91 | 0.888 | 0.068 | 0.653 | 0.117 | 19.5 | 18.6 | 17.4 |
 | clean 20k | 25.25 | 0.873 | 0.046 | 0.732 | 0.103 | 19.64 | 18.33 | 17.58 |
+| clean 24.5k | 25.71 | 0.887 | 0.042 | 0.794 | 0.091 | 19.78 | 18.04 | 17.83 |
 
-## Control gate (cached engine bank, 58 states)
+## Control gate (cached engine bank)
 
 | checkpoint | LEFT/RIGHT | JUMP/NOOP | model dx RIGHT (expected 29.1 px) |
 |---|---|---|---|
 | clean 8k | 0.0 % | 3.8 % | +0.48 |
 | clean 20k | 0.0 % | 36.5 % | +2.89 |
+| clean 24.5k | 0.0 % | 46.2 % | +4.6 |
 | `l1_sharp10` | 0.0 % | 86.5 % | — |
 
-## Armed pipelines (laptop, detached)
+**Bank coverage issue found:** the original bank's 58 step-2 prefixes are only ~19 visually
+distinct states (`bank_audit`). Versioned `v10` banks use prefix-step 10, store settled engine
+state (`state_x/y/on_ground/vel_x`), and are audited for duplicates/overlap before use. The
+action pilots train on `l1_branch_bank_v10_distinct` (states < 48) and are confirmed on a
+**fresh disjoint bank** (prefix-start 60, step 10), requiring ≥50 distinct eligible states.
 
-1. `keep30k` watcher — pins the 30k checkpoint before rotation.
-2. `pipeline_after_60k.sh` — waits for 60k exit, verifies pinned steps, runs fixed-evaluator
-   quality + engine bank + 15-chunk drift on 30k and 60k, then seam A/B (post-conv vs
-   no-conv, 15k each, warm start 30k EMA) and evaluates both.
-3. `pipeline3_action.sh` — after seams: action-data A/B (bank-mined balanced windows,
-   2 bank slots per batch of 8, aux on 6 base slots) with held-out states ≥ 48, 15k each.
-4. `pipeline2_b16.sh` — after action: batch-16 exposure-matched branch (30k, lr 2e-4) plus
-   evals and throughput report.
+## Armed pipeline (laptop, detached)
 
-## M5 Pro (48 GB) offline pilot
+1. `keep30k` — pinned 30k checkpoint (done; `KEPT`).
+2. `pipeline_after_60k.sh` — waits for 60k exit, verifies pinned 30k/60k steps, runs fixed
+   quality + engine bank + 15-chunk drift on both, then seam A/B (post-conv vs no-conv, 15k
+   each, warm start 30k EMA) and evaluates both.
+3. `pipeline3_action.sh` — builds/audits the diverse v10 banks, trains action gen/ctl (bank
+   windows: 2 slots per batch of 8, aux on 6 base slots, held-out states), scores both on the
+   trained and fresh banks, runs quality/drift.
+4. `pipeline2_b16.sh` — batch-16 exposure-matched branch (30k, lr 2e-4) + evals + throughput.
 
-See [M5_PRO_PLAN.md](M5_PRO_PLAN.md) — codex-approved manual 1-hour capacity/patch pilot,
-GPU-only (MPS refused CPU fallback), portable validation, partial/final result commits.
+## R2 transfer (Mac M5 Pro pilot)
+
+Private bucket `gamewm-mac`; public access disabled. Files are shared via **presigned URLs in
+chat only** (never committed). Compact pilot bundle `gamewm_mac_bundle.tar` (~101 MiB: 8 train
++ 4 test runs, engine bank, frozen clip manifest) is uploaded; full dataset and
+`gamewm_mac_ckpt30k.tar` are uploaded on request. Mac plan: [M5_PRO_PLAN.md](M5_PRO_PLAN.md).
 
 ## Artifacts
 
-- checkpoints: `data/ckpt/l1_clean60k/` (pinned 30k in `data/ckpt/l1_clean60k_keep30k/`)
+- checkpoints: `data/ckpt/l1_clean60k/` (rotation), pinned `data/ckpt/l1_clean60k_keep30k/`
 - evals: `reports/` (quality JSON/MD, engine bank, rollout drift)
-- engine bank: `data/engine_bank/l1_branch_bank.npz` (58 states × 4 branches, real footage)
+- engine banks: `data/engine_bank/l1_branch_bank.npz` (legacy), `*_v10*.npz` (diverse)
+- audit: `bank_audit` script + `reports/` bank stats
