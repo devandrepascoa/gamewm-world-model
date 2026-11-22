@@ -65,28 +65,22 @@ Expected last line: `2.x.x True`.
 
 ---
 
-## 2. Data + checkpoints (one-time, ~7.5 GB) — via Cloudflare R2
+## 2. Data + checkpoints — via private Cloudflare R2 (presigned links)
 
-Everything is published in the **R2 bucket `gamewm-mac`** and downloadable over plain HTTPS
-(no WARP, no LAN, no laptop needed). Run **on the Mac**:
+The R2 bucket is **private**. Ask the 3060 side for **presigned URLs** (they are sent in chat,
+never committed). The compact pilot bundle is `gamewm_mac_bundle.tar` (~101 MB): 8 training
+runs + 4 test runs (shards/valid/actions), the cached engine bank, and the frozen clip
+manifest — enough to validate the MPS pipeline and run a short capacity pilot. The full
+dataset and the pinned 30k checkpoint are published on request (larger, slower upload).
 
 ```bash
-# clone once (adjust the path if you cloned elsewhere)
 cd ~/IdeaProjects/gamewm-world-model
-
-# dataset: data/supertux_l1_48 + data/engine_bank + reports/clips_val_15.json
-curl -fLO https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev/gamewm_mac_data.tar
-tar -xf gamewm_mac_data.tar
-
-# pinned 30k EMA checkpoint (published once the clean 60k run reaches 30k)
-curl -fLO https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev/gamewm_mac_ckpt30k.tar
-tar -xf gamewm_mac_ckpt30k.tar
-
-# integrity
-shasum -a 256 gamewm_mac_data.tar        # compare with .sha256 published next to it
+curl -fL "<presigned-url-for-gamewm_mac_bundle.tar>" -o gamewm_mac_bundle.tar
+tar -xf gamewm_mac_bundle.tar          # data/ + reports/
 ```
 
-If a URL 404s, the object is still uploading; retry in a few minutes.
+Because the bundle is a subset, treat Mac training/validation as a **plumbing + throughput +
+capacity signal**, not a quality claim; the 3060 runs remain the source of truth.
 
 Validation manifest `reports/clips_val_15.json` is now **portable**: scripts resolve
 absolute Linux paths by rebasing on the local `data/` root (fallback: matching shard

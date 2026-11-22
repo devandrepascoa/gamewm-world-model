@@ -26,7 +26,8 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
   **`~/.config/cloudflare/r2.env`**
   - bucket `gamewm-mac`, account `4c52a530606031af4f6ca06e32ca1ec5`, endpoint
     `https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com`
-  - public dev URL `https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev`
+  - **bucket is private** (public dev URL disabled): share large files with **presigned URLs**
+    (`rclone link r2:<bucket>/<key> --expire 168h`) sent privately in chat — never commit links.
   - on the laptop this is also wired as rclone remote **`r2:`** (config `~/.config/rclone/rclone.conf`)
   - **wrangler limitations**: `wrangler r2 object put` refuses files > 300 MiB → for larger
     files use **rclone against the S3 API** (multipart): `rclone copy <file> r2:<bucket>/ --s3-chunk-size 64M --s3-upload-concurrency 8 --transfers 2 --stats 20s --stats-one-line -v`
@@ -63,10 +64,9 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
 - Plan + runbook (codex-approved): `gamewm/docs/M5_PRO_PLAN.md`.
   GPU-only policy applies: `python -c "import gamewm.platform as p; print(p.get_device())"` must print `mps`.
 - **Data transfer Mac ⇄ cloud:** use R2 bucket `gamewm-mac` (S3 creds above).
-  Large files: upload from the laptop with the rclone `r2:` remote (multipart), then the Mac
-  downloads via the public dev URL, e.g.
-  `curl -fLO https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev/gamewm_mac_data.tar`
-  (single objects ≤300 MiB only matter for wrangler; rclone/S3 has no such cap).
+  Large files: upload from the laptop with the rclone `r2:` remote (multipart, no 300 MiB cap),
+  then share a **presigned link** (`rclone link r2:gamewm-mac/<key> --expire 168h`) sent in
+  chat only — never commit presigned URLs.
 - Dataset tarball object key: `gamewm_mac_data.tar` (data/supertux_l1_48 + engine_bank +
   reports/clips_val_15.json, extracted at repo root). 30k EMA checkpoint key:
   `gamewm_mac_ckpt30k.tar` (published once the clean 60k run reaches 30k).
