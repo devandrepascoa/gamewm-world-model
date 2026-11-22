@@ -236,7 +236,7 @@ def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/
                 pred = x.clamp(-1, 1).to(torch.uint8).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
                 os_psnr.append(_psnr(pred, gt))
                 # free rollout with GT actions
-                hist_t = to_model(h4)
+                hist_t = to_model(h4).to(dev)
                 cur = hist_t
                 for i in range(20):
                     act = int(ac[st + 3 + i]) & 63
