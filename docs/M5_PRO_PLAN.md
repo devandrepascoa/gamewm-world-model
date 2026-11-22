@@ -147,6 +147,14 @@ clean on MPS. Rough budgets at 0.15 s/step + ~10 % eval/save overhead: **1 h ≈
 (4 evals, every 5k), **2 h ≈ 40k** (6 evals, every ~6.7k), **3 h ≈ 60k** (8 evals, every 7.5k).
 Recompute once one real routine eval is timed (the 400-step bench skips evaluation).
 
+**GPU utilization is already saturated (powermetrics, 2026-11-22):** during training steps the
+M5 GPU reported **99.8–99.9 % active residency at 1620 MHz** (the 37–45 % samples that show up
+mid-sweep are idle gaps *between* training processes, not the step itself). Do **not** chase
+utilization — it is maxed. Remaining speed levers are per-step overhead (optional
+`train.compile`, commit `9bdbba6`) and examples/sec; if a larger batch improves examples/sec, a
+wall-clock-boxed run simply takes fewer steps for the same exposure — report **steps and
+examples** (steps × batch). Keep peak LR **2e-4** for the first batch comparison.
+
 ```bash
 cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
 # 1) inference latency (verifies MPS execution) — random-init model is fine
@@ -171,7 +179,9 @@ python -m gamewm.train --config /tmp/m5_bench.yaml --steps 400 \
 
 Use **measured end-to-end training wall time per step** on the real 384/12 config with the
 **full depth-11 auxiliary schedule** (include batch retrieval; logged `s_per_step` excludes both)
-and reserve explicit eval+save overhead. Budget formula for a target duration `T` seconds:
+and reserve explicit eval+save overhead. Runs are **boxed by wall-clock target `T`**, with
+steps derived; if batch size changes, report both steps and examples (steps x batch).
+Budget formula for a target duration `T` seconds:
 
 ```
 overhead  = measured time of one routine eval (× evals) + measured checkpoint saves
