@@ -194,10 +194,12 @@ def probe(args, dev):
         res[steps] = per
         print("=== steps", steps)
         for a in M:
-            bg = np.median([p["bg"] for p in per[a]])
+            bgs = [p["bg"] for p in per[a]]
+            bg = np.median(bgs)
             tux = [p["tux"] for p in per[a] if p["tux"] is not None]
-            print("  %-5s bg_dx median %+.2f px | tux_dx median %s (n=%d)"
-                  % (a, bg, ("%+.2f" % float(np.median(tux))) if tux else "None", len(tux)))
+            print("  %-5s bg_dx median %+.2f px | per-context %s | tux_dx median %s (n=%d)"
+                  % (a, bg, [round(float(x), 1) for x in bgs],
+                     ("%+.2f" % float(np.median(tux))) if tux else "None", len(tux)))
         if per["left"] and per["right"] and per["noop"]:
             l = np.median([p["bg"] for p in per["left"]])
             r = np.median([p["bg"] for p in per["right"]])
