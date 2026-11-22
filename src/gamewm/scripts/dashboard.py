@@ -19,8 +19,6 @@ from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-# GAMEWM_ROOT wins so the dashboard can run from a code worktree (PYTHONPATH) without a copy;
-# falls back to the repo this file lives in.
 ROOT = Path(os.environ.get("GAMEWM_ROOT") or Path(__file__).resolve().parents[3])
 CKPT = ROOT / "data" / "ckpt"
 MAX_POINTS = 1500
