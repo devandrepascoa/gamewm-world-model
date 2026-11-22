@@ -388,3 +388,34 @@ def test_resume_refuses_schedule_change_without_flag(tmp_path, monkeypatch):
     edm96_train.main(common + ["--steps", "4", "--resume", "--allow-config-change"])
     ck = torch.load(out / "last.pt", map_location="cpu", weights_only=False)
     assert ck["step"] == 4
+
+
+@needs_data
+def test_resume_parity_across_the_generated_boundary(tmp_path, monkeypatch):
+    """Resuming from the last ordinary checkpoint must reproduce the uninterrupted run.
+
+    Both runs use the same schedule (steps 4, phase_frac 0.5 -> boundary 2, gen_frac 1.0). The
+    split run is seeded from the *step-2 checkpoint of the same run*, so no schedule field changes
+    and no --allow-config-change is needed; steps 3-4 are generated-branch in both.
+    """
+    monkeypatch.setenv("GAMEWM_ALLOW_CPU", "1")
+    common = ["--device", "cpu", "--micro-batch", "1", "--grad-accum", "1", "--log-every", "1",
+              "--ckpt-every", "1", "--val-every", "1000", "--media-every", "1000",
+              "--phase-frac", "0.5", "--gen-frac", "1.0", "--steps", "4"]
+    full = tmp_path / "full"
+    split = tmp_path / "split"
+    split.mkdir()
+    edm96_train.main(common + ["--out", str(full)])
+    shutil.copy(full / "ckpt_0000002.pt", split / "last.pt")
+    edm96_train.main(common + ["--out", str(split), "--resume"])
+
+    def rows(d):
+        return {int(r["step"]): (float(r["loss"]), r["phase"], r["branch"])
+                for r in csv.DictReader(open(d / "log.csv"))}
+
+    a, b = rows(full), rows(split)
+    assert sorted(b) == [3, 4]
+    assert a[3][1] == a[4][1] == "generated" and b[3][1] == b[4][1] == "generated"
+    for step in (3, 4):
+        assert b[step][0] == pytest.approx(a[step][0], abs=1e-6), (step, a[step], b[step])
+        assert b[step][2] == a[step][2]

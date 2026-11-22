@@ -1017,6 +1017,9 @@ def main(argv=None):
     ap.add_argument("--micro-batch", type=int, default=None)
     ap.add_argument("--grad-accum", type=int, default=None)
     ap.add_argument("--lr", type=float, default=None)
+    ap.add_argument("--phase-frac", type=float, default=None,
+                    help="fraction of steps on the ordinary phase (default 0.8); the boundary is "
+                         "round(phase_frac * steps)")
     ap.add_argument("--gen-frac", type=float, default=None,
                     help="share of post-boundary updates on the generated-history branch "
                          "(default 0.25; 0.0 = ordinary-only preliminary run)")
@@ -1056,7 +1059,8 @@ def main(argv=None):
            "media_every": args.media_every, "media_horizon": args.media_horizon,
            "media_contexts": args.media_contexts,
            "media_start_mode": args.media_start_mode, "media_mixed": args.media_mixed,
-           "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac}
+           "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac,
+           "phase_frac": args.phase_frac}
     cli = {k: v for k, v in cli.items() if v is not None}
     overrides.update(cli)
     cfg = TrainConfig(**overrides)
