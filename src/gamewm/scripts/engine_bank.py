@@ -143,24 +143,38 @@ def first_branch_frame(tele, P, branch_mask, K):
 def branch_onsets(masks, states, avail, K, nframes):
     """Find/verify each branch's OWN onset from its own telemetry evidence.
 
-    Returns {"left","right","jump","noop"} or None.  Missing ticks, NaN state
-    windows, mask mismatches at a branch's own onset, skew >1 frame, or a short
-    capture (onset + K > nframes) all reject.
+    The script inserts a NOOP pause between the shared prefix and the branch, so
+    the fork is the end of the last long all-branch NOOP run.  Each branch onset
+    is the first frame at/after the fork carrying that branch's mask.  Missing
+    ticks, NaN windows, mask mismatches, skew > 2 frames or short captures reject.
     """
-    def first_mask(tag, mask, start=0):
-        idx = np.where((masks[tag] == mask) & avail[tag])[0]
-        idx = idx[idx >= start]
-        return int(idx[0]) if len(idx) else None
-    b_l = first_mask("left", MASK["left"])
-    b_j = first_mask("jump", MASK["jump"])
-    if b_l is None or b_j is None:
+    def pause_end():
+        best = None
+        run = 0
+        for i in range(nframes):
+            if all(avail[t][i] and masks[t][i] == 0 for t in BRANCHES):
+                run += 1
+                if run >= 5:
+                    best = i + 1
+            else:
+                run = 0
+        return best
+
+    fork = pause_end()
+    if fork is None or fork < 2 or fork + K > nframes:
         return None
-    start = max(1, min(b_l, b_j) - 8)
-    b_r = first_mask("right", MASK["right"], start=start)
-    if b_r is None:
-        return None
-    onsets = {"left": b_l, "right": b_r, "jump": b_j, "noop": b_l}
-    if max(onsets.values()) - min(onsets.values()) > 1:
+    onsets = {}
+    for tag in ("left", "right", "jump"):
+        idx = np.where((masks[tag] == MASK[tag]) & avail[tag])[0]
+        idx = idx[idx >= fork - 1]
+        if not len(idx):
+            return None
+        b = int(idx[0])
+        if b - fork > 2:
+            return None
+        onsets[tag] = b
+    onsets["noop"] = fork
+    if max(onsets.values()) - min(onsets.values()) > 2:
         return None
     expected = {"left": MASK["left"], "right": MASK["right"],
                 "jump": MASK["jump"], "noop": MASK["noop"]}
@@ -169,7 +183,6 @@ def branch_onsets(masks, states, avail, K, nframes):
             return None
         if not avail[tag][o] or not avail[tag][o - 1]:
             return None
-        # FULL stored window: every tick available, finite states, commanded mask
         if not bool(avail[tag][o:o + K].all()):
             return None
         if not np.isfinite(states[tag][o:o + K]).all():
