@@ -24,20 +24,51 @@ from gamewm.eval.action_observables import (
 from gamewm.platform import require_accelerator
 
 
-def _state_key(bank, i, xtol=6.0, ytol=6.0, vtol=2.0):
-    return (round(float(bank["state_x"][i]) / xtol),
-            round(float(bank["state_y"][i]) / ytol),
-            round(float(bank["on_ground"][i])),
-            round(float(bank["vel_x"][i]) / vtol))
+STATE_TOL = {"x": 4.0, "y": 4.0, "vx": 1.5}
+
+
+def _near_state(bank, i, train_xy, train_ground):
+    """Near-exact settled-state comparison (no coarse bin boundaries)."""
+    if len(train_xy) == 0:
+        return False
+    x, y = float(bank["state_x"][i]), float(bank["state_y"][i])
+    g = float(bank["on_ground"][i])
+    q = train_xy[(train_ground == g)]
+    if len(q) == 0:
+        return False
+    d2 = (q[:, 0] - x) ** 2 + (q[:, 1] - y) ** 2
+    return bool(d2.min() <= (STATE_TOL["x"] ** 2 + STATE_TOL["y"] ** 2))
 
 
 def overlap_groups(bank, train_bank):
-    """Groups of `bank` whose settled state duplicates a training-bank state."""
-    train_keys = {_state_key(train_bank, i) for i in range(int(train_bank["ctx"].shape[0]))}
+    """Groups whose settled state is (near-)identical to ANY training state."""
+    n_train = int(train_bank["ctx"].shape[0])
+    train_xy = np.stack([np.asarray(train_bank["state_x"], np.float64),
+                         np.asarray(train_bank["state_y"], np.float64)], axis=1)
+    train_ground = np.asarray(train_bank["on_ground"], np.float64)
     groups = np.asarray(bank["audit_group"], np.int64)
     overlap = sorted({int(groups[i]) for i in range(len(groups))
-                      if _state_key(bank, i) in train_keys})
-    return set(overlap), len(train_keys)
+                      if _near_state(bank, i, train_xy, train_ground)})
+    return set(overlap), n_train
+
+
+def _filtered_bank(bank, keep_rows):
+    """Materialise a row subset as an npz-backed object (positive_control needs .files)."""
+    n = int(bank["ctx"].shape[0])
+    payload = {}
+    for k in bank.files:
+        arr = np.asarray(bank[k])
+        if arr.ndim >= 1 and arr.shape[0] == n:
+            payload[k] = arr[keep_rows]
+        else:
+            payload[k] = arr
+    if "audit_group" in payload:
+        # groups keep their original ids for reporting/bootstrap
+        pass
+    f = tempfile.NamedTemporaryFile(suffix=".npz", delete=False)
+    f.close()
+    np.savez_compressed(f.name, **payload)
+    return np.load(f.name, allow_pickle=True), f.name
 
 
 def probe_rollouts(model, ctx, actions, chunks, T, dev, eps_list):
@@ -69,13 +100,35 @@ def main():
     bank = np.load(args.bank, allow_pickle=True)
     if "audit_group" not in bank.files:
         raise SystemExit("bank has no audit_group; audit it first (no certification)")
-    pc, real_rows = positive_control(bank, min_groups=args.min_groups)
+    # certification floor is hard: CLI cannot lower it below 50
+    min_groups = max(50, int(args.min_groups))
+    groups = np.asarray(bank["audit_group"], np.int64)
     excl, n_train = set(), 0
     if args.train_bank:
         train = np.load(args.train_bank, allow_pickle=True)
         excl, n_train = overlap_groups(bank, train)
+    # held-out cohort FIRST, then positive control and scoring on exactly that cohort
+    keep_rows = np.array([i for i in range(len(groups)) if int(groups[i]) not in excl],
+                         np.int64)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if len(keep_rows) == 0:
+        res0 = {"bank": args.bank, "ckpt": args.ckpt,
+                "overlap_groups": sorted(excl), "train_states": n_train,
+                "heldout_rows": 0, "gate_status": "UNEVALUATED",
+                "reason": "all held-out groups overlap the training bank"}
+        out.with_suffix(".json").write_text(json.dumps(res0, indent=1))
+        out.write_text("# Action gate v2\n\n- **UNEVALUATED**: " + res0["reason"] + "\n")
+        print(res0["reason"])
+        return
+    filtered, tmp_path = _filtered_bank(bank, keep_rows)
+    try:
+        pc, real_rows = positive_control(filtered, min_groups=min_groups)
+    finally:
+        pass
     res = {"bank": args.bank, "ckpt": args.ckpt, "positive_control": pc,
            "overlap_groups": sorted(excl), "train_states": n_train,
+           "heldout_rows": int(len(keep_rows)), "min_groups": min_groups,
            "gate_status": "UNEVALUATED", "rows": []}
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -134,14 +187,14 @@ def main():
                              real=model_obs, eligible_lr=obs.eligible_lr,
                              eligible_jump=obs.eligible_jump, lr_correct=lr,
                              jump_correct=jump))
-    if len(rows) < args.min_groups:
+    if len(rows) < min_groups:
         res["reason"] = (f"only {len(rows)} eligible groups after overlap exclusion "
-                         f"(< {args.min_groups})")
+                         f"(< {min_groups})")
         out.with_suffix(".json").write_text(json.dumps(res, indent=1))
         out.write_text(f"# Action gate v2\n\n- **UNEVALUATED**: {res['reason']}\n")
         print(res["reason"])
         return
-    decision = gate_decision(rows, pc, min_groups=args.min_groups)
+    decision = gate_decision(rows, pc, min_groups=min_groups)
     res.update({"gate_status": decision["status"], "decision": decision,
                 "states": len(rows)})
     out.with_suffix(".json").write_text(json.dumps(res, indent=1))

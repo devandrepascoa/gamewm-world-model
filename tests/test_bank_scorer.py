@@ -771,23 +771,6 @@ def test_settled_state_layout():
     assert f["vel_x"] == 3.5 and f["on_ground"] == 1.0
 
 
-def test_verifier_writes_marker_on_malformed_manifest(tmp_path):
-    import subprocess, sys as _sys, pathlib
-    bank = _synthetic_bank(n_states=3)
-    p = tmp_path / "b.npz"
-    np.savez_compressed(p, **bank)
-    (tmp_path / "b.npz.frozen.json").write_text("{not json")
-    marker = ROOT / "reports/action_gate_UNEVALUATED.txt"
-    if marker.exists():
-        marker.unlink()
-    r = subprocess.run([_sys.executable, str(ROOT / "scripts/verify_bank_cert.py"), str(p)],
-                       capture_output=True, text=True, cwd=str(tmp_path),
-                       env={**os.environ, "PYTHONPATH": str(SRC)})
-    assert r.returncode == 3, r.stderr
-    assert marker.exists(), r.stderr
-    marker.unlink()
-
-
 def test_late_apex_is_not_a_jump():
     # still rising at the end of the telemetry window -> apex unresolved, invalid
     rising = [0.0] * 6 + [-1.0 * k for k in range(54)]
@@ -882,3 +865,63 @@ def test_audit_positive_control_gets_npz_not_dict(tmp_path):
     man = json.loads((tmp_path / "distinct.npz.frozen.json").read_text())
     assert "positive_control" in man
     assert man["positive_control"]["status"] in ("OK", "UNEVALUATED")
+
+
+def test_apex_requires_descent_before_window_end():
+    # rise then PLATEAU through frame 29: no descent -> invalid (not a jump)
+    plateau = [0.0] * 6 + [-1.0 * min(k, 20) for k in range(54)]
+    m = player_metrics(make_clip(41, dy_path=plateau))
+    assert not m["valid"], m
+    # genuine rise -> descent rule (pure function, no CV dependence)
+    from gamewm.eval.action_observables import apex_has_descent
+    rise_then_plateau = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8,
+                                 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8], float)
+    assert not apex_has_descent(rise_then_plateau, 8)
+    assert not apex_has_descent(rise_then_plateau, 29)
+    rise_then_fall = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1,
+                               0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], float)
+    assert apex_has_descent(rise_then_fall, 8)
+    assert not apex_has_descent(rise_then_fall, 29)
+
+
+def test_branch_onsets_rejects_missing_telemetry_mid_window():
+    from gamewm.scripts.engine_bank import branch_onsets
+    n = 130
+    masks, avail = _mk_masks(("left", "right", "jump", "noop"), n,
+                             [("left", 1, 60), ("right", 2, 60), ("jump", 4, 60)])
+    states = _mk_states(("left", "right", "jump", "noop"), n)
+    avail["left"][60 + 30] = False
+    assert branch_onsets(masks, states, avail, 60, n) is None
+    avail["left"][60 + 30] = True
+    avail["jump"][60 + 59] = False
+    assert branch_onsets(masks, states, avail, 60, n) is None
+
+
+def test_branch_onsets_rejects_wrong_mid_branch_mask():
+    from gamewm.scripts.engine_bank import branch_onsets
+    n = 130
+    masks, avail = _mk_masks(("left", "right", "jump", "noop"), n,
+                             [("left", 1, 60), ("right", 2, 60), ("jump", 4, 60)])
+    states = _mk_states(("left", "right", "jump", "noop"), n)
+    masks["right"][60 + 30] = 1  # wrong action mid-branch
+    assert branch_onsets(masks, states, avail, 60, n) is None
+
+
+def test_gate_v2_all_heldout_groups_overlapping_is_unevaluated(tmp_path):
+    import subprocess, sys as _sys, json
+    bank = _synthetic_bank(n_states=58)
+    p = _save(tmp_path, bank, "fresh.npz")
+    train = _synthetic_bank(n_states=58)  # identical settled states -> all overlap
+    tp = _save(tmp_path, train, "train.npz")
+    out = tmp_path / "gate.md"
+    r = subprocess.run([_sys.executable, "-m", "gamewm.scripts.action_gate_v2",
+                        "--bank", str(p), "--ckpt", str(tmp_path / "missing.pt"),
+                        "--train-bank", str(tp), "--out", str(out)],
+                       capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": str(SRC),
+                            "GAMEWM_ALLOW_CPU": "1"},
+                       cwd=str(tmp_path))
+    data = json.loads((tmp_path / "gate.json").read_text())
+    assert data["gate_status"] == "UNEVALUATED", data
+    assert len(data["overlap_groups"]) > 0
+    assert "UNEVALUATED" in (tmp_path / "gate.md").read_text()

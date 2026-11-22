@@ -91,6 +91,25 @@ def _align(prev, sx, sy):
     return cv2.warpAffine(prev, m, (w, h))
 
 
+def apex_has_descent(dy, k):
+    """A real jump apex needs an interior maximum FOLLOWED by a real descent.
+
+    Rise-then-plateau, still-rising, or truncated-window apexes are rejected.
+    """
+    dy = np.asarray(dy, float)
+    if k <= 0 or k >= len(dy) - 1:
+        return False
+    if dy[k] <= dy[k - 1]:
+        return False
+    if dy[-1] > dy[-2] and dy[-1] > 0.5:   # still rising at window end
+        return False
+    tail = dy[k + 1:]
+    if len(tail) < 2:
+        return False
+    descent = float(dy[k] - tail.min())
+    return descent >= max(1.0, 0.15 * float(dy[k]))
+
+
 def world_coords(xs, ys, cam_dx, cam_dy):
     """Image position -> world position: subtract the image-content camera shift.
 
@@ -191,14 +210,7 @@ def player_metrics(frames, jump_window=JUMP_WINDOW, anchor=0):
         return out
     dy = wy_win[0] - wy_win
     k = int(np.argmax(dy))
-    # APEX must be a genuine interior local maximum; a still-rising last sample
-    # is an unresolved apex (truncated window), not a jump.
-    if k >= len(dy) - 1:
-        return out
-    rising_at_end = dy[-1] > dy[-2] and dy[-1] > 0.5
-    if rising_at_end:
-        return out
-    if k > 0 and dy[k] <= dy[k - 1]:
+    if not apex_has_descent(dy, k):
         return out
     out["peak_up"] = float(max(0.0, dy[k]))
     out["peak_idx"] = int(lo + k)

@@ -169,7 +169,12 @@ def branch_onsets(masks, states, avail, K, nframes):
             return None
         if not avail[tag][o] or not avail[tag][o - 1]:
             return None
-        if int(masks[tag][o]) != expected[tag]:
+        # FULL stored window: every tick available, finite states, commanded mask
+        if not bool(avail[tag][o:o + K].all()):
+            return None
+        if not np.isfinite(states[tag][o:o + K]).all():
+            return None
+        if not bool((masks[tag][o:o + K] == expected[tag]).all()):
             return None
         win = states[tag][o:o + 30]
         if len(win) < 5 or not np.isfinite(win).all():
