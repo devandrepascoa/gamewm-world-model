@@ -330,7 +330,7 @@ h1{font-size:18px;margin:0 0 12px}
 .grid,.charts{min-width:0}
 .charts>canvas{min-width:0;max-width:100%}
 canvas{background:#161b22;border:1px solid #30363d;border-radius:8px;width:100%;height:220px}
-#samples{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;max-width:100%}
+.mhead{font-size:12px;color:#8b949e;margin:10px 0 0 0;font-weight:600}#samples{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;max-width:100%}
 #samples a{display:inline-block;cursor:zoom-in}
 #samples img{height:84px;max-width:100%;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated}
 #samples a:hover img{border-color:#58a6ff}
@@ -368,9 +368,9 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <canvas id="ramChart" width="900" height="220"></canvas>
 <canvas id="rollChart" width="900" height="220"></canvas>
 </div>
-<div id="longs"></div>
-<div id="videos"></div>
-<div id="samples"></div>
+<h3 class="mhead">Model rollouts — 3 s (with GT comparison)</h3><div id="longs"></div>
+<h3 class="mhead">Model rollouts — 1 s and GT vs model comparisons</h3><div id="videos"></div>
+<h3 class="mhead">Frames (model)</h3><div id="samples"></div>
 <script>
 let RUNS=[], SEL=0;
 function draw(canvas, series, color, label, ymin=null, ymax=null){
@@ -498,13 +498,13 @@ function drawAll(){
     rc.fillText('no rollout metrics for this run',12,22);
   }
   const s=document.getElementById('samples');
-  const sigS=r.name+'|'+(r.media_sig||r.samples.join(','));
+  const sigS='S|'+r.name+'|'+(r.samples||[]).join(',');
   if(window.__sigS!==sigS){
     window.__sigS=sigS;
-    s.innerHTML=r.samples.map(f=>`<a href="/sample/${r.name}/${f}?t=${Date.now()}" target="_blank" rel="noopener"><img src="/sample/${r.name}/${f}?t=${Date.now()}" alt="sample ${f}"></a>`).join('');
+    s.innerHTML=r.samples.map(f=>`<figure class="longfig"><a href="/sample/${r.name}/${f}" target="_blank" rel="noopener"><img src="/sample/${r.name}/${f}" alt="sample ${f}"></a><figcaption>image ${f.replace(/\.png$/,'')}</figcaption></figure>`).join('');
   }
   const lng=document.getElementById('longs');
-  const sigL='L|'+r.name+'|'+(r.media_sig||(r.longs||[]).join(','));
+  const sigL='L|'+r.name+'|'+(r.longs||[]).join(',');
   if(window.__sigL!==sigL){
     window.__sigL=sigL;
     lng.innerHTML=(r.longs||[]).map(f=>{
@@ -514,10 +514,15 @@ function drawAll(){
     }).join('');
   }
   const vids=document.getElementById('videos');
-  const sigV='V|'+r.name+'|'+(r.media_sig||r.videos.join(','));
+  const sigV='V|'+r.name+'|'+(r.videos||[]).join(',');
   if(window.__sigV!==sigV){
     window.__sigV=sigV;
-    vids.innerHTML=r.videos.map(f=>`<video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video>`).join('');
+    vids.innerHTML=r.videos.map(f=>{
+      const isCmp = f.startsWith('compare_');
+      const parts = f.replace(/\.mp4$/,'').split('_');
+      const label = isCmp ? 'GT (left) vs model (right)' : ('model ' + parts.slice(0,2).join(' '));
+      return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${label}</figcaption></figure>`;
+    }).join('');
   }
 }
 document.getElementById('runsel').addEventListener('change', drawAll);
