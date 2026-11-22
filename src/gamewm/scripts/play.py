@@ -55,11 +55,15 @@ INTERP = "lanczos"
 
 # --- input latching (OpenCV waitKeyEx never reports key-up: only keydown + key-repeat) ---
 # Movement keys stay held while repeat keydowns keep arriving, and for HOLD_S after the
-# last keydown (so a single tap still acts for at least the next chunk). JUMP is momentary:
-# one chunk per press burst; key-repeat of the same held press cannot re-latch it, and it
-# re-arms only after a quiet gap (i.e. the key was released and pressed again).
-HOLD_S = 0.30          # movement hold window after the last keydown (s)
-JUMP_RELEASE_S = 0.25  # quiet gap that ends a jump press burst / re-arms JUMP (s)
+# last keydown. A keydown additionally guarantees its bit lands in the very next chunk mask
+# even when the chunk boundary comes later than HOLD_S (e.g. a slow inference), so taps are
+# never dropped. JUMP is momentary: one chunk per press burst, never re-latched by OS
+# key-repeat. Distinguishing a new press from repeat is the hard part: after the initial
+# ~500-660 ms delay, OS repeats arrive ~30 ms apart, so a short quiet gap proves nothing.
+# JUMP is therefore re-armed only after JUMP_REARM_S of no keydown for the jump key, chosen
+# longer than the OS initial-repeat delay (X11/GNOME default is ~0.5-0.66 s).
+HOLD_S = 0.30       # movement hold window after the last keydown (s)
+JUMP_REARM_S = 1.0  # quiet gap before a jump keydown counts as a new press (s)
 MOVE_BITS = (LEFT, RIGHT, UP, DOWN, ACTION)
 
 KEY_TO_BIT = {code: bit for codes, bit in (
@@ -76,35 +80,41 @@ class InputState:
     """Latch keydown events into the action mask for the NEXT chunk (hold-to-act).
 
     OpenCV gives us no key-up event, so:
-    - movement bits (LEFT/RIGHT/UP/DOWN/ACTION): a keydown latches the bit for the next
-      chunk and keeps it latched while repeat keydowns keep arriving, plus HOLD_S after
-      the last keydown. A tap therefore gives one (or a few) acted chunks, then releases.
+    - movement bits (LEFT/RIGHT/UP/DOWN/ACTION): a keydown guarantees the bit is applied to
+      the next chunk (even if that boundary is more than HOLD_S away) and keeps it held
+      while repeat keydowns keep arriving, plus HOLD_S after the last keydown.
     - JUMP: momentary. A keydown starts a press burst and latches JUMP for exactly one
-      chunk; further keydowns of the same still-held key (OS auto-repeat) do not re-latch
-      it. Only a genuinely new press (a quiet gap of JUMP_RELEASE_S) jumps again.
+      chunk; further keydowns of the same still-held key (OS auto-repeat) cannot re-latch
+      it. Because the first OS repeat of a held key can arrive ~500-660 ms after the
+      initial keydown, a jump keydown counts as a new press only after JUMP_REARM_S of
+      quiet (no keydown for that key).
     """
 
-    def __init__(self, hold_s=HOLD_S, jump_release_s=JUMP_RELEASE_S):
+    def __init__(self, hold_s=HOLD_S, jump_rearm_s=JUMP_REARM_S):
         self.hold_s = float(hold_s)
-        self.jump_release_s = float(jump_release_s)
+        self.jump_rearm_s = float(jump_rearm_s)
         self._held_until = {bit: float("-inf") for bit in MOVE_BITS}
+        self._move_pending = 0
         self._jump_pending = False
         self._jump_last = float("-inf")
 
     def keydown(self, bit, now):
         """Register a keydown event for action `bit` at monotonic time `now`."""
         if bit == JUMP:
-            if now - self._jump_last > self.jump_release_s:
+            if now - self._jump_last > self.jump_rearm_s:
                 self._jump_pending = True  # new press burst -> exactly one momentary jump
             self._jump_last = now
         elif bit in self._held_until:
             self._held_until[bit] = now + self.hold_s
+            # tap guarantee: apply the bit to the next chunk even if the boundary is late
+            self._move_pending |= bit
         else:
             raise ValueError(f"unknown action bit {bit!r}")
 
     def next_mask(self, now):
         """Mask to apply to the next chunk, evaluated at chunk-boundary time `now`."""
-        mask = 0
+        mask = self._move_pending  # pending taps: consumed exactly once, at this boundary
+        self._move_pending = 0
         for bit, until in self._held_until.items():
             if until > now:
                 mask |= bit
@@ -113,12 +123,20 @@ class InputState:
             self._jump_pending = False
         return mask
 
-    def reset(self):
-        """Forget all latched state (used by the 'r' generation reset)."""
+    def reset(self, now=None):
+        """Forget all latched state (used by the 'r' generation reset).
+
+        `now` also gates JUMP re-arming: a jump key that is still physically held keeps
+        emitting auto-repeats right after the reset, and with no key-up event those must
+        not be mistaken for a new press. So the first accepted jump needs a quiet gap
+        longer than JUMP_REARM_S measured from the reset.
+        """
+        now = time.monotonic() if now is None else float(now)
         for bit in MOVE_BITS:
             self._held_until[bit] = float("-inf")
+        self._move_pending = 0
         self._jump_pending = False
-        self._jump_last = float("-inf")
+        self._jump_last = now  # re-arm gate: next jump needs a quiet gap > jump_rearm_s
 
 
 def to_uint8(x):
@@ -293,7 +311,7 @@ def main():
             if restart:
                 ctx, ctx_src = init_context(cfg, dev, args.clip_file, args.start, args.seed,
                                             args.random_context)
-                inp.reset()
+                inp.reset(time.monotonic())
                 restart = False
                 i = 0
                 lat.clear()
