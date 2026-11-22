@@ -44,3 +44,30 @@ def test_denoiser_requires_five_slots():
     mask = torch.ones(2, 5, dtype=torch.bool)
     with pytest.raises(ValueError):
         d.loss_and_logs(obs, act, mask)
+
+
+def test_stability_reset_points_are_relative_to_rollout_start(monkeypatch):
+    """Resets must fire at i=32/i=64 (relative), not at absolute frame indices.
+
+    A context-amplifying stub sampler makes the free arm drift and the reset arm recover, so the
+    late-band free/reset ratio must exceed 1 and the two arms must differ.
+    """
+    import numpy as np
+    import torch
+    from gamewm.scripts import edm96_eval
+
+    def fake_sample(model, sampler, obs, act, noise_seed=None):
+        # deterministic, context dependent: repeats the last context frame with drift
+        return (obs[:, -1] * 0.9) + 0.05
+
+    monkeypatch.setattr(edm96_eval, "sample_next_frame", fake_sample)
+    rng = np.random.default_rng(0)
+    frames = rng.integers(0, 255, size=(160, 64, 96, 3), dtype=np.uint8)
+    actions = np.zeros(160, np.int64)
+    model = torch.nn.Linear(1, 1)          # only used for .parameters() device
+    start = 50                             # absolute 32/64 are behind us: only relative works
+    out = edm96_eval.run_stability(model, None, frames, actions, start, 80, 3)
+    assert out["mse_free_33_48"] > out["mse_reset_33_48"]
+    assert out["free_over_reset_33_48"] > 1.0
+    assert out["mse_free_0_16"] == out["mse_reset_0_16"]   # identical before the first reset
+    assert set(out) >= {"mse_free_65_80", "free_over_reset_65_80"}

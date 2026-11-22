@@ -37,6 +37,55 @@ def run_rollout(model, sampler, frames, actions, start, horizon, steps):
     return torch.stack(out)  # (H,3,64,96)
 
 
+STABILITY_BANDS = ((0, 16), (16, 48), (48, 80), (33, 48), (65, 80))
+STABILITY_RESETS = (32, 64)
+
+
+def run_stability(model, sampler, frames, actions, start, horizon, steps,
+                  resets=STABILITY_RESETS, bands=STABILITY_BANDS):
+    """Paired free vs teacher-forced-reset rollouts over the same GT actions.
+
+    The reset arm replaces the 4-frame history with GROUND-TRUTH frames at t in ``resets``
+    (t = 32 and t = 64 for the 5 s horizon), so the late bands 33-48 and 65-80 measure how much
+    of the late error is accumulated drift versus an unrecoverable collapse.  Returns MSE per
+    band for both arms plus the reset/free ratio (<= 1.5 required by the stability gate).
+    """
+    dev = next(model.parameters()).device
+
+    def gt_ctx(t):
+        return (torch.from_numpy(frames[t - 4:t]).float().permute(0, 3, 1, 2)[None]
+                / 127.5 - 1).to(dev)
+
+    obs_free = gt_ctx(start)
+    obs_reset = gt_ctx(start)
+    free, resets_out = [], []
+    for i in range(horizon):
+        t = start + i
+        slots = torch.from_numpy(actions[t - 5:t].astype(np.int64))[None].to(dev)
+        f = sample_next_frame(model, sampler, obs_free, slots, noise_seed=1234 + i)
+        obs_free = torch.cat([obs_free[:, 1:], f[:, None]], dim=1)
+        free.append(f[0].detach())
+        if i in resets:          # relative to the rollout start (i=32, i=64)
+            obs_reset = gt_ctx(t)
+        r = sample_next_frame(model, sampler, obs_reset, slots, noise_seed=1234 + i)
+        obs_reset = torch.cat([obs_reset[:, 1:], r[:, None]], dim=1)
+        resets_out.append(r[0].detach())
+    gt = (torch.from_numpy(frames[start:start + horizon]).float().permute(0, 3, 1, 2)
+          / 127.5 - 1)
+    gf, gr = torch.stack(free), torch.stack(resets_out)
+    gt = gt.to(gf.device)
+    out = {}
+    for lo, hi in bands:
+        if hi > horizon:
+            continue
+        mf = float(((gf[lo:hi] - gt[lo:hi]) ** 2).mean())
+        mr = float(((gr[lo:hi] - gt[lo:hi]) ** 2).mean())
+        out["mse_free_%d_%d" % (lo, hi)] = mf
+        out["mse_reset_%d_%d" % (lo, hi)] = mr
+        out["free_over_reset_%d_%d" % (lo, hi)] = mf / max(mr, 1e-12)
+    return out
+
+
 def psnr(a, b):
     mse = float(((a - b) ** 2).mean())
     return 10 * np.log10(4.0 / max(mse, 1e-12)), mse
@@ -79,6 +128,8 @@ def main():
     ap.add_argument("--n-windows", type=int, default=6)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--stability", action="store_true",
+                    help="also run paired free/reset 5 s rollouts (late-band MSE + ratio)")
     args = ap.parse_args()
     dev = torch.device(args.device if torch.cuda.is_available() or args.device == "cpu" else "cpu")
     out = Path(args.out) if args.out else (G / "reports" / ("edm96_eval_" + Path(args.ckpt).parent.name))
@@ -127,6 +178,10 @@ def main():
             p, mse = psnr(gen[:h].cpu(), gt[:h])
             row[f"cum_{int(h/16)}s_psnr"] = round(p, 3)
             row[f"cum_{int(h/16)}s_mse"] = mse
+        if args.stability:
+            st = run_stability(model, sampler, frames, acts, start, min(H, 80), args.steps)
+            row.update(st)
+            results.setdefault("stability", []).append(dict(st, name=name, start=int(start)))
         results["windows"].append(row)
         save_video(gt[:H], gen, out / f"compare_{name}.mp4", fps=16)
         picked += 1
@@ -163,6 +218,11 @@ def main():
                             "dy_sum": float(np.sum(dys)) if dys else 0.0}
         break
     results["action_diff"] = diffs
+    if results.get("stability"):
+        keys = [k for k in results["stability"][0]
+                if k.startswith(("mse_", "free_over_reset_"))]
+        results["stability_summary"] = {
+            k: float(np.mean([r[k] for r in results["stability"]])) for k in keys}
     (out / "results.json").write_text(json.dumps(results, indent=1))
     print(json.dumps({k: results[k] for k in ("step", "windows", "action_diff")}, indent=1)[:2000])
 
