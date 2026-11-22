@@ -1,73 +1,96 @@
-# LEFT/RIGHT action-control fix plan
+# LEFT/RIGHT action-control fix plan (v2, sol-reviewed constraints)
 
-## Root cause (hypothesis)
+## User goal (hard requirements)
 
-The 60k model was trained with:
-- the old engine bank: 58 states but only ~19 visually distinct, near-static/duplicate branches,
-  all four branches sliced at the LEFT onset (misaligned RIGHT/JUMP/NOOP clips);
-- chunk-level action conditioning: one 6-bit mask per 4-frame chunk, attached to the input
-  frame, with a small action MLP added to the timestep embedding;
-- a small action-data fraction (2 bank slots/batch) relative to real data.
+1. RENDER: coherent frames, no seams/checkerboard/blur; sharpness/edge/LPIPS close to GT on h1-h4
+   and 3 s rollouts.
+2. ACTION: certified engine same-state gates must pass - **LEFT/RIGHT >=80%** and
+   **JUMP/NOOP >=80%** over >=50 distinct measurable held-out state groups with >= half the
+   engine's displacement, plus a demo that visibly obeys actions.
+3. STABILITY: coherent 3-5 s free rollouts (late 3 s free MSE <=0.088; late 5 s >=20% better than
+   GT-context control; drift <=1.5x; degradation beyond 5 s acceptable).
+4. **MANDATORY LONG RUN**: at least one continuous 6-10 h training run is a required deliverable
+   (extend to multi-day if the slope is positive) - but only AFTER jump and walking visibly work.
+5. Assume the Mac/M5 pilot does not exist (3060-only decisions); new runs start only from this
+   run's checkpoints; no gate claim without the certified measurement.
 
-So the model can predict "continue the scene" without using the action (JUMP survives because it
-is the only strongly visible outcome), and LEFT/RIGHT reads as no-op. This is a training-signal
-problem first, an architecture problem second.
+## Sequencing rule
 
-## Plan (ordered; each change sol-reviewed before launch)
+**Action first, long run second.** We need JUMP and LEFT/RIGHT working (certified + demo) before
+"moving up" to the mandatory long run / scaling. The long run remains a required deliverable, but
+it is gated behind the action gates, not merely the action recipe evidence.
 
-### Phase 0 — honest measurement (hours, no retraining)
-- Finish bank round-6 -> merge `fix/bank-scorer` (standalone `action_gate_v2`, same-observable
-  player tracker, real positive control on the held-out cohort, >=50 distinct measurable groups,
-  group bootstrap, overlap exclusion).
-- Rebuild + audit the v10 banks with the fixed builder (per-branch own onsets, full-window
-  validation, group-aware train/holdout, frozen manifest optional).
-- Run `action_gate_v2` on the EXISTING 60k checkpoint: this is the honest LEFT/RIGHT/JUMP
-  baseline; no model changes needed.
-- Success: real positive control PASSES; per-probe accuracy + CI + displacement magnitudes
-  reported; no action claim without it.
+## Diagnosis (honest state)
 
-### Phase 1 — more/better action data (hours)
-- Expand the bank: raise states (e.g. 58->120 train, 60->80 fresh), denser prefix sampling
-  (prefix-step 10->6-8) to increase visually distinct states; keep 60-frame branches.
-- Add branch patterns beyond constant masks: LEFT, RIGHT, JUMP, NOOP, plus reversal
-  (hold RIGHT then LEFT), left-jump, right-jump, and stop-go; verify each branch's own onset
-  and mask at the aligned capture tick.
-- Group-aware split; exclude train groups from fresh confirmation; report distinctness counts.
-- ActionBankDataset: keep 4-branch co-sampling; raise action bank slots per batch (n_bank 2->4)
-  and ensure each batch contains matched states across actions (contrastive signal).
-- Pilot: action+5 s arm 15k from the pinned 30k EMA; measure with `action_gate_v2`.
-- Success: certified LEFT/RIGHT accuracy materially above the 60k baseline; displacement
-  magnitude >= 50% of engine on both probes.
+- JUMP works reliably in the live demo; LEFT/RIGHT does not.
+- Old measurements are withdrawn: the cached-bank scorer compared non-matching observables (real
+  engine footage failed its own gate) and the bank had ~19 visually distinct states with all
+  branches sliced at the LEFT onset.
+- The model already receives four ordered action masks per chunk (6 channels per target frame plus
+  a flattened action embedding into every DiT block), while the demo/gate often repeat one mask
+  per chunk - conditioning capacity exists, but the training signal may not force motion.
+- "~5% background-shift magnitude" mixes camera dead zone/delay/bounds/parallax with player
+  displacement; a 1-step MSE sampler can also average weak motion toward still.
+- The pinned 60k config had no action-bank mix; the old bank's role in the 60k failure is
+  unsubstantiated. Bank data only enters the action recipes (e.g. l1_act5s_*).
 
-### Phase 2 — stronger action conditioning (code, ~1 day)
-- Per-frame action conditioning: replace the single chunk mask with per-frame action signals
-  (e.g. per-frame action embedding added to frame tokens, or per-frame mask channels) so a turn
-  can start mid-chunk instead of only at chunk boundaries.
-- Auxiliary action-prediction head from the model's hidden features (predict the 6-bit mask of
-  each generated frame), small weight, to force decoding of action information.
-- Keep action dropout low (0.05-0.10) and re-tune the action MLP width if needed.
-- Pilot: 15k action+5 s from the pinned 30k EMA; measure with `action_gate_v2` + render/stability.
-- Success: LEFT/RIGHT >=80% on the certified fresh bank (>=50 distinct measurable groups) and
-  JUMP/NOOP >=80%; no render/stability regression.
+## Plan (revised order; every code/config change reviewed before launch)
 
-### Phase 3 — mandatory long run (6-10 h)
-- Launch the combined best recipe (Phase 1/2 winners + long-horizon objective strengthened:
-  higher generated-context probability/weight, full-depth draws, optionally longer windows
-  for a 7-8 s reach) for 6-10 h from this run's checkpoints only.
-- Periodic gates + pinned checkpoints; evaluate all three goals at the end.
-- If the slope is positive at 6-10 h, extend toward multi-day (WSD).
+### Step 0 - certified measurement + cheap inference diagnostic (no retraining)
+- Finish bank round-7 (NaN-bypass fix), sol approval, merge.
+- Rebuild/audit the v10 banks with the fixed builder (shared pre-fork context, per-branch own
+  onsets, full-window mask validation, group-aware split, frozen manifest; verify one-frame
+  pulse alignment a[f] -> f+1).
+- Run `action_gate_v2` on the **pinned 60k EMA**: honest JUMP/LEFT/RIGHT baseline.
+- Paired inference diagnostic on a small development cohort with identical contexts/noise:
+  LEFT, RIGHT, zero-action, swapped masks; report signed player-world displacement, screen-space
+  player motion and terrain scroll SEPARATELY; first chunk vs GT-reset chunks vs free rollout;
+  onset lag; sampler steps 1 vs 4; action-channel vs action-MLP ablation (zero each path);
+  inference guidance sweep w=0/1/2/4 on the SAME noisy input (x0_uncond + w*(x0_cond-x0_uncond)).
+- Decision: if matched-context action differences are near zero -> data/supervision problem; if
+  first chunk moves but free rollout collapses -> autoregressive feedback; if 4 steps alone fix it
+  -> sampler; keep guidance only as a stopgap if both directions gain real motion on unseen states
+  without ghosting/excess scroll/JUMP or 5 s drift regressions (and latency fits).
 
-### Fallbacks if certified LEFT/RIGHT stays low
-1. Capture more real leftward/reversal/left-jump footage (data diversity is the dominant lever).
-2. Increase action bank fraction further / train action-only phases.
-3. Strengthen conditioning: per-frame actions + action-prediction aux loss (Phase 2), larger
-   action MLP, or explicit action token per frame.
-4. Capacity (dim 384 / depth 12) only if a small ablation shows it helps; otherwise avoid.
+### Step 1 - aligned bank pilot (data fix, hours)
+- Build a small aligned pilot bank: ~120 train / 80 fresh state budgets but only a small subset for
+  the pilot; constant-action branches with verified shared pre-fork context (do not default to
+  LEFT's context), persisted actual transition masks, one-frame pulse checks at all chunk offsets.
+- `ActionBankDataset`/loader: matched group/window sampling so LEFT/RIGHT/JUMP/NOOP of the SAME
+  state land in the same batch (paired MSE under the existing objective).
+- Compare **0 vs 2 bank rows** from the same pinned EMA with matched LR/steps/generated-context.
+  Test 4/8 slots only if 2 help and render/stability hold.
+- Advance if signed LEFT and RIGHT displacement improve on paired held-out groups and median
+  direction reaches >=50% of the matched engine observable; drop if gains only on train states or
+  render/stability regress.
+
+### Step 2 - supervision/conditioning change only if Step 0/1 show masks change output but motion
+### stays weak
+- Small bank-only output-space displacement loss at t=1 (signed terrain dx on reliable textured
+  regions / calibrated player displacement) - NOT an action-prediction head.
+- If mask interventions barely change outputs: zero-mask-centered embedding gain first, then a
+  small target-local residual/FiLM ablation with equivalent init.
+- Extra action tokens / finer temporal patches only on a demonstrated within-chunk failure.
+- Drop any variant whose gain disappears in free RGB rollouts.
+
+### Step 3 - MANDATORY 6-10 h long run (required deliverable; after action gates work)
+- Best validated recipe (action working + long-horizon objective strengthened: higher
+  generated-context probability/weight, full-depth draws, optionally 136-156-frame windows for a
+  7-8 s reach), 6-10 h from this run's checkpoints only.
+- Periodic gates at pinned checkpoints (render, certified action, absolute free MSE/drift at 3 s
+  and 5 s incl. h80-h100); dashboard + thermal monitoring; resume safety.
+- Extend to multi-day only if final slope is positive and the long-run gates hold.
+
+### Fallbacks
+- More real leftward/reversal/left-jump footage; higher action-bank fraction; per-frame action
+  conditioning; capacity only if an ablation justifies it.
+- If action gates still cannot pass, keep the mandatory long run scheduled with the best available
+  recipe (it is a separate deliverable) but do not claim action success.
 
 ## Measurement rules
-- No accuracy claim without `action_gate_v2` gate_status=EVALUATED, real positive control PASS,
-  >=50 distinct measurable held-out groups per probe, group bootstrap CIs, and displacement
-  magnitudes vs the engine.
-- Keep the old withdrawn numbers withdrawn; report the 60k baseline first, then each phase's
-  delta with the same bank/manifest.
-- Demo evidence (paired LEFT/RIGHT and JUMP/NOOP clips) is re-run after each phase.
+- No claim without `action_gate_v2` gate_status=EVALUATED, real positive control PASS on the
+  held-out cohort, >=50 distinct measurable groups per probe after exclusions, group bootstrap,
+  model tracking failures counted as failures, frozen bank/noise manifests, and a preregistered
+  magnitude criterion reported separately from accuracy.
+- Withdrawn numbers stay withdrawn; report paired deltas on dev cohort, final claim on untouched
+  confirmation; re-run demo evidence after each step.
