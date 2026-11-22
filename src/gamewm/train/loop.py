@@ -394,6 +394,7 @@ def train(cfg, resume=False, stop_at=None):
         dedup_threshold=float(tn.get("dedup_threshold", 0.3)),
         dedup_factor=float(tn.get("dedup_factor", 0.5)),
         preload_shards=bool(dn.get("preload", False)),
+        extra=int(dn.get("window_extra", 0)),
     )
     print("train dataset:", ds.stats())
 
@@ -401,12 +402,14 @@ def train(cfg, resume=False, stop_at=None):
         dn["shards"], context=C, target=T, files_split="train",
         valid_root=dn.get("valid"), valid_split="val",
         actions_root=dn.get("actions"), use_event_weights=False, use_dedup=False,
+        extra=int(dn.get("window_extra", 0)),
     )
     print("val dataset:", val.stats())
     test = WindowDataset(
         dn["shards"], context=C, target=T, files_split="test",
         valid_root=dn.get("valid"), valid_split="test",
         actions_root=dn.get("actions"), use_event_weights=False, use_dedup=False,
+        extra=int(dn.get("window_extra", 0)),
     )
     print("test dataset:", test.stats())
 
@@ -445,6 +448,12 @@ def train(cfg, resume=False, stop_at=None):
     opt = torch.optim.AdamW(model.parameters(), lr=tn["lr"],
                             weight_decay=tn["weight_decay"], betas=(0.9, 0.95))
     scaler = torch.amp.GradScaler("cuda", enabled=bool(tn["fp16"]) and dev.type == "cuda")
+    init_from = cfg.get("init_from")
+    if init_from and Path(init_from).exists() and not resume:
+        ic = torch.load(init_from, map_location="cpu", weights_only=False)
+        sd = ic.get("ema") or ic.get("model")
+        model.load_state_dict(sd)
+        print(f"init from {init_from} (step {ic.get('step')})")
     ema = EMA(model, tn["ema"])
 
     if resume and ckpt.exists():
@@ -475,10 +484,12 @@ def train(cfg, resume=False, stop_at=None):
 
     # fixed val tensors
     val_x, val_act = _val_batch(val, tn.get("val_limit", 64), dev)
+    val_x, val_act = val_x[:, :, :C + T], val_act[:, :C + T]
     val_ctx = val_x[:, :, :C]
     val_gt = val_x[:, :, C:]
     val_act_t = target_actions(val_act, C, T)
     test_x, test_act = _val_batch(test, tn.get("test_limit", 32), dev)
+    test_x, test_act = test_x[:, :, :C + T], test_act[:, :C + T]
     test_ctx = test_x[:, :, :C]
     test_gt = test_x[:, :, C:]
     test_act_t = target_actions(test_act, C, T)
@@ -550,7 +561,9 @@ def train(cfg, resume=False, stop_at=None):
             frames, act = batch
             frames = frames.to(dev, non_blocking=True)
             act = act.to(dev, non_blocking=True)
-            ctx, tgt = frames[:, :, :C], frames[:, :, C:]
+            win = frames.shape[2]
+            extra = win - (C + T)
+            ctx, gt1 = frames[:, :, :C], frames[:, :, C:C + T]
 
             # context corruption to reduce exposure bias
             if ctx_noise_p > 0.0:
@@ -561,7 +574,8 @@ def train(cfg, resume=False, stop_at=None):
                 ctx = ctx * (1 - m) + ctx[:, :, -2:-1].expand_as(ctx) * m
 
             t = torch.rand(frames.shape[0], device=dev)
-            noisy, x0_target = corrupt(tgt, t)
+            noisy, x0_target = corrupt(gt1, t)
+            n_frames = C + T
             inp = torch.cat([ctx, noisy], dim=2)
 
             a_t = target_actions(act, C, T)  # mask logged at f drives f -> f+1
@@ -577,7 +591,7 @@ def train(cfg, resume=False, stop_at=None):
             if int(cfg["model"].get("in_ch", 3)) > 3:
                 chan = b_chan.permute(0, 2, 1)[:, :, :, None, None].expand(
                     -1, -1, -1, frames.shape[-2], frames.shape[-1])
-                cond = torch.zeros(frames.shape[0], 6, frames.shape[2],
+                cond = torch.zeros(frames.shape[0], 6, n_frames,
                                    frames.shape[-2], frames.shape[-1], device=dev)
                 cond[:, :, C:] = chan
                 inp = torch.cat([inp, cond], dim=1)
@@ -585,6 +599,41 @@ def train(cfg, resume=False, stop_at=None):
             with torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
                 pred = model(inp, t, grad_ckpt=grad_ckpt, act=bits_model)[:, :, -T:]
                 loss = F.mse_loss(pred.float(), x0_target.float())
+
+            # ---- scheduled sampling on a fraction of batches (Self Forcing style)
+            sched = tn.get("sched_sampling")
+            if sched and extra >= T and step >= int(sched.get("start", 0)):
+                p_max = float(sched.get("p_max", 0.25))
+                ramp = max(1, int(sched.get("ramp_steps", 2000)))
+                frac = min(1.0, max(0.0, (step - int(sched.get("start", 0))) / ramp))
+                p_sched = p_max * frac
+                if p_sched > 0 and torch.rand(1).item() < p_sched:
+                    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                                         enabled=fp16):
+                        gen1 = sample_chunk(model, ctx.detach(), steps=1, actions=a_t)
+                    if str(sched.get("control", "gen")) == "gt":
+                        ctx2 = frames[:, :, T:C + T].detach()
+                    else:
+                        ctx2 = torch.cat([ctx.detach()[:, :, T:], gen1.detach()], dim=2)
+                    gt2 = frames[:, :, C + T:C + 2 * T]
+                    a2 = target_actions(act, C + T, T)
+                    bits2 = torch.stack([((a2 >> i) & 1).float() for i in range(6)], dim=-1)
+                    if keep is not None:
+                        bits2 = bits2 * keep
+                    t2 = torch.rand(frames.shape[0], device=dev)
+                    noisy2, x0_2 = corrupt(gt2, t2)
+                    inp2 = torch.cat([ctx2, noisy2], dim=2)
+                    if int(cfg["model"].get("in_ch", 3)) > 3:
+                        chan2 = bits2.permute(0, 2, 1)[:, :, :, None, None].expand(
+                            -1, -1, -1, frames.shape[-2], frames.shape[-1])
+                        cond2 = torch.zeros(frames.shape[0], 6, n_frames,
+                                            frames.shape[-2], frames.shape[-1], device=dev)
+                        cond2[:, :, C:] = chan2
+                        inp2 = torch.cat([inp2, cond2], dim=1)
+                    with torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
+                        pred2 = model(inp2, t2, grad_ckpt=grad_ckpt, act=bits2)[:, :, -T:]
+                        loss = loss + float(sched.get("weight", 0.5)) * \
+                            F.mse_loss(pred2.float(), x0_2.float())
 
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()

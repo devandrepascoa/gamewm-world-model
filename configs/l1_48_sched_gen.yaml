@@ -1,0 +1,62 @@
+data:
+  shards: data/supertux_l1_48/shards
+  valid: data/supertux_l1_48/valid
+  actions: data/supertux_l1_48/actions
+  event_frames: data/supertux_l1_48/event_frames.json
+  novelty: data/supertux_l1_48/novelty
+  context: 16
+  target: 4
+  fps: 20
+  workers: 8
+  preload: true
+  val_limit: 64
+  test_limit: 32
+  window_extra: 4
+model:
+  res:
+  - 36
+  - 48
+  dim: 256
+  depth: 8
+  heads: 4
+  patch:
+  - 4
+  - 6
+  - 6
+  in_ch: 9
+  action_embed: true
+train:
+  batch_size: 16
+  lr: 0.0002
+  weight_decay: 0.01
+  warmup: 500
+  steps: 15000
+  fp16: true
+  grad_ckpt: false
+  ema: 0.999
+  ckpt_every: 1000
+  log_every: 20
+  eval_every: 1500
+  eval_steps: 1
+  action_dropout: 0.1
+  context_noise: 0.3
+  context_noise_sigma: 0.05
+  context_stale_p: 0.1
+  event_weights: true
+  dedup: true
+  dedup_threshold: 0.3
+  dedup_factor: 0.5
+  idle_frac: 0.05
+  objective: x0
+  sample_every_steps: 1500
+  sample_chunks: 2
+  sample_budget: 0.05
+  out: data/ckpt/l1_sched_gen
+  seed: 0
+  sched_sampling:
+    p_max: 0.25
+    ramp_steps: 2000
+    weight: 0.5
+    control: gen
+    start: 0
+init_from: data/ckpt/l1_x0_pilot2/best.pt
