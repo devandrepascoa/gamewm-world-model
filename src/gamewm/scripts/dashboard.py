@@ -167,7 +167,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <div class="grid">
 <div class="card"><div class="k">step</div><div class="v" id="step">–</div></div>
 <div class="card"><div class="k">loss / ema</div><div class="v" id="loss">–</div></div>
-<div class="card"><div class="k">val PSNR@h4</div><div class="v" id="psnr">–</div></div>
+<div class="card"><div class="k">VAL PSNR (pooled)</div><div class="v" id="psnr">–</div></div>
 <div class="card"><div class="k">s/step · eta</div><div class="v" id="speed">–</div></div>
 <div class="card"><div class="k">gpu util</div><div class="v" id="util">–</div></div>
 <div class="card"><div class="k">gpu mem</div><div class="v" id="mem">–</div></div>
