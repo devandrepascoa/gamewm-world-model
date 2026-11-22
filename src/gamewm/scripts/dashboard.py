@@ -378,6 +378,17 @@ def gpu_sampler():
         time.sleep(5)
 
 
+def _uniform_pick(items, n=10):
+    """At most n items spread uniformly over the sorted list: first, last, evenly between."""
+    items = list(items)
+    if len(items) <= n:
+        return items
+    if n <= 1:
+        return items[:1]
+    idx = [round(i * (len(items) - 1) / (n - 1)) for i in range(n)]
+    return [items[i] for i in idx]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=7860)
@@ -392,13 +403,3 @@ def main():
 if __name__ == "__main__":
     main()
 
-
-def _uniform_pick(items, n=10):
-    """At most n items spread uniformly over the sorted list: first, last, evenly between."""
-    items = list(items)
-    if len(items) <= n:
-        return items
-    if n <= 1:
-        return items[:1]
-    idx = [round(i * (len(items) - 1) / (n - 1)) for i in range(n)]
-    return [items[i] for i in idx]
