@@ -464,7 +464,7 @@ def _media_bounds_ok(s0, horizon, n_frames, n_acts):
             and s0 + horizon + 3 <= n_acts)
 
 
-def choose_media_contexts(cfg, root, horizon):
+def choose_media_contexts(cfg, root, horizon, split="test"):
     """Deterministically pick the media clips: ``[{"name", "s0", ...}, ...]``.
 
     The policy never depends on ``step``, so every checkpoint of a run rolls out the same frames
@@ -494,12 +494,11 @@ def choose_media_contexts(cfg, root, horizon):
     man = json.loads((root / "manifest.json").read_text())
     # dashboard media draws ONLY from the reserved preview cohort, never the quantitative test set
     cohorts = root / "cohorts.json"
-    if cohorts.is_file():
+    names = []
+    if split == "test" and cohorts.is_file():
         names = list(json.loads(cohorts.read_text()).get("preview") or [])
-    else:
-        names = []
     if not names:
-        names = sorted(e["name"] for e in man["levels"] if e["split"] == "test")
+        names = sorted(e["name"] for e in man["levels"] if e["split"] == split)
     if mode == "random":
         rng.shuffle(names)
     picked = []
@@ -507,9 +506,9 @@ def choose_media_contexts(cfg, root, horizon):
         if len(picked) >= int(cfg.media_contexts):
             break
         try:
-            fr = np.load(root / "shards" / "test" / f"{name}.npy", mmap_mode="r")
-            ac = np.load(root / "actions" / "test" / f"{name}.npy")
-            mx = np.load(root / "mixed" / "test" / f"{name}.npy")
+            fr = np.load(root / "shards" / split / f"{name}.npy", mmap_mode="r")
+            ac = np.load(root / "actions" / split / f"{name}.npy")
+            mx = np.load(root / "mixed" / split / f"{name}.npy")
         except FileNotFoundError:
             continue
         n_frames, n_acts = int(len(fr)), int(len(ac))
@@ -601,9 +600,11 @@ def write_media(model, sampler, test_ds, out, step, dev, cfg):
             "compare": "compare_step%07d_ctx%d_3s.mp4" % (step, ctx),
             "long": "long_%07d_ctx%d_3s.mp4" % (step, ctx),
             "grid": "step%07d_ctx%d_3s_grid.png" % (step, ctx),
+            "gt": "gt_%07d_ctx%d_3s.mp4" % (step, ctx),
         }
         _write_video(comp, smp / files["compare"])
         _write_video(m, smp / files["long"])
+        _write_video(g, smp / files["gt"])
         idxs = [0, horizon // 3, 2 * horizon // 3, horizon - 1]
         grid = np.concatenate([np.concatenate([g[i], m[i]], axis=1) for i in idxs], axis=0)
         grid = cv2.resize(grid, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
@@ -612,6 +613,16 @@ def write_media(model, sampler, test_ds, out, step, dev, cfg):
         print("[edm96] media ctx%d run=%s s0=%d frames=%d mixed_slots=%d slot_range=%d..%d"
               % (ctx, name, s0, sel["frames"], sel["mixed_slots"],
                  sel["slot_range"][0], sel["slot_range"][1]), flush=True)
+    # ground-truth TRAINING-data clips: what the model is actually trained on (no model calls)
+    train_files = []
+    for i, sel in enumerate(choose_media_contexts(cfg, root, horizon, split="train")):
+        fr = np.load(root / "shards" / "train" / (sel["name"] + ".npy"))
+        s0 = int(sel["s0"])
+        tr_frames = [np.asarray(fr[s0 + 4 + j]) for j in range(horizon)]
+        fn = "train_gt_%07d_ctx%d_3s.mp4" % (step, i)
+        _write_video(tr_frames, smp / fn)
+        train_files.append({"name": sel["name"], "s0": s0, "file": fn})
+    manifest["train_contexts"] = train_files
     (smp / "media_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     if contexts:
         print("[edm96] media step %d -> %s (%d contexts, %d frames)"

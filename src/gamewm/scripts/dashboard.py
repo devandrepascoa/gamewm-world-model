@@ -10,6 +10,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import subprocess
 import threading
 import time
@@ -18,7 +19,9 @@ from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+# GAMEWM_ROOT wins so the dashboard can run from a code worktree (PYTHONPATH) without a copy;
+# falls back to the repo this file lives in.
+ROOT = Path(os.environ.get("GAMEWM_ROOT") or Path(__file__).resolve().parents[3])
 CKPT = ROOT / "data" / "ckpt"
 MAX_POINTS = 1500
 GPU_HIST = deque(maxlen=720)  # ~1h at one sample / 5s
