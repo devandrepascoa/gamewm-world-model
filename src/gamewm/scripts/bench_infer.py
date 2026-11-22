@@ -9,7 +9,7 @@ import time
 import torch
 
 from gamewm.train.loop import build_model
-from gamewm.platform import describe, get_device, require_accelerator
+from gamewm.platform import describe, get_device, require_accelerator, sync
 
 
 def main():
@@ -39,7 +39,7 @@ def main():
     C, T = cfg["data"]["context"], cfg["data"]["target"]
     x = torch.randn((args.batch, 9, C + T, 36, 48), device=dev)
     t = torch.rand(args.batch, device=dev)
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=dev.type == "cuda"):
         for _ in range(5):
             model(x, t)
         sync(dev)

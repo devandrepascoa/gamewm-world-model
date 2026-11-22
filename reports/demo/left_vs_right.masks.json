@@ -1,0 +1,134 @@
+{
+ "ckpt": "data/ckpt/l1_clean60k/last.pt",
+ "seed": 0,
+ "start": 120,
+ "chunks": 14,
+ "left": {
+  "ckpt": "data/ckpt/l1_clean60k/last.pt",
+  "clip": "clip=data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy start=120",
+  "seed": 0,
+  "action_script": "left",
+  "chunks": [
+   {
+    "chunk": 0,
+    "mask": 1
+   },
+   {
+    "chunk": 1,
+    "mask": 1
+   },
+   {
+    "chunk": 2,
+    "mask": 1
+   },
+   {
+    "chunk": 3,
+    "mask": 1
+   },
+   {
+    "chunk": 4,
+    "mask": 1
+   },
+   {
+    "chunk": 5,
+    "mask": 1
+   },
+   {
+    "chunk": 6,
+    "mask": 1
+   },
+   {
+    "chunk": 7,
+    "mask": 1
+   },
+   {
+    "chunk": 8,
+    "mask": 1
+   },
+   {
+    "chunk": 9,
+    "mask": 1
+   },
+   {
+    "chunk": 10,
+    "mask": 1
+   },
+   {
+    "chunk": 11,
+    "mask": 1
+   },
+   {
+    "chunk": 12,
+    "mask": 1
+   },
+   {
+    "chunk": 13,
+    "mask": 1
+   }
+  ]
+ },
+ "right": {
+  "ckpt": "data/ckpt/l1_clean60k/last.pt",
+  "clip": "clip=data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy start=120",
+  "seed": 0,
+  "action_script": "right",
+  "chunks": [
+   {
+    "chunk": 0,
+    "mask": 2
+   },
+   {
+    "chunk": 1,
+    "mask": 2
+   },
+   {
+    "chunk": 2,
+    "mask": 2
+   },
+   {
+    "chunk": 3,
+    "mask": 2
+   },
+   {
+    "chunk": 4,
+    "mask": 2
+   },
+   {
+    "chunk": 5,
+    "mask": 2
+   },
+   {
+    "chunk": 6,
+    "mask": 2
+   },
+   {
+    "chunk": 7,
+    "mask": 2
+   },
+   {
+    "chunk": 8,
+    "mask": 2
+   },
+   {
+    "chunk": 9,
+    "mask": 2
+   },
+   {
+    "chunk": 10,
+    "mask": 2
+   },
+   {
+    "chunk": 11,
+    "mask": 2
+   },
+   {
+    "chunk": 12,
+    "mask": 2
+   },
+   {
+    "chunk": 13,
+    "mask": 2
+   }
+  ]
+ }
+}

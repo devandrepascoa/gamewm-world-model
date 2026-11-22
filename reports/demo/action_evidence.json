@@ -1,0 +1,312 @@
+{
+ "ckpt": "data/ckpt/l1_clean60k/last.pt",
+ "seed": 0,
+ "start": 120,
+ "chunks": 14,
+ "clips": {
+  "left": {
+   "video": "reports/demo/left.mp4",
+   "masks": {
+    "ckpt": "data/ckpt/l1_clean60k/last.pt",
+    "clip": "clip=data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy start=120",
+    "seed": 0,
+    "action_script": "left",
+    "chunks": [
+     {
+      "chunk": 0,
+      "mask": 1
+     },
+     {
+      "chunk": 1,
+      "mask": 1
+     },
+     {
+      "chunk": 2,
+      "mask": 1
+     },
+     {
+      "chunk": 3,
+      "mask": 1
+     },
+     {
+      "chunk": 4,
+      "mask": 1
+     },
+     {
+      "chunk": 5,
+      "mask": 1
+     },
+     {
+      "chunk": 6,
+      "mask": 1
+     },
+     {
+      "chunk": 7,
+      "mask": 1
+     },
+     {
+      "chunk": 8,
+      "mask": 1
+     },
+     {
+      "chunk": 9,
+      "mask": 1
+     },
+     {
+      "chunk": 10,
+      "mask": 1
+     },
+     {
+      "chunk": 11,
+      "mask": 1
+     },
+     {
+      "chunk": 12,
+      "mask": 1
+     },
+     {
+      "chunk": 13,
+      "mask": 1
+     }
+    ]
+   },
+   "shift_dx_dy_corr": [
+    0.3066224330787271,
+    0.060951902852350553,
+    0.4619329729796708
+   ]
+  },
+  "right": {
+   "video": "reports/demo/right.mp4",
+   "masks": {
+    "ckpt": "data/ckpt/l1_clean60k/last.pt",
+    "clip": "clip=data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy start=120",
+    "seed": 0,
+    "action_script": "right",
+    "chunks": [
+     {
+      "chunk": 0,
+      "mask": 2
+     },
+     {
+      "chunk": 1,
+      "mask": 2
+     },
+     {
+      "chunk": 2,
+      "mask": 2
+     },
+     {
+      "chunk": 3,
+      "mask": 2
+     },
+     {
+      "chunk": 4,
+      "mask": 2
+     },
+     {
+      "chunk": 5,
+      "mask": 2
+     },
+     {
+      "chunk": 6,
+      "mask": 2
+     },
+     {
+      "chunk": 7,
+      "mask": 2
+     },
+     {
+      "chunk": 8,
+      "mask": 2
+     },
+     {
+      "chunk": 9,
+      "mask": 2
+     },
+     {
+      "chunk": 10,
+      "mask": 2
+     },
+     {
+      "chunk": 11,
+      "mask": 2
+     },
+     {
+      "chunk": 12,
+      "mask": 2
+     },
+     {
+      "chunk": 13,
+      "mask": 2
+     }
+    ]
+   },
+   "shift_dx_dy_corr": [
+    0.3319623880285863,
+    0.2066788189666202,
+    0.4307663198308409
+   ]
+  },
+  "jump": {
+   "video": "reports/demo/jump.mp4",
+   "masks": {
+    "ckpt": "data/ckpt/l1_clean60k/last.pt",
+    "clip": "clip=data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy start=120",
+    "seed": 0,
+    "action_script": "jump",
+    "chunks": [
+     {
+      "chunk": 0,
+      "mask": 4
+     },
+     {
+      "chunk": 1,
+      "mask": 4
+     },
+     {
+      "chunk": 2,
+      "mask": 4
+     },
+     {
+      "chunk": 3,
+      "mask": 4
+     },
+     {
+      "chunk": 4,
+      "mask": 4
+     },
+     {
+      "chunk": 5,
+      "mask": 4
+     },
+     {
+      "chunk": 6,
+      "mask": 4
+     },
+     {
+      "chunk": 7,
+      "mask": 4
+     },
+     {
+      "chunk": 8,
+      "mask": 4
+     },
+     {
+      "chunk": 9,
+      "mask": 4
+     },
+     {
+      "chunk": 10,
+      "mask": 4
+     },
+     {
+      "chunk": 11,
+      "mask": 4
+     },
+     {
+      "chunk": 12,
+      "mask": 4
+     },
+     {
+      "chunk": 13,
+      "mask": 4
+     }
+    ]
+   },
+   "shift_dx_dy_corr": [
+    -0.017377214919454022,
+    -0.30005170719416224,
+    0.47823070318430155
+   ]
+  },
+  "noop": {
+   "video": "reports/demo/noop.mp4",
+   "masks": {
+    "ckpt": "data/ckpt/l1_clean60k/last.pt",
+    "clip": "clip=data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy start=120",
+    "seed": 0,
+    "action_script": "noop",
+    "chunks": [
+     {
+      "chunk": 0,
+      "mask": 0
+     },
+     {
+      "chunk": 1,
+      "mask": 0
+     },
+     {
+      "chunk": 2,
+      "mask": 0
+     },
+     {
+      "chunk": 3,
+      "mask": 0
+     },
+     {
+      "chunk": 4,
+      "mask": 0
+     },
+     {
+      "chunk": 5,
+      "mask": 0
+     },
+     {
+      "chunk": 6,
+      "mask": 0
+     },
+     {
+      "chunk": 7,
+      "mask": 0
+     },
+     {
+      "chunk": 8,
+      "mask": 0
+     },
+     {
+      "chunk": 9,
+      "mask": 0
+     },
+     {
+      "chunk": 10,
+      "mask": 0
+     },
+     {
+      "chunk": 11,
+      "mask": 0
+     },
+     {
+      "chunk": 12,
+      "mask": 0
+     },
+     {
+      "chunk": 13,
+      "mask": 0
+     }
+    ]
+   },
+   "shift_dx_dy_corr": [
+    0.2865834319975051,
+    0.2455801760461958,
+    0.5934103037624692
+   ]
+  },
+  "left_vs_right": {
+   "video": "reports/demo/left_vs_right.mp4",
+   "panels": [
+    "left",
+    "right"
+   ],
+   "fake_masks": "not applicable"
+  },
+  "jump_vs_noop": {
+   "video": "reports/demo/jump_vs_noop.mp4",
+   "panels": [
+    "jump",
+    "noop"
+   ],
+   "fake_masks": "not applicable"
+  }
+ }
+}
