@@ -32,6 +32,9 @@ def _auto_commit_results(out, cfg, step):
     Enabled with train.auto_commit; never raises into the training loop.
     """
     try:
+        if sys.platform != "darwin":
+            print("auto-commit is macOS-only; skipping on this platform")
+            return
         repo = Path(__file__).resolve().parents[3]
         git = ["git", "-C", str(repo)]
         if subprocess.run(git + ["rev-parse", "--git-dir"], capture_output=True).returncode != 0:
