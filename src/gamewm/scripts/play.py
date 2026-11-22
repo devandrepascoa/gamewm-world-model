@@ -50,6 +50,7 @@ KEY_JUMP = {32}
 KEY_ACTION = {ord("a"), ord("A")}
 KEY_RESET = {ord("r")}
 KEY_QUIT = {27, ord("q"), ord("Q")}
+INTERP = "lanczos"
 
 
 def to_uint8(x):
@@ -145,7 +146,9 @@ def overlay(frame, mask, latency_ms, capacity_hz, presented_fps, missed, mode):
 
 def scaled(frame, scale):
     h, w = frame.shape[:2]
-    return cv2.resize(frame, (w * scale, h * scale), interpolation=cv2.INTER_NEAREST)
+    interp = {"nearest": cv2.INTER_NEAREST, "linear": cv2.INTER_LINEAR,
+              "cubic": cv2.INTER_CUBIC, "lanczos": cv2.INTER_LANCZOS4}[INTERP]
+    return cv2.resize(frame, (w * scale, h * scale), interpolation=interp)
 
 
 def main():
@@ -162,10 +165,19 @@ def main():
     ap.add_argument("--action-script", default="jumpburst",
                     choices=["right", "left", "jump", "noop", "jumpburst"])
     ap.add_argument("--scale", type=int, default=10)
+    ap.add_argument("--steps", type=int, default=4,
+                    help="sampler steps per chunk (>=1; higher = sharper/slower)")
+    ap.add_argument("--interp", default="lanczos",
+                    choices=["nearest", "linear", "cubic", "lanczos"],
+                    help="upscale interpolation")
     ap.add_argument("--paced", action="store_true",
                     help="headless: also simulate 50 ms frame deadlines and report pacing")
     args = ap.parse_args()
+    if args.steps < 1:
+        ap.error("--steps must be >= 1")
 
+    global INTERP
+    INTERP = args.interp
     dev = require_accelerator("play")
     print(f"device: {describe(dev)}")
     model, cfg, step = load_model(args.ckpt, dev)
@@ -179,7 +191,7 @@ def main():
 
     # one discarded priming inference: no context advance, separate noise, not counted
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=dev.type == "cuda"):
-        sample_chunk(model, ctx, steps=1, actions=torch.zeros((1, T), dtype=torch.long, device=dev),
+        sample_chunk(model, ctx, steps=args.steps, actions=torch.zeros((1, T), dtype=torch.long, device=dev),
                      eps=chunk_eps(args.seed + 99991, 0, (1, 3, T, H, W), dev))
     sync(dev)
     print("primed one inference (discarded)")
@@ -231,7 +243,7 @@ def main():
             t0 = time.time()
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
                                                  enabled=dev.type == "cuda"):
-                pred = sample_chunk(model, ctx, steps=1, actions=actions,
+                pred = sample_chunk(model, ctx, steps=args.steps, actions=actions,
                                     eps=chunk_eps(args.seed, i, (1, 3, T, H, W), dev))
             sync(dev)
             latency = (time.time() - t0) * 1000.0

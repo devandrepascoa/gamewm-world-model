@@ -85,3 +85,5 @@ displacement should have opposite signs; JUMP should differ from NOOP around the
   desktop session for the interactive window.
 - Action masks apply to the 4 generated frames; the model was trained with "mask at frame f
   drives f→f+1".
+
+Sampling: `--steps N` (default 4; 1 is blurriest) and `--interp nearest|linear|cubic|lanczos` (default lanczos) control sharpness vs latency.
