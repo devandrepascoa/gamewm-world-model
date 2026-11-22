@@ -250,18 +250,23 @@ class WindowDataset(Dataset):
             return x, act
         return x
 
+    def __len__(self):
+        return int(len(self.weights) + len(self.idle_shard))
+
     def __getitem__(self, idx):
         idx = int(idx)
         if idx < 0:  # legacy idle placeholder (kept for compatibility)
             return self.get_idle(1)
         n = len(self.weights)
         if idx >= n:
-            # deterministic idle row chosen in the parent sampler (resume-safe)
+            # deterministic idle row chosen in the parent sampler (resume-safe);
+            # decoded range is exactly [n, n + len(idle_shard))
             j = idx - n
-            if len(self.idle_shard):
-                j = j % len(self.idle_shard)
-                return self._window(int(self.idle_shard[j]), int(self.idle_start[j]))
-            return self._window(0, 0)
+            if j >= len(self.idle_shard):
+                raise IndexError(
+                    f"index {idx} out of range for dataset with {n} windows "
+                    f"and {len(self.idle_shard)} idle rows")
+            return self._window(int(self.idle_shard[j]), int(self.idle_start[j]))
         return self._window(int(self.shard_of[idx]), int(self.start_of[idx]))
 
     def stats(self):

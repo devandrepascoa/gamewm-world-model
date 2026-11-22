@@ -325,3 +325,43 @@ def test_pipelines_pass_render_manifest():
     for name in ("scripts/pipeline_after_60k.sh", "scripts/pipeline_long5s.sh"):
         text = Path(name).read_text()
         assert "--render-clips-file reports/clips_short_12.json" in text, name
+
+
+def test_idle_index_bounds_and_iteration(tmp_path):
+    ds = _mini_dataset(_mini_root(tmp_path))
+    n = len(ds.weights)
+    m = len(ds.idle_shard)
+    assert m > 0
+    x, a = ds[0]
+    assert a.dim() == 1
+    ds[n - 1]
+    ds[n]  # boundary high index is a valid idle row
+    with pytest.raises(IndexError):
+        ds[n + m]
+    with pytest.raises(IndexError):
+        ds[n + m + 5]
+    assert sum(1 for _ in ds) == n + m  # iteration terminates at encoded bound
+
+
+def test_flush_csv_row_is_durable_immediately(tmp_path):
+    from gamewm.train.loop import _flush_csv_row
+    pth = tmp_path / "test_metrics.csv"
+    f = open(pth, "w", newline="")
+    f.write("step,test_psnr\n")
+    _flush_csv_row(f, [1000, "9.5"])
+    assert "1000,9.5" in pth.read_text()  # visible before close
+    f.close()
+
+
+def test_periodic_test_row_written_before_checkpoint_save():
+    from pathlib import Path
+    src = Path("src/gamewm/train/loop.py").read_text()
+    i_ckpt = src.index('if step % tn["ckpt_every"] == 0 or step >= end_step:')
+    i_marker = src.index("periodic test row is written")
+    i_periodic_write = src.index("_write_test_row(step, tl, tp, thh)")
+    assert i_marker < i_ckpt
+    assert i_periodic_write < i_ckpt
+    # eval-driven test rows are written before the eval block's last.pt save
+    i_eval_write = src.index("_write_test_row(step, tloss, tpsnr, th)")
+    i_eval_save = src.index('_save(out / "last.pt"')
+    assert i_eval_write < i_eval_save

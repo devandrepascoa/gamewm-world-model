@@ -79,6 +79,16 @@ def _should_test(step, end_step, test_every):
     return int(test_every) > 0 and step % int(test_every) == 0
 
 
+def _flush_csv_row(ftm, row):
+    """Write one CSV row and make it durable (flush + fsync) immediately."""
+    csv.writer(ftm).writerow(row)
+    ftm.flush()
+    try:
+        os.fsync(ftm.fileno())
+    except OSError:
+        pass
+
+
 def _periodic_test_due(step, end_step, test_every, will_eval):
     """Periodic test evaluations run on test_every multiples even off the eval grid."""
     if step >= end_step or will_eval:
@@ -647,9 +657,8 @@ def train(cfg, resume=False, stop_at=None):
         ftm.flush()
 
     def _write_test_row(step_i, loss_i, psnr_i, per_h_i):
-        wtm.writerow([step_i, f"{loss_i:.6f}", f"{psnr_i:.3f}"] +
-                     [f"{per_h_i[h]:.3f}" for h in range(1, T + 1)])
-        ftm.flush()
+        _flush_csv_row(ftm, [step_i, f"{loss_i:.6f}", f"{psnr_i:.3f}"] +
+                       [f"{per_h_i[h]:.3f}" for h in range(1, T + 1)])
 
     model.train()
     t0 = time.time()
@@ -953,15 +962,9 @@ def train(cfg, resume=False, stop_at=None):
                     os.replace(_bt, out / "best.pt")
                     print(f"  new best val PSNR {best_psnr:.2f} dB")
 
-            if step % tn["ckpt_every"] == 0 or step >= end_step:
-                path = out / f"ckpt_{step:07d}.pt"
-                _save(path, model, ema, opt, scaler, step, cfg)
-                recent.append(path)
-                _rotate_checkpoints(recent, keep_ckpts)
-                _save(out / "last.pt", model, ema, opt, scaler, step, cfg)
-                torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
-                           out / "ema.pt")
-
+            # periodic test row is written (and fsynced) BEFORE any
+            # checkpoint/last.pt save at this step, so an interrupt here
+            # cannot drop a due test row.
             will_eval = _should_eval(step, end_step,
                                      tn.get("eval_every", 10000))
             if _periodic_test_due(step, end_step, test_every, will_eval):
@@ -975,6 +978,15 @@ def train(cfg, resume=False, stop_at=None):
                 _write_test_row(step, tl, tp, thh)
                 print(f"  periodic test (off eval grid) step {step}: "
                       f"test PSNR@h{T} {tp:.2f} dB")
+
+            if step % tn["ckpt_every"] == 0 or step >= end_step:
+                path = out / f"ckpt_{step:07d}.pt"
+                _save(path, model, ema, opt, scaler, step, cfg)
+                recent.append(path)
+                _rotate_checkpoints(recent, keep_ckpts)
+                _save(out / "last.pt", model, ema, opt, scaler, step, cfg)
+                torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
+                           out / "ema.pt")
 
             if step >= end_step:
                 done = True
