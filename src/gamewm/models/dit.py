@@ -88,6 +88,7 @@ class DiT(nn.Module):
         mlp_ratio=4.0,
         in_ch=None,
         action_embed=False,
+        post_conv=False,
     ):
         super().__init__()
         if isinstance(res, (list, tuple)):
@@ -136,7 +137,7 @@ class DiT(nn.Module):
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
         # optional learned 3x3 residual conv after patch assembly (seam fix)
-        self.post_conv = bool(cfg.get("post_conv", False))
+        self.post_conv = bool(post_conv)
         self.post = None
         if self.post_conv:
             self.post = nn.Conv2d(channels, channels, 3, padding=1)

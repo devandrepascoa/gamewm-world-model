@@ -58,6 +58,7 @@ def build_model(cfg):
         heads=cfg["model"]["heads"],
         in_ch=cfg["model"].get("in_ch", 3),
         action_embed=cfg["model"].get("action_embed", False),
+        post_conv=cfg["model"].get("post_conv", False),
     )
 
 
