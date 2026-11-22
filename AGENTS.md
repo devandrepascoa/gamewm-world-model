@@ -27,7 +27,8 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
   - bucket `gamewm-mac`, account `4c52a530606031af4f6ca06e32ca1ec5`, endpoint
     `https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com`
   - **bucket is private** (public dev URL disabled): share large files with **presigned URLs**
-    (`rclone link r2:<bucket>/<key> --expire 168h`) sent privately in chat — never commit links.
+    (`rclone link r2:<bucket>/<key> --expire 168h`). Default: chat only. User-approved exception:
+    the Mac kit URL + sha256 ARE committed in `gamewm/docs/M5_PRO_PLAN.md` (with expiry note).
   - on the laptop this is also wired as rclone remote **`r2:`** (config `~/.config/rclone/rclone.conf`)
   - **wrangler limitations**: `wrangler r2 object put` refuses files > 300 MiB → for larger
     files use **rclone against the S3 API** (multipart): `rclone copy <file> r2:<bucket>/ --s3-chunk-size 64M --s3-upload-concurrency 8 --transfers 2 --stats 20s --stats-one-line -v`
