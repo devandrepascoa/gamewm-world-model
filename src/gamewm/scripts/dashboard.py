@@ -171,6 +171,7 @@ def discover():
         samples = []
         videos = []
         longs = []
+        gts = []
         media_sig = ""
         sd = d / "samples"
         if sd.exists():
@@ -181,9 +182,12 @@ def discover():
                 step = int(m.group(1)) if m else 0
                 return (step, 0 if "_gt" in n else 1)  # GT left, model right
             longs = _uniform_pick(sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key), 10)
-            videos = _uniform_pick(sorted([f.name for f in sd.glob("*.mp4") if not f.name.startswith("long_")]), 10)
+            videos = _uniform_pick(sorted([f.name for f in sd.glob("*.mp4")
+                                           if not f.name.startswith(("long_", "gt_", "train_gt_"))]), 10)
+            gts = _uniform_pick(sorted([f.name for f in sd.glob("gt_*.mp4")]
+                                       + [f.name for f in sd.glob("train_gt_*.mp4")]), 10)
             media_sig = "|".join(f"{n}:{int(f.stat().st_mtime)}"
-                                 for n in samples + longs + videos
+                                 for n in samples + longs + videos + gts
                                  for f in [sd / n])
         step = int(float(last.get("step", 0) or 0))
         eta = None
@@ -214,6 +218,7 @@ def discover():
             "samples": samples,
             "videos": videos,
             "longs": longs,
+            "gts": gts,
             "media_sig": media_sig,
             "roll_series": roll_series,
             "cfg": {
@@ -280,6 +285,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 </div>
 <h3 class="mhead">Model rollouts — 3 s (with GT comparison)</h3><div id="longs"></div>
 <h3 class="mhead">Model rollouts — 1 s and GT vs model comparisons</h3><div id="videos"></div>
+<h3 class="mhead">Ground truth — dataset clips (eval cohort + training split)</h3><div id="gts"></div>
 <h3 class="mhead">Frames (model)</h3><div id="samples"></div>
 <script>
 let RUNS=[], SEL=0;
@@ -415,6 +421,15 @@ function drawAll(){
     lng.innerHTML=(r.longs||[]).map(f=>{
       const isGt=f.includes('_gt');
       const label=isGt?'GT reference (3 s)':'model generated (3 s)';
+      return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${label}</figcaption></figure>`;
+    }).join('');
+  }
+  const gts=document.getElementById('gts');
+  const sigG='G|'+r.name+'|'+(r.gts||[]).join(',');
+  if(window.__sigG!==sigG){
+    window.__sigG=sigG;
+    gts.innerHTML=(r.gts||[]).map(f=>{
+      const label = f.startsWith('train_gt_') ? 'GT — training split' : 'GT — eval cohort';
       return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${label}</figcaption></figure>`;
     }).join('');
   }
