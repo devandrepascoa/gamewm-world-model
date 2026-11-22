@@ -8,7 +8,7 @@ while pgrep -f "pipeline3_action.sh" >/dev/null 2>&1; do sleep 10; done
 log "long-horizon continuation from THIS run's 60k EMA (window 100 = 5 s, depth 20)"
 rm -rf data/ckpt/l1_long5s60k
 .venv/bin/python -m gamewm.train --config configs/l1_long5s60k.yaml --eval-every 1500 --ckpt-every 1000 --workers 8
-ck=data/ckpt/l1_long5s60k/ckpt_015000.pt
+ck=data/ckpt/l1_long5s60k/ckpt_0015000.pt
 .venv/bin/python - <<PY
 import torch
 k=torch.load("$ck",map_location="cpu",weights_only=False); assert int(k["step"])==15000, k["step"]

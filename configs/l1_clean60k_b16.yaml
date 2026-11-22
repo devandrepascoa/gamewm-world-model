@@ -47,7 +47,7 @@ train:
   lr: 0.0002
   mirror_p: 0.5
   objective: x0
-  out: data/ckpt/l1_clean60k
+  out: data/ckpt/l1_clean60k_b16
   sample_budget: 0.05
   sample_chunks: 2
   sample_every_steps: 1500
@@ -59,7 +59,7 @@ train:
     start: 1250
     max_prev_chunks: 11
   seed: 0
-  steps: 60000
+  steps: 30000
   t1_frac: 0.25
   warmup: 250
   weight_decay: 0.01

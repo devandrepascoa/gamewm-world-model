@@ -30,7 +30,7 @@ log "action+5s ctl"
 .venv/bin/python -m gamewm.train --config configs/l1_act5s_ctl.yaml --eval-every 1500 --ckpt-every 1000 --workers 8
 log "evaluating action arms: render/action/stability (3s + 5s)"
 for arm in gen ctl; do
-  ck=data/ckpt/l1_act5s_$arm/ckpt_015000.pt
+  ck=data/ckpt/l1_act5s_$arm/ckpt_0015000.pt
   .venv/bin/python - <<PY
 import torch
 k=torch.load("$ck",map_location="cpu",weights_only=False); assert int(k["step"])==15000, k["step"]

@@ -28,7 +28,7 @@ log "seam noconv"
 .venv/bin/python -m gamewm.train --config configs/l1_seam_noconv.yaml --eval-every 1500 --ckpt-every 1000 --workers 8
 log "seam evals"
 for arm in postconv noconv; do
-  ck=data/ckpt/l1_seam_$arm/ckpt_015000.pt
+  ck=data/ckpt/l1_seam_$arm/ckpt_0015000.pt
   .venv/bin/python - <<PY
 import torch
 k=torch.load("$ck",map_location="cpu",weights_only=False); assert int(k["step"])==15000, k["step"]
