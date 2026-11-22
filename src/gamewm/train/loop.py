@@ -469,7 +469,9 @@ def evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev):
                                          enabled=dev.type == "cuda"):
         t = torch.linspace(0.05, 0.95, 8, device=dev).repeat(
             (len(val_x) + 7) // 8)[: len(val_x)]
-        noisy, x0_target = corrupt(val_x[:, :, C:], t)
+        loss_gen = torch.Generator(device=dev).manual_seed(
+            int(cfg["train"].get("eval_seed", 777)) + 101)
+        noisy, x0_target = corrupt(val_x[:, :, C:], t, generator=loss_gen)
         inp = torch.cat([val_x[:, :, :C], noisy], dim=2)
         bits = action_bits(val_act_t)
         if int(cfg["model"].get("in_ch", 3)) > 3:

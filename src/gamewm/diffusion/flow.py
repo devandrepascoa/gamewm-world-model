@@ -16,13 +16,18 @@ velocity loss 0.52 vs x0 loss 0.014 with identical inputs/seeds.)
 import torch
 
 
-def corrupt(x0, t):
+def corrupt(x0, t, generator=None):
     """Return ``(x_t, target)`` for x0-parameterized flow matching.
 
     ``x_t = (1 - t) * x0 + t * eps``; the regression target is the clean
-    ``x0`` (not the velocity).
+    ``x0`` (not the velocity). Pass ``generator`` for reproducible eval noise;
+    without it the ambient device RNG is used (training behavior).
     """
-    eps = torch.randn_like(x0)
+    if generator is None:
+        eps = torch.randn_like(x0)
+    else:
+        eps = torch.randn(x0.shape, generator=generator, device=x0.device,
+                          dtype=x0.dtype)
     tt = t.view(-1, 1, 1, 1, 1)
     return (1.0 - tt) * x0 + tt * eps, x0
 

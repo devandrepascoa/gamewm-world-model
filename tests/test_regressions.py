@@ -508,3 +508,40 @@ def test_dashboard_read_csv_handles_torn_trailing_line(tmp_path):
     steps = [r["step"] for r in rows]
     assert steps[:2] == ["1000", "2000"]
     assert all(isinstance(r.get("step"), str) for r in rows)
+
+
+def test_evaluate_val_bit_identical_under_ambient_rng():
+    from gamewm.train.loop import evaluate_val
+    import torch.nn as nn
+
+    class DummyModel(nn.Module):
+        target = 4
+        action_embed = False
+
+        def __init__(self):
+            super().__init__()
+            self.dummy = nn.Parameter(torch.zeros(1))
+
+        def forward(self, x, t, act=None):
+            return x[:, :3, -self.target:]  # RGB channels only
+
+    C, T, B, H, W = 16, 4, 2, 8, 8
+    cfg = {"data": {"context": C, "target": T},
+           "model": {"in_ch": 3},
+           "train": {"eval_seed": 777, "eval_steps": 1}}
+    torch.manual_seed(0)
+    val_x = torch.randn(B, 3, C + T, H, W)
+    val_act_t = torch.zeros(B, T, dtype=torch.long)
+    val_ctx, val_gt = val_x[:, :, :C], val_x[:, :, C:]
+    model = DummyModel()
+    dev = torch.device("cpu")
+
+    torch.manual_seed(1)
+    loss1, psnr1, per_h1 = evaluate_val(model, val_x, val_act_t, val_ctx,
+                                        val_gt, cfg, dev)
+    torch.manual_seed(999)
+    loss2, psnr2, per_h2 = evaluate_val(model, val_x, val_act_t, val_ctx,
+                                        val_gt, cfg, dev)
+    assert loss1 == loss2, (loss1, loss2)
+    assert psnr1 == psnr2, (psnr1, psnr2)
+    assert per_h1 == per_h2, (per_h1, per_h2)
