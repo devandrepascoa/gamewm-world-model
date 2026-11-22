@@ -57,6 +57,16 @@ finite-LPIPS enforcement. Older numbers are not comparable.
 | clean 20k | 25.25 | 0.873 | 0.046 | 0.732 | 0.103 | 19.64 | 18.33 | 17.58 |
 | clean 24.5k | 25.71 | 0.887 | 0.042 | 0.794 | 0.091 | 19.78 | 18.04 | 17.83 |
 
+## 15-chunk drift (frozen 234 val clips)
+
+| ckpt | late free MSE | reset MSE | free/reset | late gain CI |
+|---|---|---|---|---|
+| 30k | 0.0919 | 0.0237 | 3.88 | [+0.0286, +0.0373] |
+| 60k | 0.0953 | 0.0136 | 7.02 | [+0.0247, +0.0345] |
+
+Prediction gates pass at both; the drift ratio worsens because GT-reset improves while
+free-running stays ~0.095. This is the gap the long-horizon (116-frame/depth-24) branch targets.
+
 ## 60k final results (run complete, fixed evaluator)
 
 - **render**: h1-h4 PSNR **27.23**, SSIM **0.922**, LPIPS **0.027**, grad-ratio 0.873, moving-edge 0.0747
