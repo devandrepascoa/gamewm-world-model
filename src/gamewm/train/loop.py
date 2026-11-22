@@ -332,7 +332,8 @@ def train(cfg, resume=False):
         ck = torch.load(ckpt, map_location="cpu", weights_only=False)
         model.load_state_dict(ck["model"])
         ema.shadow = {k: v.to(dev) for k, v in ck["ema"].items()}
-        opt.load_state_dict(ck["opt"])
+        if ck.get("opt"):
+            opt.load_state_dict(ck["opt"])
         if ck.get("scaler"):
             scaler.load_state_dict(ck["scaler"])
         bp = out / "best.pt"
@@ -483,6 +484,10 @@ def train(cfg, resume=False):
                 wm.writerow([step, f"{vloss:.6f}", f"{vpsnr:.3f}",
                              f"{tloss:.6f}", f"{tpsnr:.3f}"])
                 fm.flush()
+                # kill-safety: overwrite (not rotate) last/ema each eval
+                _save(out / "last.pt", model, ema, opt, scaler, step, cfg)
+                torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
+                           out / "ema.pt")
                 if vpsnr > best_psnr:
                     best_psnr = vpsnr
                     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg,
