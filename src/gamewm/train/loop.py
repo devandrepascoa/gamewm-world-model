@@ -64,11 +64,64 @@ def build_model(cfg):
     )
 
 
+_ACTION_BANK_DS = None
+
+
+def _should_eval(step, end_step, eval_every):
+    """Routine eval every eval_every steps AND always at the final step."""
+    return step % max(1, int(eval_every)) == 0 or step >= end_step
+
+
+def _should_test(step, end_step, test_every):
+    """Test split at the final step and, if configured, every test_every steps."""
+    if step >= end_step:
+        return True
+    return int(test_every) > 0 and step % int(test_every) == 0
+
+
+def _require_resume_ckpt(resume, ckpt):
+    """Raise when --resume was requested but the checkpoint does not exist."""
+    if resume and not Path(ckpt).exists():
+        raise SystemExit(f"--resume requested but checkpoint is missing: {ckpt}")
+
+
+def _rotate_checkpoints(recent, keep):
+    """Delete the oldest checkpoint files once more than `keep` exist."""
+    removed = []
+    for _ in range(max(0, len(recent) - keep)):
+        old = recent.popleft()
+        try:
+            if old.exists():
+                old.unlink()
+                removed.append(old)
+        except OSError:
+            pass
+    return removed
+
+
+def _rng_isolate(fn, *a, **kw):
+    """Run fn without perturbing the global training RNGs."""
+    torch_state = torch.get_rng_state()
+    np_state = np.random.get_state()
+    py_state = random.getstate()
+    cuda_state = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    try:
+        return fn(*a, **kw)
+    finally:
+        torch.set_rng_state(torch_state)
+        np.random.set_state(np_state)
+        random.setstate(py_state)
+        if cuda_state is not None:
+            torch.cuda.set_rng_state_all(cuda_state)
+
+
 def _rng_state():
     st = {"torch": torch.get_rng_state(), "numpy": np.random.get_state(),
           "random": random.getstate()}
     if torch.cuda.is_available():
         st["cuda"] = torch.cuda.get_rng_state_all()
+    if _ACTION_BANK_DS is not None:
+        st["action_bank"] = _ACTION_BANK_DS.rng.bit_generator.state
     return st
 
 
@@ -84,7 +137,7 @@ def _save(path, model, ema, opt, scaler, step, cfg):
             "scaler": scaler.state_dict() if scaler else None,
             "step": step,
             "cfg": cfg,
-            "rng": _rng_state(),
+                "rng": _rng_state(),
         },
         tmp,
     )
@@ -369,11 +422,18 @@ def evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev):
             inp = torch.cat([inp, cond], dim=1)
         pred = model(inp, t, act=bits if getattr(model, "action_embed", False) else None)[:, :, -T:]
         loss = F.mse_loss(pred.float(), x0_target.float()).item()
-        pred_chunk = sample_chunk(model, val_ctx, steps=cfg["train"].get("eval_steps", 8),
-                                  actions=val_act_t)
+        B, _, _, H, W = val_ctx.shape
+        g = torch.Generator(device="cpu").manual_seed(
+            int(cfg["train"].get("eval_seed", 777)))
+        eps = torch.randn(B, 3, T, H, W, generator=g).to(dev)
+        pred_chunk = sample_chunk(model, val_ctx,
+                                  steps=cfg["train"].get("eval_steps", 8),
+                                  actions=val_act_t, eps=eps)
         psnr = _psnr(pred_chunk.float(), val_gt.float())
+        per_h = {h + 1: _psnr(pred_chunk[:, :, h].float(), val_gt[:, :, h].float())
+                 for h in range(T)}
     model.train()
-    return loss, psnr
+    return loss, psnr, per_h
 
 
 def train(cfg, resume=False, stop_at=None):
@@ -410,6 +470,8 @@ def train(cfg, resume=False, stop_at=None):
             holdout_from=int(_am.get("holdout_from", 48)),
             seed=int(cfg.get("seed", 0)),
         )
+        global _ACTION_BANK_DS
+        _ACTION_BANK_DS = bank_ds
         print(f"action bank: {len(bank_ds)} clips from states "
               f"<{_am.get('holdout_from', 48)} (replace={_am.get('replace', True)})")
 
@@ -430,6 +492,7 @@ def train(cfg, resume=False, stop_at=None):
 
     start_step = 0
     ckpt = out / "last.pt"
+    _require_resume_ckpt(resume, ckpt)
     if resume and ckpt.exists():
         ck = torch.load(ckpt, map_location="cpu", weights_only=False)
         start_step = int(ck["step"])
@@ -502,6 +565,8 @@ def train(cfg, resume=False, stop_at=None):
                 random.setstate(rng["random"])
                 if torch.cuda.is_available() and rng.get("cuda"):
                     torch.cuda.set_rng_state_all(rng["cuda"])
+                if rng.get("action_bank") is not None and _ACTION_BANK_DS is not None:
+                    _ACTION_BANK_DS.rng.bit_generator.state = rng["action_bank"]
             except Exception as e:
                 print(f"  rng restore skipped: {e}")
         bp = out / "best.pt"
@@ -538,7 +603,9 @@ def train(cfg, resume=False, stop_at=None):
     if not exists:
         w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
                     "loss_ema", "aux_loss", "aux_n", "depth_max"])
-    base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"]
+    h_cols = [f"val_h{h}" for h in range(1, T + 1)] + \
+             [f"test_h{h}" for h in range(1, T + 1)]
+    base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"] + h_cols + ["eval_steps"]
     roll_cols = ["roll5_h4", "roll5_h4_repeat", "roll5_h8", "roll5_h8_repeat",
                  "roll5_h12", "roll5_h12_repeat", "roll5_h16", "roll5_h16_repeat",
                  "roll5_h20", "roll5_h20_repeat"]
@@ -573,7 +640,24 @@ def train(cfg, resume=False, stop_at=None):
     step = start_step
     if "best_psnr" not in locals():
         best_psnr = -1e9
-    recent = deque(maxlen=3)
+    keep_ckpts = int(tn.get("keep_ckpts", 3))
+    recent = deque()
+    if resume:
+
+        def _ck_step(path):
+            try:
+                return int(path.stem.rsplit("_", 1)[1])
+            except (IndexError, ValueError):
+                return -1
+
+        existing = sorted([q for q in out.glob("ckpt_*.pt") if _ck_step(q) >= 0],
+                          key=_ck_step)
+        while len(existing) > keep_ckpts:
+            try:
+                existing.pop(0).unlink()
+            except OSError:
+                pass
+        recent.extend(existing)
     fp16 = bool(tn["fp16"]) and dev.type == "cuda"
     grad_ckpt = bool(tn["grad_ckpt"])
     act_drop = float(tn.get("action_dropout", 0.0))
@@ -583,7 +667,7 @@ def train(cfg, resume=False, stop_at=None):
 
     done = step >= tn["steps"]
     while not done:
-        for batch in dl:
+        for batch in _rng_isolate(lambda: iter(dl)):
             t_batch = time.time()
             lr = lr_at(step, tn["lr"], tn["warmup"], tn["steps"])
             for g in opt.param_groups:
@@ -782,17 +866,28 @@ def train(cfg, resume=False, stop_at=None):
                 t0, run_loss, n_run = time.time(), 0.0, 0
                 step_time_sum = 0.0
 
-            if step % tn.get("eval_every", 10000) == 0:
+            if _should_eval(step, end_step, tn.get("eval_every", 10000)):
                 # evaluate EMA weights without disturbing training weights
                 cur = {k: v.detach().clone() for k, v in model.state_dict().items()}
                 model.load_state_dict(ema.shadow)
-                vloss, vpsnr = evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
-                tloss, tpsnr = evaluate_val(model, test_x, test_act_t, test_ctx, test_gt, cfg, dev)
+                vloss, vpsnr, vh = _rng_isolate(
+                    evaluate_val, model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
+                test_every = int(tn.get("test_every", 0))
+                do_test = _should_test(step, end_step, test_every)
+                if do_test:
+                    tloss, tpsnr, th = _rng_isolate(
+                        evaluate_val, model, test_x, test_act_t, test_ctx, test_gt,
+                        cfg, dev)
+                else:
+                    tloss = tpsnr = float("nan")
+                    th = {h: float("nan") for h in range(1, T + 1)}
                 ts = 0.0
                 if sample_clips and (step >= next_sample or step >= end_step):
-                    ts = _save_sample_video(model, sample_clips, cfg, out, step, dev)
+                    ts = _rng_isolate(_save_sample_video, model, sample_clips,
+                                      cfg, out, step, dev)
                     if long_sample is not None:
-                        ts += _save_long_rollout(model, long_sample, cfg, out, step, dev)
+                        ts += _rng_isolate(_save_long_rollout, model, long_sample,
+                                           cfg, out, step, dev)
                     sample_time += ts
                     t_elapsed = max(1e-6, time.time() - t_start)
                     budget = float(tn.get("sample_budget", 0.05))
@@ -802,14 +897,21 @@ def train(cfg, resume=False, stop_at=None):
                     print(f"  sample video {ts:.2f}s | overhead {100*sample_time/t_elapsed:.2f}%"
                           f" | next at {next_sample}")
                 model.train()
-                r5 = _evaluate_roll5(model, roll5_clips, cfg, dev) if roll5_clips else {}
+                r5 = (_rng_isolate(_evaluate_roll5, model, roll5_clips, cfg, dev)
+                      if roll5_clips else {})
                 model.load_state_dict(cur)
+                vhs = " ".join(f"h{h}={vh[h]:.2f}" for h in sorted(vh))
                 print(f"  val loss {vloss:.4f} | val PSNR@h{T} {vpsnr:.2f} dB"
-                      f" | test loss {tloss:.4f} | test PSNR@h{T} {tpsnr:.2f} dB")
+                      f" ({vhs}) | test loss {tloss:.4f} | test PSNR@h{T} {tpsnr:.2f} dB")
                 if r5:
                     print("  roll5 PSNR " + " ".join(
                         f"{k}={v:.2f}" for k, v in r5.items() if not k.endswith("_repeat")))
-                row = [step, f"{vloss:.6f}", f"{vpsnr:.3f}", f"{tloss:.6f}", f"{tpsnr:.3f}"]
+                row = [step, f"{vloss:.6f}", f"{vpsnr:.3f}",
+                       f"{tloss:.6f}" if do_test else "",
+                       f"{tpsnr:.3f}" if do_test else ""]
+                row += [f"{vh[h]:.3f}" for h in range(1, T + 1)]
+                row += [f"{th[h]:.3f}" if do_test else "" for h in range(1, T + 1)]
+                row += [int(tn.get("eval_steps", 8))]
                 row += [f"{r5.get(c, ''):.3f}" if isinstance(r5.get(c), float) else ""
                         for c in roll_cols]
                 wm.writerow(row)
@@ -831,10 +933,7 @@ def train(cfg, resume=False, stop_at=None):
                 path = out / f"ckpt_{step:07d}.pt"
                 _save(path, model, ema, opt, scaler, step, cfg)
                 recent.append(path)
-                while len(recent) > 3:
-                    old = recent.popleft()
-                    if old.exists():
-                        old.unlink()
+                _rotate_checkpoints(recent, keep_ckpts)
                 _save(out / "last.pt", model, ema, opt, scaler, step, cfg)
                 torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
                            out / "ema.pt")
