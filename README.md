@@ -1,24 +1,32 @@
-# gamewm — an action-free Minecraft world model on one 6GB RTX 3060
+# gamewm — action-conditioned SuperTux pixel world model (RTX 3060)
 
-Pixel-space autoregressive video model: given 8 frames, generate the next 4, and slide
-the window to roll out indefinitely. No actions, no gimbal, no real-time.
+Pixel-space, action-conditioned world model for **SuperTux level 1 (`welcome_antarctica`)**:
+48×36 RGB at 20 fps, 6-bit action masks (LEFT=1, RIGHT=2, JUMP=4, ACTION=8, DOWN=16, UP=32).
+The model predicts the next 0.8 s chunk (16 frames) from context + actions and slides the window
+to roll out through 3–5 s (and beyond, with degradation allowed after 5 s).
 
-## Why 32×32 (and why no upscaler yet)
+## Architecture (current)
 
-DIAMOND's CS:GO world model ran its **dynamics model at 30×56 px** and used a separate
-**×5 upsampler to 150×280** — 51M of its 381M params were the upsampler. The detail you
-remember from that demo came from the upsampler, not from a high-resolution dynamics model.
+- **x0-flow DiT**, pixel space, patch `(1,6,6)`→tokens; dim 256, depth 8, heads 4.
+- Chunk `C=16` context / `T=4` target; in_ch 9 (last frame + 6-bit action mask + placeholder).
+- Action conditioning via an MLP on the timestep embedding (AdaLN-zero blocks).
+- One-step sampler for rollouts (`sample_chunk(..., steps=1)`); 8-step sampler for training metrics.
+- Optional zero-init 3×3 residual post-conv after unpatchify (seam experiment).
 
-Minecraft frames are square, so the equivalent is **32×32**, tokenized with 4×4 patches
-(3 temporal × 8 × 8 = **192 tokens** over a 12-frame window). Stage 1 trains only the
-dynamics model; a small 32→64 upsampler is stage 2 (M4). We keep 64² shards on disk from
-the start so the upsampler needs no re-download.
+## Training recipe (this run's lineage)
+
+- 116-frame windows so the target ends **5 s** after the seed; generated-context curriculum up to
+  depth 24 (`window_extra: 96`, `max_prev_chunks: 24`, `p_max 0.25`, weight 0.5, ramp 2000).
+- Mirror augmentation 0.5, edge loss 0.10, action dropout 0.10, t1_frac 0.25, batch 8,
+  EMA 0.999, GPU-only (CUDA; CPU raises unless `GAMEWM_ALLOW_CPU=1` for tests).
+- New runs must start from this run's checkpoints only (pinned 30k EMA / 60k `final.pt`); old
+  chained warm starts are forbidden.
 
 ## Data
 
-[MineRL Navigate](https://zenodo.org/records/12659939) (MIT): 193 recordings, `recording.mp4`
-at 64×64, 20 fps, ~98 s each. The zip ships no split, so the test set is a deterministic
-20% tail of the sorted recording list.
+SuperTux runs captured with `supertux_bot` (engine in `vendor/supertux`), sharded to
+`data/supertux_l1_48` with per-split holdout masks. Build banks for action probes with
+`gamewm.scripts.engine_bank` and audit them with `gamewm.scripts.bank_audit`.
 
 ## Quickstart
 
@@ -26,50 +34,24 @@ at 64×64, 20 fps, ~98 s each. The zip ships no split, so the test set is a dete
 uv venv --system-site-packages .venv
 source .venv/bin/activate
 uv pip install -e . --no-deps
-
-python -m gamewm.data.download
-python -m gamewm.data.preprocess --raw data/raw/extracted --out data --sizes 32 64
-python -m gamewm.train --config configs/base32.yaml --resume
-python -m gamewm.scripts.sample --ckpt data/ckpt/base32/ema.pt --chunks 30
-python -m gamewm.scripts.evaluate --ckpt data/ckpt/base32/ema.pt --limit 10
+python -m gamewm.train --config configs/l1_clean60k.yaml
 ```
 
-Smoke test without the real dataset:
+Evaluate a checkpoint (fixed-clip 1-step protocol + stability bands):
 
 ```bash
-python -m gamewm.scripts.make_synthetic --out data/synth
-python -m gamewm.train --config configs/synth.yaml
+python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_clean60k/final.pt --chunks 25 --limit 12 \
+  --render-clips-file reports/clips_short_12.json --out reports/quality_60k.json
+python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_clean60k/final.pt --split val --chunks 25 \
+  --clips-file reports/clips_val_25.json --out reports/rollout_60k_val25.json
 ```
 
-## Layout
+## Status
 
-```
-configs/            base32.yaml, synth.yaml
-src/gamewm/
-  data/             download.py, preprocess.py, dataset.py
-  models/dit.py     pixel 3D DiT (AdaLN-zero, learned 3D pos, patch embed)
-  diffusion/flow.py rectified-flow loss, Euler sampler, rollouts
-  train/loop.py     loop, EMA, checkpoints, `python -m gamewm.train`
-  eval/metrics.py   PSNR / SSIM / optional LPIPS
-  scripts/          sample.py, evaluate.py, make_synthetic.py
-data/               raw/, shards32/, shards64/, ckpt/
-samples/            rollout mp4s
-reports/            metrics.md, notes
-```
+See `docs/STATUS.md` (metrics ledger) and `docs/ADVERSARIAL_REVIEW.md` (withdrawn claims and
+open correctness fixes). No action pass/fail claim is valid without a certified engine bank with
+same-observable player tracking and real positive controls.
 
-## Design notes
+## License
 
-- Rectified flow: `x_t = (1-t)·x0 + t·ε`, model regresses `ε - x0`; 15 Euler steps.
-- Fixed 12-frame window → learned 3D position embedding instead of RoPE (same grid every
-  step, so length generalization is not needed).
-- Context-noise augmentation is planned for M2 (anti-drift); checkpoints every 2k steps,
-  atomically; `--resume` restores model, EMA, optimizer and scaler.
-- Metrics: PSNR/SSIM per horizon 1/2/4/8, against a repeat-last-frame baseline; LPIPS is
-  used when `torchvision` is installed, otherwise reported as n/a.
-
-## Known limitations
-
-- Action-free: there is no way to control the model, by design for this stage.
-- 32×32 is deliberately low; expect blocky output until the stage-2 upscaler.
-- Research use only: MineRL is MIT but the underlying game footage is not ours to
-  redistribute, and no trained weights will be released.
+SuperTux is GPL; the game assets are not ours to redistribute beyond local research use.

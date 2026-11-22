@@ -66,6 +66,14 @@ command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
    `ssh laptop 'pgrep -af "<job>"'` / log tails — do not assume a job died.
 1. GPU or nothing for gamewm training/evals (CUDA or Apple MPS; CPU raises).
 2. Every gamewm code/config change goes through the codex review loop until approved.
+   User instruction 2026-11-22: **trainer/eval and bank correctness fix reviews**
+   (branches `fix/trainer-eval`, `fix/bank-scorer`, follow-ups) use a FRESH
+   **gpt-6.2-astra, reasoning medium** session. Other setup/plan reviews use gpt-6.2-sol
+   medium in the standing session. If astra quota is exhausted, redeem a banked reset with
+   `codex-reset reset 1 --yes` (account has credits) or fall back to gpt-6.2-sol medium.
+   Codex invocation (same session) must be explicitly `gpt-6.2-sol`, reasoning effort
+   `medium`: `codex exec resume 01a200a8-009d-7280-a9ed-dbb5baf3858b \
+   -c model=gpt-6.2-sol -c model_reasoning_effort=medium - < prompt.txt`.
 3. Long-running work: detached (`setsid nohup`) on the laptop; report logs/paths, never block.
 4. Never expose public quick tunnels; use named Cloudflare tunnels / R2 for transfers.
 

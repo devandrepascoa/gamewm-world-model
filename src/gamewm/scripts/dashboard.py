@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CKPT = ROOT / "data" / "ckpt"
 MAX_POINTS = 1500
 GPU_HIST = deque(maxlen=720)  # ~1h at one sample / 5s
+RAM_HIST = deque(maxlen=720)
 GPU_LOCK = threading.Lock()
 
 
@@ -158,6 +159,48 @@ def _runtime_stats():
     d["age"] = round(age, 1)
     d["run"] = best[1].parent.name
     return d if age < 60 else None
+
+
+def sys_mem_info():
+    """System RAM usage (MB) for macOS and Linux, plus macOS memory pressure when available."""
+    import os
+    import sys
+    out = {"used_mb": None, "total_mb": None, "pressure": None}
+    try:
+        if sys.platform == "darwin":
+            total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], timeout=2).decode().strip())
+            vm = subprocess.check_output(["vm_stat"], timeout=2).decode()
+            vals = {}
+            for line in vm.splitlines():
+                if ":" in line:
+                    key, val = line.split(":", 1)
+                    vals[key.strip()] = int(val.strip().rstrip(".")) if val.strip().rstrip(".").isdigit() else 0
+            page = int(vals.get("page size of", 4096)) if vals.get("page size of") else 4096
+            if page < 1000:
+                page = page * 4096 if page else 4096
+            used_pages = (vals.get("Pages active", 0) + vals.get("Pages wired down", 0)
+                          + vals.get("Pages occupied by compressor", 0))
+            out["total_mb"] = round(total / 1e6)
+            out["used_mb"] = round(used_pages * page / 1e6)
+            try:
+                pr = subprocess.check_output(["memory_pressure"], timeout=2).decode()
+                for line in pr.splitlines():
+                    if "System-wide memory free percentage" in line:
+                        out["pressure"] = line.split(":")[-1].strip()
+            except Exception:
+                pass
+        else:
+            info = {}
+            for line in open("/proc/meminfo"):
+                key, val = line.split(":", 1)
+                info[key.strip()] = int(val.strip().split()[0])
+            total = info.get("MemTotal", 0) / 1000
+            avail = info.get("MemAvailable", 0) / 1000
+            out["total_mb"] = round(total)
+            out["used_mb"] = round(max(0.0, total - avail))
+    except Exception:
+        return out
+    return out
 
 
 def gpu_info():
@@ -310,6 +353,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <div class="card"><div class="k" id="utilk">GPU utilization</div><div class="v" id="util">–</div></div>
 <div class="card"><div class="k">gpu mem</div><div class="v" id="mem">–</div></div>
 <div class="card"><div class="k" id="tempk">gpu temp</div><div class="v" id="temp">–</div></div>
+<div class="card"><div class="k">ram used</div><div class="v" id="ram">–</div></div>
 <div class="card"><div class="k">gpu probe</div><div class="v" id="probe">–</div></div>
 <div class="card"><div class="k">lr</div><div class="v" id="lr">–</div></div>
 </div>
@@ -321,6 +365,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <canvas id="gpuChart" width="900" height="220"></canvas>
 <canvas id="gpuMemChart" width="900" height="220"></canvas>
 <canvas id="gpuPwrChart" width="900" height="220"></canvas>
+<canvas id="ramChart" width="900" height="220"></canvas>
 <canvas id="rollChart" width="900" height="220"></canvas>
 </div>
 <div id="longs"></div>
@@ -359,9 +404,14 @@ function refresh(){
     if(cur && RUNS.find(r=>r.name===cur)) sel.value=cur;
     if(!SEL && RUNS.length) SEL=RUNS.findIndex(r=>r.name===sel.value);
     window.__gpuHist=(d.gpu_history||[]).map(p=>[p[0],p[1]]);
-    window.__gpuMemHist=(d.gpu_history||[]).map(p=>[p[0],p[2]||0]);
-    window.__gpuPwrHist=(d.gpu_history||[]).map(p=>[p[0],p[3]||0]);
+    window.__gpuMemHist=(d.gpu_history||[]).filter(p=>p[2]!=null).map(p=>[p[0],p[2]]);
+    window.__gpuPwrHist=(d.gpu_history||[]).filter(p=>p[3]!=null).map(p=>[p[0],p[3]]);
+    window.__ramHist=(d.ram_history||[]).map(p=>[p[0],p[1]]);
     drawAll();
+    const ram=d.ram;
+    document.getElementById('ram').textContent=(ram&&ram.used_mb!=null)
+      ? (ram.used_mb/1024).toFixed(1)+'/'+((ram.total_mb||0)/1024).toFixed(0)+' GB'
+      : '–';
     const g=d.gpu;
     window.__gpuSource=g?g.source:null;
     document.getElementById('utilk').textContent=(g&&g.source==='macos-probe')?'GPU active residency':'GPU utilization';
@@ -382,6 +432,14 @@ function refresh(){
     document.getElementById('probe').textContent=g?(g.status+(g.age!=null?' · '+g.age+'s':'')):'–';
   }).catch(e=>{document.getElementById('status').textContent='error: '+e;});
   setTimeout(refresh, 3000);
+}
+function drawMaybe(canvas, series, color, label, waiting){
+  if(series&&series.length){ draw(canvas, series, color, label); return; }
+  const c=canvas.getContext('2d'); const W=canvas.width,H=canvas.height;
+  c.clearRect(0,0,W,H); c.fillStyle='#161b22'; c.fillRect(0,0,W,H);
+  c.fillStyle='#8b949e'; c.font='11px monospace';
+  c.fillText(label,8,14);
+  c.fillText(waiting,8,34);
 }
 function draw2(canvas, s1, c1, l1, s2, c2, l2){
   const c=canvas.getContext('2d'); const W=canvas.width,H=canvas.height;
@@ -423,12 +481,12 @@ function drawAll(){
     const gl=(window.__gpuSource==='macos-probe')?'GPU active residency % (history)':'GPU utilization % (history)';
     draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', gl, 0, 100);
   }
-  if(window.__gpuMemHist&&window.__gpuMemHist.length){
-    draw(document.getElementById('gpuMemChart'), window.__gpuMemHist, '#58a6ff', 'GPU mem MB (history)');
-  }
-  if(window.__gpuPwrHist&&window.__gpuPwrHist.length){
-    draw(document.getElementById('gpuPwrChart'), window.__gpuPwrHist, '#d29922', 'GPU power mW (history)');
-  }
+  drawMaybe(document.getElementById('gpuMemChart'), window.__gpuMemHist, '#58a6ff',
+            'GPU mem MB (history)', 'waiting for GPU memory stats (trainer runtime.json)');
+  drawMaybe(document.getElementById('gpuPwrChart'), window.__gpuPwrHist, '#d29922',
+            'GPU power mW (history)', 'waiting for GPU power (macOS probe)');
+  drawMaybe(document.getElementById('ramChart'), window.__ramHist, '#3fb950',
+            'RAM used MB (history)', 'waiting for RAM stats');
   const rc=document.getElementById('rollChart').getContext('2d');
   if(r.roll_series&&r.roll_series.length){
     draw2(document.getElementById('rollChart'),
@@ -489,8 +547,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/metrics":
             with GPU_LOCK:
                 hist = list(GPU_HIST)
-            body = json.dumps({"runs": discover(), "gpu": gpu_info(),
-                               "gpu_history": hist, "time": time.time()}).encode()
+            with GPU_LOCK:
+                ram_hist = list(RAM_HIST)
+            body = json.dumps({"runs": discover(), "gpu": gpu_info(), "ram": sys_mem_info(),
+                               "gpu_history": hist, "ram_history": ram_hist,
+                               "time": time.time()}).encode()
             self._send(200, body, "application/json")
         elif path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
@@ -513,8 +574,12 @@ def gpu_sampler():
             g = gpu_info()
             if g is not None and g.get("util") is not None:
                 with GPU_LOCK:
-                    GPU_HIST.append([time.time(), g["util"], g.get("mem_used") or 0,
-                                     g.get("gpu_mw") or 0])
+                    GPU_HIST.append([time.time(), g["util"], g.get("mem_used"),
+                                     g.get("gpu_mw")])
+                rm = sys_mem_info()
+                if rm.get("used_mb") is not None:
+                    with GPU_LOCK:
+                        RAM_HIST.append([time.time(), rm["used_mb"]])
         except Exception:
             pass
         time.sleep(5)
