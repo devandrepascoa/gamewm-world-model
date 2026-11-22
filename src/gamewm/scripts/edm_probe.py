@@ -164,7 +164,7 @@ def probe(args, dev):
     res = {}
     for steps in (3, 2):
         per = {a: [] for a in M}
-        for i in idx:
+        for ctx_i, i in enumerate(idx):
             hist = z["ctx"][i][-4:]
             tpl = tux_template(hist[-1])
             for a, m in M.items():
@@ -172,6 +172,24 @@ def probe(args, dev):
                 dx, dy = bg_shift(list(fr))
                 tdx = track(tpl, fr) if tpl is not None else None
                 per[a].append({"bg": float(dx), "tux": tdx})
+                if ctx_i < args.video_contexts:
+                    os.makedirs(args.videos, exist_ok=True)
+                    vp = os.path.join(args.videos, "edm_%s_%dstep_ctx%d.mp4" % (a, steps, i))
+                    vw = cv2.VideoWriter(vp, cv2.VideoWriter_fourcc(*"mp4v"), 20,
+                                         (fr.shape[2] * 4, fr.shape[1] * 4))
+                    for f in fr:
+                        vw.write(cv2.cvtColor(cv2.resize(f, None, fx=4, fy=4,
+                                                         interpolation=cv2.INTER_NEAREST),
+                                              cv2.COLOR_RGB2BGR))
+                    vw.release()
+                    # also expose a copy in the run dir so the dashboard lists it
+                    try:
+                        import shutil
+                        run_dir = os.path.dirname(args.ckpt)
+                        if os.path.isdir(run_dir):
+                            shutil.copy(vp, os.path.join(run_dir, os.path.basename(vp)))
+                    except Exception:
+                        pass
         res[steps] = per
         print("=== steps", steps)
         for a in M:
@@ -216,6 +234,8 @@ def main():
     ap.add_argument("--nctx", type=int, default=8)
     ap.add_argument("--frames", type=int, default=20)
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--videos", default="reports/edm")
+    ap.add_argument("--video-contexts", type=int, default=2)
     args = ap.parse_args()
     dev = torch.device("cuda")
     if args.mode == "bench":
