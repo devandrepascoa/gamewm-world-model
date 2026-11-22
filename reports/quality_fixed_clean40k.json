@@ -1,0 +1,103 @@
+{
+ "ckpt": "data/ckpt/l1_clean60k/last.pt",
+ "clips": 12,
+ "span_frames": 116,
+ "clip_detail": [
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_flyingsnowball_7120_3.npy",
+   "start": 285,
+   "run": "runs_l1_enemies_flyingsnowball_7120_3"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_jumpy_8608_2.npy",
+   "start": 386,
+   "run": "runs_l1_enemies_jumpy_8608_2"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_1632_1.npy",
+   "start": 98,
+   "run": "runs_l1_enemies_smartball_1632_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_1632_2.npy",
+   "start": 97,
+   "run": "runs_l1_enemies_smartball_1632_2"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_1632_3.npy",
+   "start": 94,
+   "run": "runs_l1_enemies_smartball_1632_3"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_3008_1.npy",
+   "start": 317,
+   "run": "runs_l1_enemies_smartball_3008_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_3008_3.npy",
+   "start": 318,
+   "run": "runs_l1_enemies_smartball_3008_3"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_7552_2.npy",
+   "start": 754,
+   "run": "runs_l1_enemies_smartball_7552_2"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1984_2.npy",
+   "start": 566,
+   "run": "runs_l1_enemies_snowball_1984_2"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1984_3.npy",
+   "start": 612,
+   "run": "runs_l1_enemies_snowball_1984_3"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_4800_1.npy",
+   "start": 844,
+   "run": "runs_l1_enemies_snowball_4800_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_4800_2.npy",
+   "start": 288,
+   "run": "runs_l1_enemies_snowball_4800_2"
+  }
+ ],
+ "one_chunk": {
+  "mse": 0.0021528093323771222,
+  "psnr": 26.92438015512273,
+  "ssim": 0.9156495357553164,
+  "lpips": 0.03049419486584763,
+  "grad_ratio": 0.8682875235875448,
+  "edge_l1": 0.023655639961361885
+ },
+ "motion": {
+  "grad_ratio": 0.7591119934411009,
+  "edge_l1": 0.07668123373554812,
+  "coverage": 0.4955471994148361
+ },
+ "stability": {
+  "h20": {
+   "free_mse": 0.04017932262892524,
+   "free_psnr": 19.98057380493624,
+   "repeat_mse": 0.06363904119158785,
+   "reset_mse": 0.01893766433931887,
+   "free_over_reset": 2.1216619910990757
+  },
+  "h60": {
+   "free_mse": 0.0610091391329964,
+   "free_psnr": 18.166650943871574,
+   "repeat_mse": 0.07575821814437707,
+   "reset_mse": 0.007351854874286801,
+   "free_over_reset": 8.29846891379434
+  },
+  "h100": {
+   "free_mse": 0.07444644874582688,
+   "free_psnr": 17.302160055174827,
+   "repeat_mse": 0.0918401600793004,
+   "reset_mse": 0.029883637713889282,
+   "free_over_reset": 2.491211058659895
+  }
+ }
+}
