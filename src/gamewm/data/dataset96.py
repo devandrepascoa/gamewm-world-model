@@ -41,9 +41,9 @@ def interval_clean(valid, ids):
     k = np.arange(len(i) - 1)
     lo, hi = i[k], i[k + 1]
     bad = np.r_[0, np.cumsum(~np.asarray(valid, bool))]
-    valid_span = (bad[hi + 1] - bad[lo]) == 0          # every source frame in [lo, hi] valid
-    # mapped ID constant over [lo, hi+?]: compare all ids[lo:hi+1] to ids[lo]
-    id_span = np.array([np.all(ids[lo_j:hi_j + 1] == ids[lo_j]) for lo_j, hi_j in zip(lo, hi)])
+    valid_span = (bad[hi + 1] - bad[lo]) == 0          # validity on [lo, hi]
+    # outgoing labels checked on [lo, hi): every frame that issues an outgoing action
+    id_span = np.array([np.all(ids[lo_j:hi_j] == ids[lo_j]) for lo_j, hi_j in zip(lo, hi)])
     clean = valid_span & id_span
     if len(clean):
         clean[0] = False  # no predecessor interval for the first output frame

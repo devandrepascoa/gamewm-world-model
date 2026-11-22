@@ -22,12 +22,23 @@ from gamewm.data.dataset96 import (SRC_SPLIT, audit_run, map_action_ids,
 RAW_MASK_DOC = {i: int(i) for i in range(64)}
 
 
-def sha256_list(paths):
+def sha256_content(root, src, names):
     h = hashlib.sha256()
-    for p in paths:
-        st = os.stat(p)
-        h.update(os.path.basename(p).encode())
-        h.update(str(st.st_size).encode())
+    for name in sorted(names):
+        for sub, key in (("valid", None), ("actions", None), ("shards", None)):
+            if sub == "valid":
+                fp = os.path.join(root, "valid", "PLACEHOLDER", name)
+                continue
+        fp_v = glob.glob(os.path.join(root, "valid", "*", name))
+        fp_a = os.path.join(root, "actions", src, name)
+        fp_s = os.path.join(root, "shards", src, name)
+        h.update(name.encode())
+        if fp_v:
+            h.update(hashlib.sha256(open(fp_v[0], "rb").read()).digest())
+        else:
+            h.update(b"MISSING_VALID")
+        h.update(hashlib.sha256(open(fp_a, "rb").read()).digest() if os.path.exists(fp_a) else b"MISSING_ACTIONS")
+        h.update(str(os.path.getsize(fp_s)).encode() if os.path.exists(fp_s) else b"MISSING_SHARD")
     return h.hexdigest()
 
 
@@ -101,9 +112,11 @@ def main():
             "split_files_present": all(len(tri[s]) > 0 for s in tri)}
     report["gate"] = gate
     report["launch_blocked"] = not all(gate.values())
-    report["hashes"] = {"train_valid_sha": sha256_list(tri["train"]),
-                        "val_valid_sha": sha256_list(tri["val"]),
-                        "test_valid_sha": sha256_list(tri["test"])}
+    report["hashes"] = {
+        "train_content_sha": sha256_content(root, "train", [os.path.basename(p) for p in tri["train"]]),
+        "val_content_sha": sha256_content(root, "train", [os.path.basename(p) for p in tri["val"]]),
+        "test_content_sha": sha256_content(root, "test", [os.path.basename(p) for p in tri["test"]]),
+        "inventory": {s: len(tri[s]) for s in tri}}
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     open(args.out + ".json", "w").write(json.dumps(report, indent=1, default=str))
     lines = ["# 96x64/16Hz dataset L0 audit", "",
