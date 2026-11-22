@@ -315,6 +315,15 @@ python -m gamewm.train \
 Because MPS inference is ~3 ms/chunk, this pilot is also the first real check that a playable
 realtime demo will fit the 200 ms/chunk budget on the Mac.
 
+### Fair/fast comparison run (64-frame / depth-11 recipe)
+
+`configs/m5_capacity_384_cmp64.yaml` replicates the RTX 3060 clean-60k recipe (window_extra 44,
+aux depth 11, context noise 0.3 / stale 0.1, lr 2e-4 cosine, batch 8) on the Mac subset, with
+MPS-safe settings (`fp16: false`, `workers: 2`, `preload: false`), 50k steps for a ~2 h budget,
+eval every 2500, media every 1500, auto-commit + per-eval push on. Use it to get an
+apples-to-apples short-horizon number against `l1_clean60k`; the 116-frame/depth-24 run remains
+the long-horizon candidate.
+
 ### Results branch (do this before launching / committing)
 
 Create the experiment branch first so every partial commit lands on it, never on `master`:
