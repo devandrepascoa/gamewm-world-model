@@ -26,47 +26,80 @@ from gamewm.models.dit import DiT
 from gamewm.platform import describe, get_device, require_accelerator
 
 
-def _auto_commit_results(out, cfg, step):
-    """Commit run results (metrics/log/config/runtime + reports) to the results branch.
+def _git(repo, *args, timeout=60):
+    return subprocess.run(["git", "-C", str(repo)] + list(args),
+                          capture_output=True, text=True, timeout=timeout)
 
-    Enabled with train.auto_commit; never raises into the training loop.
-    """
+
+def _auto_commit_init(cfg):
+    """Prepare an experiment branch for automatic result commits (macOS only)."""
+    if sys.platform != "darwin" and os.environ.get("GAMEWM_AUTOCOMMIT_TEST") != "1":
+        print("auto-commit is macOS-only; disabled on this platform")
+        return {}
     try:
-        if sys.platform != "darwin":
-            print("auto-commit is macOS-only; skipping on this platform")
+        repo = Path(__file__).resolve().parents[3]
+        if _git(repo, "rev-parse", "--git-dir").returncode != 0:
+            print("auto-commit disabled: not a git repository")
+            return {}
+        branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if branch in ("", "HEAD", "master", "main"):
+            want = "m5/" + time.strftime("%Y%m%d")
+            exists = _git(repo, "rev-parse", "--verify", want).returncode == 0
+            r = _git(repo, "checkout", want) if exists else _git(repo, "checkout", "-b", want)
+            if r.returncode != 0:
+                print(f"auto-commit disabled: cannot enter {want}: {r.stderr.strip()[:200]}")
+                return {}
+            branch = want
+        elif not branch.startswith("m5/"):
+            print(f"auto-commit disabled: current branch {branch} is not an m5/* experiment branch")
+            return {}
+        sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        push = bool(cfg["train"].get("auto_commit_push", False))
+        print(f"auto-commit enabled on {branch} (source {sha[:8]}, push_at_end={push})")
+        return {"branch": branch, "source_sha": sha, "push": push, "last_step": None}
+    except Exception as exc:
+        print(f"auto-commit disabled: {exc}")
+        return {}
+
+
+def _auto_commit_results(out, cfg, step, state):
+    """Commit only this run's allowlisted artifacts; never raises into training."""
+    if not state:
+        return
+    try:
+        if state.get("last_step") == step:
             return
         repo = Path(__file__).resolve().parents[3]
-        git = ["git", "-C", str(repo)]
-        if subprocess.run(git + ["rev-parse", "--git-dir"], capture_output=True).returncode != 0:
-            return
         out = Path(out)
         run = out.name
-        branch = subprocess.run(git + ["rev-parse", "--abbrev-ref", "HEAD"],
-                                capture_output=True, text=True).stdout.strip()
-        if branch in ("", "master", "main", "HEAD"):
-            branch = "m5/" + time.strftime("%Y%m%d")
-            subprocess.run(git + ["checkout", "-b", branch], capture_output=True)
+        end_step = int(cfg["train"]["steps"])
+        final = step >= end_step
         res = repo / "results" / run
         res.mkdir(parents=True, exist_ok=True)
         for name in ("metrics.csv", "log.csv", "config.yaml", "runtime.json"):
             src = out / name
             if src.exists():
                 shutil.copy2(src, res / name)
-        sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True,
-                             text=True).stdout.strip()
-        (res / "source_sha.txt").write_text(sha + "\n")
+        (res / "source_sha.txt").write_text(state["source_sha"] + "\n")
         (res / "env.txt").write_text(
             f"python {sys.version.split()[0]}\ntorch {torch.__version__}\n")
         (res / "checkpoint_step.txt").write_text(f"step {step}\n")
-        subprocess.run(git + ["add", "results", "reports"], capture_output=True)
-        staged = subprocess.run(git + ["diff", "--cached", "--quiet"], capture_output=True)
-        if staged.returncode == 0:
+        paths = [f"results/{run}"]
+        if final:
+            paths.append(":(glob)reports/*m5*")
+        for path in paths:
+            _git(repo, "add", "--", path)
+        r = _git(repo, "commit", "--only", "-m",
+                 f"auto: {run} step {step}", "--", *paths, timeout=180)
+        if r.returncode != 0:
+            print(f"auto-commit skipped ({run} step {step}): {r.stderr.strip()[:200]}")
             return
-        subprocess.run(git + ["commit", "-m",
-                              f"auto: {run} step {step}"], capture_output=True, timeout=120)
-        subprocess.run(git + ["push", "-u", "origin", branch],
-                       capture_output=True, timeout=180)
-        print(f"auto-committed results for {run} step {step} on {branch}")
+        state["last_step"] = step
+        status = "committed locally"
+        if state.get("push") and final:
+            P = _git(repo, "push", "-u", "origin", state["branch"], timeout=240)
+            status = "committed + pushed" if P.returncode == 0 else "committed (push pending)"
+        print(f"auto-commit: {run} step {step} {status} on {state['branch']}")
     except Exception as exc:
         print(f"auto-commit skipped: {exc}")
 
@@ -490,6 +523,7 @@ def train(cfg, resume=False, stop_at=None):
     end_step = int(stop_at) if stop_at else int(tn["steps"])
     dev = require_accelerator("train")
     print(f"device: {describe(dev)}")
+    auto_state = _auto_commit_init(cfg) if tn.get("auto_commit", False) else {}
     out = Path(tn["out"])
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
@@ -975,8 +1009,8 @@ def train(cfg, resume=False, stop_at=None):
                                 "best_psnr": float(vpsnr)}, _bt)
                     os.replace(_bt, out / "best.pt")
                     print(f"  new best val PSNR {best_psnr:.2f} dB")
-                if tn.get("auto_commit", False):
-                    _auto_commit_results(out, cfg, step)
+                if auto_state:
+                    _auto_commit_results(out, cfg, step, auto_state)
 
             if step % tn["ckpt_every"] == 0 or step >= end_step:
                 path = out / f"ckpt_{step:07d}.pt"
@@ -992,8 +1026,8 @@ def train(cfg, resume=False, stop_at=None):
                 break
 
     _save(out / "final.pt", model, ema, opt, scaler, step, cfg)
-    if tn.get("auto_commit", False):
-        _auto_commit_results(out, cfg, step)
+    if auto_state:
+        _auto_commit_results(out, cfg, step, auto_state)
     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, out / "ema.pt")
     f.close()
     fm.close()

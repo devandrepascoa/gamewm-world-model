@@ -64,3 +64,4 @@ train:
   warmup: 500
   weight_decay: 0.01
   auto_commit: true
+  auto_commit_push: false
