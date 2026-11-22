@@ -2,8 +2,8 @@
 set -euo pipefail
 cd /home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm
 log(){ echo "[$(date +%H:%M:%S)] $*"; }
-log "pipeline2 waiting for PIPELINE_DONE"
-while ! grep -q PIPELINE_DONE /tmp/pipeline_after_60k.log 2>/dev/null; do sleep 20; done
+log "pipeline2 waiting for PIPELINE3_DONE"
+while ! grep -q PIPELINE3_DONE /tmp/pipeline3_action.log 2>/dev/null; do sleep 20; done
 while pgrep -f "pipeline_after_60k.sh" >/dev/null 2>&1; do sleep 10; done
 log "seam pipeline done; pinning batch16 EMAs + starting batch16"
 rm -rf data/ckpt/l1_clean60k_b16

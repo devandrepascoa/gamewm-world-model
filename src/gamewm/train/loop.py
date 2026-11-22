@@ -597,8 +597,14 @@ def train(cfg, resume=False, stop_at=None):
                 aux_rows = n_base
                 if _am.get("replace", True):
                     bf, ba = bank_ds.sample(n_bank)
-                    frames = torch.cat([frames[:n_base], bf.to(dev)], dim=0)
-                    act = torch.cat([act[:n_base], ba.to(dev)], dim=0)
+                    bf, ba = bf.to(dev), ba.to(dev)
+                    win = int(frames.shape[2])
+                    if bf.shape[2] < win:
+                        pad = win - int(bf.shape[2])
+                        bf = torch.cat([bf, bf[:, :, -1:].expand(-1, -1, pad, -1, -1)], dim=2)
+                        ba = torch.cat([ba, ba[:, -1:].expand(-1, pad)], dim=1)
+                    frames = torch.cat([frames[:n_base], bf], dim=0)
+                    act = torch.cat([act[:n_base], ba], dim=0)
             # horizontal mirror augmentation: flip frames and swap LEFT/RIGHT
             # bits in the raw masks before any conditioning path is built
             mirror_p = float(tn.get("mirror_p", 0.0))
@@ -701,7 +707,7 @@ def train(cfg, resume=False, stop_at=None):
                     a2 = target_actions(act, tgt_off, T)
                     bits2 = torch.stack([((a2 >> i) & 1).float() for i in range(6)], dim=-1)
                     if keep is not None:
-                        bits2 = bits2 * keep
+                        bits2 = bits2 * keep[:bits2.shape[0]]
                     # supervised chunk at deployment endpoint t=1, fresh noise
                     noisy2 = torch.randn_like(gt2)
                     inp2 = torch.cat([ctx2, noisy2], dim=2)
