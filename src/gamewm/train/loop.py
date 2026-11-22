@@ -449,6 +449,8 @@ def train(cfg, resume=False, stop_at=None):
                             weight_decay=tn["weight_decay"], betas=(0.9, 0.95))
     scaler = torch.amp.GradScaler("cuda", enabled=bool(tn["fp16"]) and dev.type == "cuda")
     init_from = cfg.get("init_from")
+    if init_from and not resume and not Path(init_from).exists():
+        raise SystemExit(f"init_from configured but missing: {init_from}")
     if init_from and Path(init_from).exists() and not resume:
         ic = torch.load(init_from, map_location="cpu", weights_only=False)
         sd = ic.get("ema") or ic.get("model")
