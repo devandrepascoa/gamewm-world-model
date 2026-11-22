@@ -32,12 +32,14 @@ import csv
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
+import cv2
 import numpy as np
 import torch
 import yaml
@@ -85,6 +87,9 @@ class TrainConfig:
     gen_k_max: int = 2
     log_every: int = 25
     ckpt_every: int = 5000
+    media_every: int = 500
+    media_horizon: int = 48
+    media_contexts: int = 2
     val_every: int = 5000
     eval_batch: int = 8
     eval_seed: int = 7919
@@ -341,7 +346,100 @@ def evaluate(eval_model, ema, val_batch, cfg, dev, amp_dtype):
             "val_h": psnrs, "eval_steps": int(b)}
 
 
+
+
+# --------------------------------------------------------------------------- media artifacts
+def _rgb_frames(t):
+    """torch (T,3,H,W) in [-1,1] -> list of uint8 HWC RGB frames."""
+    u = edm96.to_uint8(t.detach().float().cpu()).permute(0, 2, 3, 1).numpy()
+    return [u[i] for i in range(u.shape[0])]
+
+
+def _write_video(frames, path, fps=16):
+    h, w = frames[0].shape[:2]
+    path = Path(path)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", f"{w}x{h}", "-framerate", str(fps), "-i", "-",
+           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+           "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    for f in frames:
+        proc.stdin.write(f.tobytes())
+    proc.stdin.close()
+    proc.wait()
+
+
+def write_media(model, sampler, test_ds, out, step, dev, cfg):
+    """GT-action 3 s rollouts + GT|model comparison + PNG grid into <out>/samples."""
+    _base = Path(cfg.data_root) if cfg.data_root else Path(os.environ.get("GAMEWM_ROOT", Path.cwd()))
+    root = _base / "data" / "supertux_l1_96_16"
+    was_training = model.training
+    model.eval()
+    rng = np.random.default_rng(424242 + int(step))
+    horizon = int(cfg.media_horizon)
+    man = json.loads((root / "manifest.json").read_text())
+    names = [e["name"] for e in man["levels"] if e["split"] == "test"]
+    rng.shuffle(names)
+    smp = Path(out) / "samples"
+    smp.mkdir(parents=True, exist_ok=True)
+    wrote = 0
+    for name in names:
+        if wrote >= int(cfg.media_contexts):
+            break
+        try:
+            fr = np.load(root / "shards" / "test" / f"{name}.npy")
+            ac = np.load(root / "actions" / "test" / f"{name}.npy")
+            mx = np.load(root / "mixed" / "test" / f"{name}.npy")
+        except FileNotFoundError:
+            continue
+        if len(fr) < horizon + 8 or len(ac) < horizon + 8:
+            continue
+        ok = [s0 for s0 in range(5, len(fr) - horizon - 2)
+              if not mx[s0 - 5:s0 + horizon + 1].any()]
+        if not ok:
+            continue
+        s0 = int(rng.choice(ok))
+        frames = torch.from_numpy(np.ascontiguousarray(fr[s0:s0 + 4 + horizon]))
+        frames = frames.float().permute(0, 3, 1, 2) / 127.5 - 1
+        slots_all = np.asarray(ac[s0 - 5:s0 + horizon], dtype=np.int64)
+        obs = frames[:4].unsqueeze(0).to(dev)
+        gen = []
+        for j in range(horizon):
+            act = torch.from_numpy(np.ascontiguousarray(slots_all[j:j + 5]))[None].long().to(dev)
+            nxt = edm96.sample_next_frame(model, sampler, obs, act,
+                                          noise_seed=90000 + int(step) + j + 17 * wrote)
+            gen.append(nxt)
+            obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)
+        gen = torch.stack(gen, dim=1)
+        gt = frames[4:4 + horizon]
+        g = _rgb_frames(gt)
+        m = _rgb_frames(gen[0])
+        comp = []
+        for a, c in zip(g, m):
+            pair = np.concatenate([a, c], axis=1)
+            pair = cv2.copyMakeBorder(pair, 12, 0, 0, 0, cv2.BORDER_CONSTANT, value=(20, 20, 20))
+            cv2.putText(pair, "GT", (2, 9), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (255, 255, 255), 1)
+            cv2.putText(pair, "MODEL", (a.shape[1] + 2, 9), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.3, (255, 255, 255), 1)
+            comp.append(pair)
+        _write_video(comp, smp / ("compare_step%07d_ctx%d_3s.mp4" % (step, wrote)))
+        _write_video(m, smp / ("long_%07d_ctx%d_3s.mp4" % (step, wrote)))
+        idxs = [0, horizon // 3, 2 * horizon // 3, horizon - 1]
+        grid = np.concatenate([np.concatenate([g[i], m[i]], axis=1) for i in idxs], axis=0)
+        grid = cv2.resize(grid, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+        cv2.imwrite(str(smp / ("step%07d_ctx%d_3s_grid.png" % (step, wrote))),
+                    cv2.cvtColor(grid, cv2.COLOR_RGB2BGR))
+        wrote += 1
+    if wrote:
+        print("[edm96] media step %d -> %s (%d contexts, %d frames)"
+              % (step, smp, wrote, horizon), flush=True)
+    else:
+        print("[edm96] media skipped at step %d (no eligible test clip)" % step, flush=True)
+    model.train(was_training)
+
+
 # ---------------------------------------------------------------------------- checkpoints
+
 def _cpu_state(state):
     return {k: (v.detach().to("cpu").clone() if torch.is_tensor(v) else v)
             for k, v in state.items()}
@@ -469,6 +567,7 @@ def train(cfg: TrainConfig):
     torch_gen.manual_seed(int(cfg.seed) + 13)
 
     train_ds, val_ds = build_data(cfg)
+    test_ds = Native96("test", "train", root=cfg.data_root)
     ds_stats = train_ds.stats()
     print("[edm96] device=%s amp=%s out=%s" % (dev, amp_label, out), flush=True)
     print("[edm96] train pools=%s valid=%s mixed=%s" % (
@@ -635,6 +734,15 @@ def train(cfg: TrainConfig):
                 print("[edm96] val step %d loss %.5f psnr %.2f dB" %
                       (step, vs["val_loss"], vs["val_psnr"]), flush=True)
 
+            if (not cfg.probe and int(cfg.media_every) > 0
+                    and step % int(cfg.media_every) == 0):
+                phase_now = "ordinary" if step <= boundary else "generated"
+                payload_args = dict(step=step, model=model, ema=ema, opt=opt, scaler=scaler,
+                                    cfg=cfg, rng=rng, gen_rng=gen_rng, torch_gen=torch_gen,
+                                    phase=phase_now, amp_label=amp_label, val_stats=final_val)
+                save_checkpoint(out / "last.pt", **payload_args)
+                write_media(model, sampler, test_ds, out, step, dev, cfg)
+
             if not cfg.probe and (step % int(cfg.ckpt_every) == 0 or step == int(cfg.steps)):
                 phase_now = "ordinary" if step <= boundary else "generated"
                 payload_args = dict(step=step, model=model, ema=ema, opt=opt, scaler=scaler,
@@ -716,6 +824,10 @@ def main(argv=None):
     ap.add_argument("--log-every", type=int, default=None)
     ap.add_argument("--ckpt-every", type=int, default=None)
     ap.add_argument("--val-every", type=int, default=None)
+    ap.add_argument("--media-every", type=int, default=None,
+                    help="write 3s GT|model rollout videos + PNG grids every N steps (default 500)")
+    ap.add_argument("--media-horizon", type=int, default=None)
+    ap.add_argument("--media-contexts", type=int, default=None)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--device", default=None, choices=["cuda", "cpu"])
     ap.add_argument("--amp", default=None, choices=["auto", "bf16", "fp16", "none"])
@@ -731,6 +843,8 @@ def main(argv=None):
     cli = {"out": args.out, "steps": args.steps, "micro_batch": args.micro_batch,
            "grad_accum": args.grad_accum, "lr": args.lr, "log_every": args.log_every,
            "ckpt_every": args.ckpt_every, "val_every": args.val_every, "seed": args.seed,
+           "media_every": args.media_every, "media_horizon": args.media_horizon,
+           "media_contexts": args.media_contexts,
            "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac}
     cli = {k: v for k, v in cli.items() if v is not None}
     overrides.update(cli)
