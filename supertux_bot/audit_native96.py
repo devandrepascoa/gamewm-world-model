@@ -33,6 +33,7 @@ def main():
     for split in ("train", "test"):
         ents = [e for e in entries if e["split"] == split]
         id_clean = Counter(); clean = mixed = valid_n = frames_n = 0
+        val_overlap = 0
         jump = rev = 0
         jump_unmixed = rev_unmixed = 0
         jump_tl = rev_tl = 0
@@ -62,6 +63,7 @@ def main():
             n = len(acts)
             frames_n += n
             valid_n += int(valid.sum())
+            val_overlap += int((valid & vval).sum())
             clean_mask = valid & ~mix
             clean += int(clean_mask.sum()); mixed += int(mix.sum())
             if vval.any():
@@ -162,6 +164,7 @@ def main():
                 "_missing_files": missing_files,
                 "runs_with_val_masks": val_any, "frames": frames_n,
                 "valid_frames": valid_n, "valid_fraction": valid_n / max(frames_n, 1),
+                "val_overlap_frames": val_overlap,
                 "clean_intervals": clean, "mixed_intervals": mixed,
                 "mixed_rate": mixed / max(clean + mixed, 1),
                 "clean_per_id": {str(k): int(v) for k, v in sorted(id_clean.items())},
@@ -196,6 +199,11 @@ def main():
         "jump_ge_5k_each_pool": all(tr["pool_events"][str(L)]["jump"] >= 5_000 for L in (5, 6, 7)),
         "reversal_ge_5k_each_pool": all(tr["pool_events"][str(L)]["reversal"] >= 5_000 for L in (5, 6, 7)),
         "val_masks_present": tr["runs_with_val_masks"] > 0,
+        # Val masks are defined only on a subset of train runs (blocks), so require a usable
+        # cohort, not one per run; isolation means the masks never overlap the training frames.
+        "val_isolation_ok": (rep["splits"]["train"]["val_overlap_frames"] == 0
+                             and tr["runs_with_val_masks"] >= 100),
+        "valid_fraction_sane": 0.30 <= tr["valid_fraction"] <= 0.99,
     }
     rep["launch_blocked"] = not all(rep["gate"].values())
     os.makedirs((G / args.out).parent, exist_ok=True)
@@ -210,6 +218,7 @@ def main():
                   f"- per-pool event windows (L=5/6/7): "
                   + " ".join(f"L{L}=jump {e['jump']}/rev {e['reversal']}/span {e['reversal_span']}/win {e['windows']}"
                              for L, e in s["pool_events"].items()),
+                  f"- val-isolation overlap frames {s['val_overlap_frames']}",
                   f"- horizons {s['horizon_support']} val-mask runs {s['runs_with_val_masks']}", ""]
     lines += ["## alignment", json.dumps(rep["alignment"], indent=1),
               f"**launch_blocked = {rep['launch_blocked']}**"]

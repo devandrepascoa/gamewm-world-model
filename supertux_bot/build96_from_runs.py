@@ -68,11 +68,11 @@ def main():
     split_by_name = {e["name"]: e["split"] for e in man48["levels"]}
     orig_valid = {}
     orig_val = {}
-    for split_dir in (DATA48 / "valid").iterdir():
-        for p in split_dir.glob("*.npy"):
+    for dirname in ("train", "test"):
+        for p in sorted((DATA48 / "valid" / dirname).glob("*.npy")):
             orig_valid.setdefault(p.stem, np.load(p))
-            if split_dir.name == "val":
-                orig_val[p.stem] = np.load(p)
+    for p in sorted((DATA48 / "valid" / "val").glob("*.npy")):
+        orig_val[p.stem] = np.load(p)
     man96 = {"width": 96, "height": 64, "fps": 16, "capture_every_ticks": 4,
              "source": "regenerated original runs via supertux_bot/regen_from_originals.py",
              "levels": [], "skipped": []}
@@ -106,14 +106,15 @@ def main():
             mixed_flags = np.zeros(n, bool)
             mixed = 0
             for k, t in enumerate(ticks):
-                vals = [mask_by_tick.get(t + j, None) for j in range(4)]
-                vals = [v for v in vals if v is not None]
+                raw = [mask_by_tick.get(t + j, None) for j in range(4)]
+                incomplete = any(v is None for v in raw)   # fewer than 4 logged ticks
+                vals = [v for v in raw if v is not None]
                 if not vals:
                     prev = c_masks[c_ticks <= t]
                     v = prev[-1] if len(prev) else 0
                     vals = [v]
                 acts[k] = map_id(vals[0])
-                if len(set(vals)) > 1:
+                if incomplete or len(set(vals)) > 1:
                     mixed += 1
                     mixed_flags[k] = True
             states = np.zeros((n, 5), np.float32)
@@ -130,13 +131,23 @@ def main():
                 states[k] = row_at.get(int(t), [0, 0, 0, 0, 1])
             def map_mask(arr):
                 if arr is None or not len(arr):
-                    return np.ones(n, bool)
+                    return None          # fail closed: caller must reject the run
                 t0 = int(c_ticks[0]) if len(c_ticks) else int(ticks[0])
                 idx = np.clip((ticks - t0) // 3, 0, len(arr) - 1)
                 return arr[idx].astype(bool)
 
-            valid = map_mask(orig_valid.get(d.name))
-            valid_val = map_mask(orig_val.get(d.name))
+            is_train = split_by_name.get(name) == "train"
+            # NOTE: names are full level names ("runs_l1_run_000"); looking them up by the bare
+            # directory name silently produced all-True masks (no validity, no val isolation).
+            valid = map_mask(orig_valid.get(name))
+            valid_val = map_mask(orig_val.get(name)) if is_train else None
+            if valid is None or (is_train and valid_val is None):
+                absent = [k for k, v in (("valid", valid), ("valid_val", valid_val)) if v is None]
+                man96["skipped"].append({"name": name,
+                                          "reason": "missing original " + "+".join(absent)})
+                continue
+            if not is_train:
+                valid_val = np.zeros(n, bool)   # no val masks on test runs (never used)
             if n < args.min_frames:
                 man96["skipped"].append({"name": name, "reason": f"short {n}"})
                 continue

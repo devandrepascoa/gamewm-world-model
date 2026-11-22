@@ -224,6 +224,7 @@ def test_real_native_dataset_smoke():
     r, s = int(w.run_ids[0]), int(w.starts[0])
     assert np.array_equal(w.act[0], ds.actions(r)[s - 1:s + 4].astype(np.int64))
     dsv = Native96("train", "val", root=root)
-    assert dsv.pool_size(5) == ds.pool_size(5)   # valid_val == valid for the current capture
+    # validation masks are a real, disjoint held-out subset: strictly smaller, non-empty
+    assert 0 < dsv.pool_size(5) < ds.pool_size(5)
     dst = Native96("test", "train", root=root)
     assert dst.pool_size(5) > 10_000

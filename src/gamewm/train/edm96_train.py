@@ -132,6 +132,41 @@ def apply_smoke_defaults(cfg: TrainConfig) -> TrainConfig:
     return cfg
 
 
+_DATASET_FP_CACHE = {}
+
+
+def _dataset_content_sha256(data_root) -> str:
+    """sha256 over every dataset array (shards/actions/states/valid/valid_val/mixed).
+
+    The manifest hash only identifies the inventory; this binds the actual training content so a
+    same-shape shard or mask replacement invalidates a resume. Cached per process on the manifest
+    stat so checkpoint writes do not re-read ~18 GB.
+    """
+    root = Path(str(data_root)) / "data" / "supertux_l1_96_16"
+    man = root / "manifest.json"
+    try:
+        st = man.stat()
+        key = (str(root), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+    if key in _DATASET_FP_CACHE:
+        return _DATASET_FP_CACHE[key]
+    h = hashlib.sha256()
+    for sub in ("shards", "actions", "states", "valid", "valid_val", "mixed"):
+        for split in ("train", "test"):
+            d = root / sub / split
+            if not d.is_dir():
+                continue
+            for f in sorted(d.glob("*.npy")):
+                h.update(("%s/%s/%s\0" % (sub, split, f.name)).encode())
+                with open(f, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+    fp = h.hexdigest()
+    _DATASET_FP_CACHE[key] = fp
+    return fp
+
+
 def _manifest_sha256(data_root) -> str:
     """sha256 of the frozen dataset manifest, bound into every checkpoint config."""
     p = Path(str(data_root)) / "data" / "supertux_l1_96_16" / "manifest.json"
@@ -149,10 +184,12 @@ def _resume_config_diff(want: dict, got: dict):
             diff.append(sec)
     if want.get("seed") != got.get("seed"):
         diff.append("seed")
+    if want.get("amp") != got.get("amp"):
+        diff.append("amp")
     wtrain, gtrain = want.get("train", {}), got.get("train", {})
     for k in ("steps", "phase_boundary", "batch_size", "micro_batch", "grad_accum",
               "lr", "weight_decay", "clip", "ema", "gen_frac", "gen_micro_batch",
-              "gen_grad_accum", "feedback_frac"):
+              "gen_grad_accum", "gen_k_min", "gen_k_max", "feedback_frac"):
         if wtrain.get(k) != gtrain.get(k):
             diff.append("train." + k)
     return diff
@@ -168,6 +205,7 @@ def config_doc(cfg: TrainConfig) -> dict:
             "root": str(data_root),
             "dataset": "supertux_l1_96_16",
             "manifest_sha256": _manifest_sha256(data_root),
+            "content_sha256": _dataset_content_sha256(data_root),
             "context": edm96.SLOTS - 1,
             "target": 1,
             "fps": 16,
@@ -200,6 +238,8 @@ def config_doc(cfg: TrainConfig) -> dict:
             "gen_frac": float(cfg.gen_frac),
             "gen_micro_batch": int(cfg.gen_micro_batch),
             "gen_grad_accum": int(cfg.gen_grad_accum),
+            "gen_k_min": int(cfg.gen_k_min),
+            "gen_k_max": int(cfg.gen_k_max),
             "feedback_frac": float(cfg.feedback_frac),
             "out": str(cfg.out),
             "ckpt_every": int(cfg.ckpt_every),
