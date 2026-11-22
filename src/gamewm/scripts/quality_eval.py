@@ -11,6 +11,7 @@ Reports, on frozen held-out clips:
 """
 
 import argparse
+import pathlib
 import json
 import math
 import sys
@@ -38,6 +39,61 @@ def psnr_mse(mse):
 def psnr_unit(mse):
     """PSNR for [0, 1] tensors (data range 1). Uncapped (no 30 dB ceiling)."""
     return 10.0 * np.log10(1.0 / max(float(mse), 1e-12))
+
+
+def _resolve_clip_file(path):
+    """Portable clip resolution: local path, data-root rebase, or shard basename."""
+    p = Path(path)
+    if p.exists():
+        return p
+    parts = p.parts
+    if "data" in parts:
+        i = len(parts) - 1 - parts[::-1].index("data")
+        q = ROOT.joinpath(*parts[i:])
+        if q.exists():
+            return q
+    for sub in ("shards/train", "shards/test"):
+        q = ROOT / "data" / "supertux_l1_48" / sub / p.name
+        if q.exists():
+            return q
+    return p
+
+
+def _load_render_clips(manifest_path):
+    """Load and STRICTLY validate a short render clip manifest."""
+    man = json.loads(Path(manifest_path).read_text())
+    clips = []
+    for c in man["clips"]:
+        f = _resolve_clip_file(c["file"])
+        if not f.exists():
+            raise SystemExit(f"render clip manifest references missing file: {f}")
+        start = int(c["start"])
+        if start < 0:
+            raise SystemExit(f"render clip has negative start: {c}")
+        parts = f.parts
+        if "shards" not in parts:
+            raise SystemExit(f"render clip is not under a shards/<split> dir: {f}")
+        i = parts.index("shards")
+        data_root = pathlib.Path(*parts[:i])
+        split = parts[i + 1]
+        act = data_root / "actions" / split / f.name
+        if not act.exists():
+            raise SystemExit(f"render clip missing actions file: {act}")
+        clips.append({"file": str(f), "start": start,
+                      "run": c.get("run", f.stem)})
+    if not clips:
+        raise SystemExit(f"render clip manifest is empty: {manifest_path}")
+    return clips
+
+
+def repeat_last_mse(ctx, gt):
+    """MSE of the repeat-last baseline; shapes must match exactly (no broadcast)."""
+    last = ctx[:, :, -1]
+    assert last.dim() == 4, last.shape
+    assert last.shape == gt.shape, (last.shape, gt.shape)
+    a = (last + 1) / 2
+    b = (gt + 1) / 2
+    return float(((a - b) ** 2).mean())
 
 
 def _bootstrap_ci(vals, n=2000, seed=0):
@@ -192,10 +248,7 @@ def main():
     stab_clips = _list_clips(need, args.limit)
     render_clips = stab_clips
     if args.render_clips_file:
-        man = json.loads(Path(args.render_clips_file).read_text())
-        render_clips = [{"file": str(c["file"]), "start": int(c["start"]),
-                         "run": c.get("run", Path(c["file"]).stem)}
-                        for c in man["clips"]]
+        render_clips = _load_render_clips(args.render_clips_file)
     print(f"{len(render_clips)} render clips | {len(stab_clips)} stability clips | "
           f"stability span {need} frames ({need / 20:.1f}s)")
 
@@ -220,12 +273,9 @@ def main():
                                      "grad_ratio", "edge_l1")})
             for r in rows:
                 h_model.setdefault(r["h"], []).append(r["psnr"])
-            last = ctx[:, :, -1:]
             for h in range(1, T + 1):
-                gn = (gt[:, :, h - 1] + 1) / 2
-                rn = (last + 1) / 2
                 h_repeat.setdefault(h, []).append(
-                    psnr_unit(float(((rn - gn) ** 2).mean())))
+                    psnr_unit(repeat_last_mse(ctx, gt[:, :, h - 1])))
             per_clip_delta.append(float(np.mean(
                 [h_model[h][-1] - h_repeat[h][-1] for h in range(1, T + 1)])))
             gt_frames = gt[0].permute(1, 0, 2, 3)

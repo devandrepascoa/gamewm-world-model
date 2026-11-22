@@ -74,6 +74,20 @@ def predict(model, ctx, act_chunk, steps, eps=None):
     return sample_chunk(model, ctx, steps=steps, actions=act_chunk, eps=eps)
 
 
+def shuffle_actions(a0, seed):
+    """Deterministic permutation of the action chunk (paired shuffle baseline)."""
+    g = torch.Generator(device="cpu").manual_seed(int(seed))
+    perm = torch.randperm(a0.shape[1], generator=g)
+    return a0[:, perm.to(a0.device)], perm
+
+
+def _chunk_eps(gen, k, eps0, shape):
+    """Chunk noise: reuse the shared eps0 for chunk 0, deterministic afterwards."""
+    if k == 0:
+        return eps0
+    return torch.randn(*shape, generator=gen)
+
+
 def repeat_prediction(ctx0):
     """Repeat-last baseline: last context frame as a (N,3,H,W) prediction."""
     assert ctx0.dim() == 5, ctx0.shape
@@ -131,8 +145,8 @@ def main():
                 a = torch.from_numpy(_target_actions(
                     actions[s + k * T:s + k * T + C + T], C, T).astype(np.int64)
                 ).to(dev)[None]
-                eps = torch.randn(1, 3, T, clip.shape[1], clip.shape[2],
-                                  generator=noise).to(dev)
+                eps = _chunk_eps(noise, k, eps0,
+                                 (1, 3, T, clip.shape[1], clip.shape[2])).to(dev)
                 p = predict(model, cur, a, args.steps, eps=eps)
                 preds.append(p)
                 cur = torch.cat([cur[:, :, p.shape[2]:], p.detach()], dim=2)
@@ -141,8 +155,8 @@ def main():
             last = repeat_prediction(ctx0)
             a0 = torch.from_numpy(_target_actions(
                 actions[s:s + C + T], C, T).astype(np.int64)).to(dev)[None]
-            perm = torch.randperm(a0.shape[1], device=dev)
-            ps = predict(model, ctx0, a0[:, perm], args.steps, eps=eps0)
+            shuffled, _perm = shuffle_actions(a0, 4242 + len(rows))
+            ps = predict(model, ctx0, shuffled, args.steps, eps=eps0)
             pz = predict(model, ctx0, torch.zeros_like(a0), args.steps, eps=eps0)
             pg = predict(model, ctx0, a0, args.steps, eps=eps0)
             for h in HORIZONS:

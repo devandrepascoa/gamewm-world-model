@@ -67,6 +67,18 @@ def build_model(cfg):
 _ACTION_BANK_DS = None
 
 
+def _should_eval(step, end_step, eval_every):
+    """Routine eval every eval_every steps AND always at the final step."""
+    return step % max(1, int(eval_every)) == 0 or step >= end_step
+
+
+def _should_test(step, end_step, test_every):
+    """Test split at the final step and, if configured, every test_every steps."""
+    if step >= end_step:
+        return True
+    return int(test_every) > 0 and step % int(test_every) == 0
+
+
 def _require_resume_ckpt(resume, ckpt):
     """Raise when --resume was requested but the checkpoint does not exist."""
     if resume and not Path(ckpt).exists():
@@ -854,15 +866,14 @@ def train(cfg, resume=False, stop_at=None):
                 t0, run_loss, n_run = time.time(), 0.0, 0
                 step_time_sum = 0.0
 
-            if step % tn.get("eval_every", 10000) == 0:
+            if _should_eval(step, end_step, tn.get("eval_every", 10000)):
                 # evaluate EMA weights without disturbing training weights
                 cur = {k: v.detach().clone() for k, v in model.state_dict().items()}
                 model.load_state_dict(ema.shadow)
                 vloss, vpsnr, vh = _rng_isolate(
                     evaluate_val, model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
                 test_every = int(tn.get("test_every", 0))
-                do_test = test_every > 0 and step % test_every == 0
-                do_test = do_test or step >= end_step
+                do_test = _should_test(step, end_step, test_every)
                 if do_test:
                     tloss, tpsnr, th = _rng_isolate(
                         evaluate_val, model, test_x, test_act_t, test_ctx, test_gt,

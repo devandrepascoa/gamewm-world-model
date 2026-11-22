@@ -113,3 +113,60 @@ def test_short_manifest_is_representative():
         toks = Path(c["run"]).stem.split("_")
         fams.add(toks[2] if len(toks) > 2 and toks[0] == "runs" else toks[0])
     assert len(fams) >= 8, fams
+
+
+def test_final_eval_runs_when_not_multiple_of_eval_every():
+    from gamewm.train.loop import _should_eval, _should_test
+    assert _should_eval(2500, 4001, 2500)
+    assert _should_eval(4001, 4001, 2500)      # final step always evaluated
+    assert not _should_eval(2400, 4001, 2500)
+    assert _should_test(4001, 4001, 0)         # final test always
+    assert not _should_test(2500, 4001, 0)     # no routine test by default
+    assert _should_test(5000, 6000, 5000)
+    assert not _should_test(2500, 6000, 5000)
+
+
+def test_quality_repeat_last_identical_frame_mse_zero():
+    from gamewm.scripts.quality_eval import repeat_last_mse
+    ctx = torch.randn(1, 3, 16, 4, 4)
+    gt = ctx[:, :, -1]
+    assert repeat_last_mse(ctx, gt) < 1e-12
+    with pytest.raises(AssertionError):
+        repeat_last_mse(ctx, gt.unsqueeze(2))
+
+
+def test_quality_render_manifest_is_strict():
+    import json
+    import tempfile
+    from pathlib import Path
+    import gamewm.scripts.quality_eval as qe
+    with tempfile.TemporaryDirectory() as td:
+        good = json.loads(Path("reports/clips_short_12.json").read_text())
+        clips = qe._load_render_clips("reports/clips_short_12.json")
+        assert len(clips) == len(good["clips"])
+        bad = Path(td) / "bad.json"
+        bad.write_text(json.dumps({"clips": [{"file": "/nonexistent/x.npy",
+                                              "start": 0, "run": "x"}]}))
+        with pytest.raises(SystemExit):
+            qe._load_render_clips(str(bad))
+
+
+def test_seeded_shuffle_is_deterministic():
+    from gamewm.scripts.evaluate import shuffle_actions
+    a0 = torch.arange(8).view(1, 8)
+    s1, p1 = shuffle_actions(a0, 7)
+    s2, p2 = shuffle_actions(a0, 7)
+    assert torch.equal(p1, p2) and torch.equal(s1, s2)
+    _s3, p3 = shuffle_actions(a0, 8)
+    assert not torch.equal(p1, p3)
+
+
+def test_chunk_zero_reuses_shared_eps():
+    from gamewm.scripts.evaluate import _chunk_eps
+    gen = torch.Generator(device="cpu").manual_seed(3)
+    eps0 = torch.full((1, 3, 4, 2, 2), 0.5)
+    assert _chunk_eps(gen, 0, eps0, (1, 3, 4, 2, 2)) is eps0
+    a = _chunk_eps(gen, 1, eps0, (1, 3, 4, 2, 2))
+    gen2 = torch.Generator(device="cpu").manual_seed(3)
+    b = _chunk_eps(gen2, 1, eps0, (1, 3, 4, 2, 2))
+    assert torch.equal(a, b) and a.shape == (1, 3, 4, 2, 2)
