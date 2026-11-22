@@ -87,6 +87,16 @@ def _align(prev, sx, sy):
     return cv2.warpAffine(prev, m, (w, h))
 
 
+def world_coords(xs, ys, cam_dx, cam_dy):
+    """Image position -> world position: subtract the image-content camera shift.
+
+    A rightward camera pan moves background/player image content LEFT, i.e. the
+    phase-correlation shift is negative; the world displacement is the image
+    displacement MINUS that content shift.  The old code added it (wrong sign).
+    """
+    return xs - cam_dx, ys - cam_dy
+
+
 def motion_track(frames):
     """Track the moving player in image space, compensating camera motion.
 
@@ -130,19 +140,27 @@ def motion_track(frames):
         ys[i] = float((wgt * yy).sum() / wgt.sum())
     good = np.isfinite(xs) & np.isfinite(ys)
     coverage = float(good.mean()) if n else 0.0
-    wx = xs + cam["dx"]
-    wy = ys + cam["dy"]
+    wx, wy = world_coords(xs, ys, cam["dx"], cam["dy"])
     return {"xs": xs, "ys": ys, "mass": mass, "coverage": coverage, "camera": cam,
             "wx": wx, "wy": wy, "valid": bool(coverage >= MIN_COVERAGE and good.sum() >= 5)}
 
 
-def player_metrics(frames):
-    """Camera-compensated player observable for one branch clip."""
+JUMP_WINDOW = 30  # telemetry gt_jump is measured over the first 30 branch frames
+
+
+def player_metrics(frames, jump_window=JUMP_WINDOW):
+    """Camera-compensated player observable for one branch clip.
+
+    ``peak_up`` and ``peak_idx`` are measured on the SAME window as the engine
+    telemetry (first ``jump_window`` frames after onset), so jump timing and
+    amplitude are comparable between real footage and model rollouts.
+    """
     tr = motion_track(frames)
     out = {"coverage": tr["coverage"], "valid": tr["valid"],
            "camera_dx": tr["camera"]["total_dx"],
            "camera_dy": tr["camera"]["total_dy"],
-           "world_dx": float("nan"), "peak_up": float("nan")}
+           "world_dx": float("nan"), "peak_up": float("nan"),
+           "peak_idx": None}
     if not tr["valid"]:
         return out
     wx, wy = tr["wx"], tr["wy"]
@@ -152,7 +170,14 @@ def player_metrics(frames):
     traj_x = np.interp(np.arange(idx[0], idx[-1] + 1), idx, wx[idx])
     traj_y = np.interp(np.arange(idx[0], idx[-1] + 1), idx, wy[idx])
     out["world_dx"] = float(traj_x[-1] - traj_x[0])
-    out["peak_up"] = float(max(0.0, traj_y[0] - np.min(traj_y)))
+    win = min(int(jump_window), len(traj_y))
+    if win < 5:
+        return out
+    wy_win = traj_y[:win]
+    dy = wy_win[0] - wy_win
+    k = int(np.argmax(dy))
+    out["peak_up"] = float(max(0.0, dy[k]))
+    out["peak_idx"] = int(k)
     return out
 
 
@@ -200,7 +225,7 @@ def _lr_ok(obs_left, obs_right, gt_dx_left, gt_dx_right, scale):
     return True
 
 
-def _jump_ok(obs_jump, obs_noop, gt_jump, gt_noop, scale):
+def _jump_ok(obs_jump, obs_noop, gt_jump, gt_noop, scale, jump_window=JUMP_WINDOW):
     if not (obs_jump["valid"] and obs_noop["valid"]):
         return None
     exp = gt_jump * scale
@@ -209,7 +234,13 @@ def _jump_ok(obs_jump, obs_noop, gt_jump, gt_noop, scale):
     delta = obs_jump["peak_up"] - obs_noop["peak_up"]
     if delta < MIN_AMPLITUDE_RATIO * exp:
         return False
+    if delta > MAX_AMPLITUDE_RATIO * exp:
+        return False
     if obs_noop["peak_up"] > 0.5 * exp:
+        return False
+    # TIMING: the engine measures the apex inside the first `jump_window` frames
+    pidx = obs_jump.get("peak_idx")
+    if pidx is None or pidx > int(jump_window) or pidx < 1:
         return False
     return True
 
@@ -225,7 +256,7 @@ def real_observables(bank):
     meta = json.loads(str(meta_raw)) if meta_raw is not None else {}
     scale = float(meta.get("px_per_unit", 0.15))
     groups = np.asarray(bank["audit_group"], np.int64) if "audit_group" in bank.files \
-        else np.arange(n, dtype=np.int64)
+        else None
     out = []
     for i in range(n):
         real = {tag: player_metrics(bank[f"frames_{tag}"][i]) for tag in BRANCHES}
@@ -234,7 +265,8 @@ def real_observables(bank):
         gt_j = float(bank["gt_jump"][i])
         gt_n = float(bank["gt_noop"][i])
         el_lr, el_j = _telemetry_eligibility(gt_l, gt_r, gt_j, gt_n)
-        obs = StateObs(state_id=i, group=int(groups[i]), gt_dx_left=gt_l,
+        obs = StateObs(state_id=i, group=int(groups[i]) if groups is not None else -1,
+                       gt_dx_left=gt_l,
                        gt_dx_right=gt_r, gt_jump=gt_j, gt_noop=gt_n, scale=scale,
                        real=real, eligible_lr=el_lr, eligible_jump=el_j)
         if el_lr:
@@ -242,7 +274,7 @@ def real_observables(bank):
         if el_j:
             obs.jump_correct = _jump_ok(real["jump"], real["noop"], gt_j, gt_n, scale)
         out.append(obs)
-    return out, groups, meta
+    return out, (groups if groups is not None else np.full(n, -1, np.int64)), meta
 
 
 def positive_control(bank, min_groups=MIN_Eligible_GROUPS):
@@ -255,18 +287,42 @@ def positive_control(bank, min_groups=MIN_Eligible_GROUPS):
     rows, groups, meta = real_observables(bank)
     res = {"status": "UNEVALUATED", "reason": "", "scale": meta.get("px_per_unit", 0.15),
            "states": len(rows), "branches": list(BRANCHES)}
+    if "audit_group" not in bank.files:
+        res["reason"] = "bank has no audit_group (not audited); cannot certify"
+        res["eligible_lr_states"] = res["eligible_jump_states"] = 0
+        res["eligible_lr_groups"] = res["eligible_jump_groups"] = 0
+        res["measurable_lr_groups"] = res["measurable_jump_groups"] = 0
+        res["coverage"] = {tag: float(np.mean([r.real[tag]["coverage"] for r in rows]))
+                           for tag in BRANCHES}
+        return res, rows
     lr_rows = [r for r in rows if r.eligible_lr]
     jp_rows = [r for r in rows if r.eligible_jump]
-    lr_groups = sorted({r.group for r in lr_rows})
-    jp_groups = sorted({r.group for r in jp_rows})
+    lr_meas = [r for r in lr_rows if r.lr_correct is not None]
+    jp_meas = [r for r in jp_rows if r.jump_correct is not None]
+    lr_groups = sorted({r.group for r in lr_meas})
+    jp_groups = sorted({r.group for r in jp_meas})
     res["eligible_lr_states"] = len(lr_rows)
     res["eligible_jump_states"] = len(jp_rows)
+    res["measurable_lr_states"] = len(lr_meas)
+    res["measurable_jump_states"] = len(jp_meas)
     res["eligible_lr_groups"] = len(lr_groups)
     res["eligible_jump_groups"] = len(jp_groups)
-    lr_vals = [r.lr_correct for r in lr_rows if r.lr_correct is not None]
-    jp_vals = [r.jump_correct for r in jp_rows if r.jump_correct is not None]
-    lr_rate = float(np.mean(lr_vals)) if lr_vals else 0.0
-    jp_rate = float(np.mean(jp_vals)) if jp_vals else 0.0
+    res["measurable_lr_groups"] = len(lr_groups)
+    res["measurable_jump_groups"] = len(jp_groups)
+
+    def group_rate(subset, key):
+        vals = {}
+        for r in subset:
+            v = getattr(r, key)
+            if v is not None:
+                vals.setdefault(r.group, []).append(bool(v))
+        if not vals:
+            return 0.0, 0, 0.0
+        per = np.array([np.mean(v) for v in vals.values()], float)
+        return float(per.mean()), len(per), float(np.mean([len(v) for v in vals.values()]))
+
+    lr_rate, lr_rate_groups, lr_cov_per_group = group_rate(lr_meas, "lr_correct")
+    jp_rate, jp_rate_groups, jp_cov_per_group = group_rate(jp_meas, "jump_correct")
     cov = {tag: float(np.mean([r.real[tag]["coverage"] for r in rows]))
            for tag in BRANCHES}
     # shuffled-label control: pretend left/right are swapped and jump/noop swapped
@@ -286,17 +342,19 @@ def positive_control(bank, min_groups=MIN_Eligible_GROUPS):
                 "lr_shuffled_pass_rate": shuf_lr, "jump_shuffled_pass_rate": shuf_jp,
                 "coverage": cov})
     reasons = []
-    if len(lr_groups) < min_groups:
-        reasons.append(f"LEFT/RIGHT eligible distinct groups {len(lr_groups)} < {min_groups}")
-    if len(jp_groups) < min_groups:
-        reasons.append(f"JUMP eligible distinct groups {len(jp_groups)} < {min_groups}")
-    if not lr_vals or lr_rate < 0.8:
+    if res["measurable_lr_groups"] < min_groups:
+        reasons.append(f"LEFT/RIGHT measurable distinct groups "
+                       f"{res['measurable_lr_groups']} < {min_groups}")
+    if res["measurable_jump_groups"] < min_groups:
+        reasons.append(f"JUMP measurable distinct groups "
+                       f"{res['measurable_jump_groups']} < {min_groups}")
+    if res["measurable_lr_groups"] == 0 or lr_rate < 0.8:
         reasons.append(f"real LEFT/RIGHT positive control failed ({lr_rate:.1%})")
-    if not jp_vals or jp_rate < 0.8:
+    if res["measurable_jump_groups"] == 0 or jp_rate < 0.8:
         reasons.append(f"real JUMP positive control failed ({jp_rate:.1%})")
-    if lr_vals and shuf_lr >= 0.8:
+    if res["measurable_lr_groups"] and shuf_lr >= 0.8:
         reasons.append(f"LEFT/RIGHT tracker not discriminative (shuffled {shuf_lr:.1%})")
-    if jp_vals and shuf_jp >= 0.8:
+    if res["measurable_jump_groups"] and shuf_jp >= 0.8:
         reasons.append(f"JUMP tracker not discriminative (shuffled {shuf_jp:.1%})")
     if not reasons:
         res["status"] = "OK"

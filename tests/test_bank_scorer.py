@@ -35,15 +35,10 @@ H, W = 36, 48
 
 
 def _bg(seed):
+    # blocky high-contrast texture so camera phase-correlation is well posed
     rng = np.random.default_rng(seed)
-    base = np.zeros((H, W, 3), np.uint8)
-    for y in range(H):
-        for x in range(W):
-            base[y, x] = ((x * 2 + y + seed * 7) % 200 + 20,
-                          (x + y * 2 + seed * 3) % 200 + 20,
-                          (x // 2 + y + seed * 11) % 200 + 20)
-    noise = rng.integers(-3, 4, (H, W, 3))
-    return np.clip(base.astype(int) + noise, 0, 255).astype(np.uint8)
+    blocks = rng.integers(30, 220, (H // 4, W // 4, 3), dtype=np.uint8)
+    return np.kron(blocks, np.ones((4, 4, 1), np.uint8))
 
 
 def _draw_player(frame, cx, cy, color=(15, 15, 15), w=6, h=8):
@@ -106,11 +101,14 @@ def test_lr_rule_requires_direction_and_amplitude():
 
 def test_jump_rule_requires_excursion_above_noop():
     from gamewm.eval.action_observables import _jump_ok
-    assert _jump_ok({"valid": True, "peak_up": 8.0}, {"valid": True, "peak_up": 0.5},
+    assert _jump_ok({"valid": True, "peak_up": 8.0, "peak_idx": 8},
+                    {"valid": True, "peak_up": 0.5, "peak_idx": 3},
                     50.0, 0.0, 0.15) is True
-    assert _jump_ok({"valid": True, "peak_up": 0.6}, {"valid": True, "peak_up": 0.5},
+    assert _jump_ok({"valid": True, "peak_up": 0.6, "peak_idx": 8},
+                    {"valid": True, "peak_up": 0.5, "peak_idx": 3},
                     50.0, 0.0, 0.15) is False
-    assert _jump_ok({"valid": True, "peak_up": 8.0}, {"valid": True, "peak_up": 7.0},
+    assert _jump_ok({"valid": True, "peak_up": 8.0, "peak_idx": 8},
+                    {"valid": True, "peak_up": 7.0, "peak_idx": 3},
                     50.0, 0.0, 0.15) is False
 
 
@@ -159,6 +157,8 @@ def _synthetic_bank(n_states=58, swap_lr=False, noise_only=False, invert=False):
         "vel_x": np.zeros(n, np.float32),
         "frames_left": left, "frames_right": right,
         "frames_jump": jump, "frames_noop": noop,
+        "audit_group": np.arange(n, dtype=np.int64),
+        "audit_eligible": np.array([n], np.int64),
         "meta": np.array(json.dumps(meta)),
     }
 
@@ -322,3 +322,189 @@ def test_shared_noise_same_for_all_actions_and_seeded():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_camera_sign_convention():
+    from gamewm.eval.action_observables import world_coords
+    import numpy as np
+    # rightward camera pan => image content shift is NEGATIVE (content moves left)
+    xs = np.array([10.0, 8.0, 6.0])          # player image x moving left
+    cam = np.array([0.0, -2.0, -4.0])        # cumulative content shift
+    wx, _ = world_coords(xs, np.zeros(3), cam, np.zeros(3))
+    assert np.allclose(wx, [10.0, 10.0, 10.0])  # fixed in the world
+    # adding (old bug) would give [10,6,2] -> false world motion
+    assert not np.allclose(xs + cam, wx)
+
+
+def test_jump_timing_and_amplitude_bounds():
+    from gamewm.eval.action_observables import _jump_ok
+    good = {"valid": True, "peak_up": 8.0, "peak_idx": 10}
+    noop = {"valid": True, "peak_up": 0.5, "peak_idx": 3}
+    assert _jump_ok(good, noop, 50.0, 0.0, 0.15) is True
+    assert _jump_ok({"valid": True, "peak_up": 8.0, "peak_idx": 40}, noop,
+                    50.0, 0.0, 0.15) is False
+    assert _jump_ok({"valid": True, "peak_up": 80.0, "peak_idx": 5}, noop,
+                    50.0, 0.0, 0.15) is False
+
+
+def test_positive_control_requires_audit_groups_and_measurable_groups(tmp_path):
+    bank = _synthetic_bank(n_states=58)
+    del bank["audit_group"]
+    p = _save(tmp_path, bank, "nogroup.npz")
+    pc, _ = positive_control(np.load(p, allow_pickle=True))
+    assert pc["status"] == "UNEVALUATED"
+    assert "audit_group" in pc.get("reason", "")
+    # audited bank but only one group's branches carry trackable motion
+    bank2 = _synthetic_bank(n_states=58)
+    for key in ("frames_left", "frames_right", "frames_jump", "frames_noop"):
+        bank2[key][1:] = bank2[key][:1]
+    bank2["gt_dx_left"][1:] = -1000.0
+    p2 = _save(tmp_path, bank2, "onegroup.npz")
+    pc2, _ = positive_control(np.load(p2, allow_pickle=True))
+    assert pc2["status"] == "UNEVALUATED", pc2
+    assert pc2["measurable_lr_groups"] < 50
+
+
+def test_audit_group_aligned_to_filtered_rows(tmp_path):
+    bank = _synthetic_bank(n_states=58)
+    p = _save(tmp_path, bank)
+    out = tmp_path / "distinct_group.npz"
+    r = _run_audit(tmp_path, p, out)
+    assert r.returncode == 0, r.stderr
+    z = np.load(out, allow_pickle=True)
+    n_rows = int(z["ctx"].shape[0])
+    assert int(z["audit_group"].shape[0]) == n_rows
+    assert int(z["audit_group_source"].shape[0]) == 58
+    man = json.loads((tmp_path / "distinct_group.npz.frozen.json").read_text())
+    assert man["states"] == n_rows
+    assert "sha256" in man
+
+
+def test_action_bank_rejects_empty_train_split():
+    from gamewm.data.action_bank import ActionBankDataset
+    import tempfile
+    bank = _synthetic_bank(n_states=10)
+    bank["audit_group"] = np.zeros(10, dtype=np.int64)
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "b.npz"
+        np.savez_compressed(path, **bank)
+        try:
+            ActionBankDataset(str(path), context=16, target=4,
+                              holdout_groups=[0])
+        except ValueError:
+            return
+        raise AssertionError("empty training split must raise")
+
+
+def test_certified_scoring_path_uses_masks_and_reports_evaluated(tmp_path, monkeypatch):
+    import gamewm.scripts.engine_bank as eb
+    from gamewm.eval import action_observables as ao
+
+    bank = _synthetic_bank(n_states=58)
+    path = tmp_path / "certified.npz"
+    np.savez_compressed(path, **bank)
+    import hashlib, json
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    (tmp_path / "certified.npz.frozen.json").write_text(json.dumps(
+        {"sha256": sha, "states": 58, "n_groups": 58,
+         "positive_control": {"status": "OK"}}))
+
+    rows_real = [ao.StateObs(state_id=i, group=i, gt_dx_left=-150.0,
+                             gt_dx_right=150.0, gt_jump=50.0, gt_noop=0.0,
+                             scale=0.15, real={}, eligible_lr=True,
+                             eligible_jump=True, lr_correct=True,
+                             jump_correct=True) for i in range(58)]
+    pc_ok = {"status": "OK", "reason": "", "eligible_lr_groups": 58,
+             "eligible_jump_groups": 58, "measurable_lr_groups": 58,
+             "measurable_jump_groups": 58}
+    def fake_pc(_bank):
+        return pc_ok, rows_real
+    monkeypatch.setattr(eb, "positive_control", fake_pc)
+
+    class FakeModel:
+        def __init__(self): pass
+        def to(self, d): return self
+        def load_state_dict(self, sd): return None
+        def eval(self): return self
+    import gamewm.train.loop as loop
+    monkeypatch.setattr(loop, "build_model", lambda cfg: FakeModel())
+    monkeypatch.setattr(eb, "require_accelerator", lambda name="x": __import__("torch").device("cpu"))
+    monkeypatch.setattr(eb.torch, "load", lambda *a, **k: {
+        "ema": {"x": 1}, "model": None,
+        "cfg": {"data": {"context": 16, "target": 4},
+                "model": {"res": [36, 48], "patch": [4, 6, 6], "dim": 64,
+                          "depth": 2, "heads": 2, "in_ch": 9,
+                          "action_embed": True}}})
+    left = make_clip(11, dx_per_frame=-3.0)
+    right = make_clip(12, dx_per_frame=3.0)
+    jump = make_clip(13, dy_path=[-1.2 * min(k, 15) for k in range(60)])
+    noop = make_clip(14)
+    frames = {"left": left, "right": right, "jump": jump, "noop": noop}
+    monkeypatch.setattr(eb, "probe_rollouts",
+                        lambda model, ctx, actions, chunks, T, dev, eps: frames[
+                            "left" if int(actions[0, 0]) == 1 else
+                            "right" if int(actions[0, 0]) == 2 else
+                            "jump" if int(actions[0, 0]) == 4 else "noop"])
+    outp = tmp_path / "gate.md"
+    class A:
+        bank = str(path); ckpt = "unused.pt"; out = str(outp)
+    eb.score(A)
+    md = outp.read_text()
+    assert "UNEVALUATED" not in md
+    assert "gate status: **EVALUATED**" in md
+
+
+def _fake_repo(tmp_path, audit_rc="2"):
+    import shutil
+    import pathlib
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / ".venv/bin").mkdir(parents=True)
+    (repo / "reports").mkdir(parents=True)
+    repo.joinpath(".venv/bin/python").write_text(
+        "#!/bin/bash\n"
+        "args=\"$*\"\n"
+        "case \"$args\" in\n"
+        "  *engine_bank*build*) exit 0;;\n"
+        f"  *bank_audit*) exit {audit_rc};;\n"
+        "  *) exit 3;;\n"
+        "esac\n")
+    repo.joinpath(".venv/bin/python").chmod(0o755)
+    build = pathlib.Path(ROOT / "scripts/build_banks_v10.sh").read_text()
+    build = build.replace("G=/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm",
+                          f"G={repo}")
+    (repo / "scripts/build_banks_v10.sh").write_text(build)
+    pipeline = pathlib.Path(ROOT / "scripts/pipeline3_action.sh").read_text()
+    pipeline = pipeline.replace("/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm",
+                                str(repo))
+    pipeline = pipeline.replace("bash /tmp/build_banks_v10.sh",
+                                f"bash {repo}/scripts/build_ok.sh")
+    (repo / "scripts/pipeline3_action.sh").write_text(pipeline)
+    (repo / "scripts/build_ok.sh").write_text("#!/bin/bash\nexit 0\n")
+    (repo / "scripts/build_ok.sh").chmod(0o755)
+    return repo
+
+
+def test_build_banks_insufficient_marker_survives_set_e(tmp_path):
+    import subprocess
+    repo = _fake_repo(tmp_path, audit_rc="2")
+    r = subprocess.run(["bash", str(repo / "scripts/build_banks_v10.sh")],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode != 0
+    assert (repo / "reports/bank_train_INSUFFICIENT.txt").exists(), r.stdout + r.stderr
+
+
+def test_pipeline3_rc3_writes_marker_and_done(tmp_path):
+    import subprocess, os, pathlib
+    repo = _fake_repo(tmp_path, audit_rc="2")
+    env = dict(os.environ)
+    log = pathlib.Path("/tmp/pipeline_after_60k.log")
+    if not log.exists() or "PIPELINE_DONE" not in log.read_text(errors="ignore"):
+        log.write_text("PIPELINE_DONE\n")
+    r = subprocess.run(["bash", str(repo / "scripts/pipeline3_action.sh")],
+                       capture_output=True, text=True, timeout=180, env=env,
+                       cwd=str(repo))
+    out = r.stdout + r.stderr
+    assert (repo / "reports/action_gate_UNEVALUATED.txt").exists(), out
+    assert "PIPELINE3_DONE" in out, out
+    assert r.returncode == 0, out

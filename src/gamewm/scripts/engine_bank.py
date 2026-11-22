@@ -23,8 +23,8 @@ import torch
 
 from gamewm.diffusion.flow import sample_chunk
 from gamewm.eval.action_observables import (
-    BRANCHES as OBS_BRANCHES, gate_decision, frozen_manifest, group_accuracy,
-    player_metrics, positive_control, sha256_file, shared_noise)
+    BRANCHES as OBS_BRANCHES, MASKS, gate_decision, frozen_manifest,
+    group_accuracy, player_metrics, positive_control, sha256_file, shared_noise)
 from gamewm.platform import describe, get_device, require_accelerator
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,6 +44,55 @@ def write_script(path, prefix_len, branch_mask, branch_len, prefix_mask=2):
     for f in range(prefix_len + 1, prefix_len + branch_len + 1):
         lines.append(f"{f} {branch_mask}")
     path.write_text("\n".join(lines) + "\n")
+
+
+def _read_ready_tick(path):
+    import re
+    try:
+        for line in Path(path).read_text(errors="ignore").splitlines():
+            m = re.match(r"READY (\d+)", line)
+            if m:
+                return int(m.group(1))
+    except FileNotFoundError:
+        pass
+    return 0
+
+
+def _read_actions(path):
+    rows = {}
+    try:
+        lines = Path(path).read_text(errors="ignore").splitlines()
+    except FileNotFoundError:
+        return rows
+    for line in lines[1:]:
+        p = line.split(",")
+        if len(p) < 7:
+            continue
+        try:
+            rows[int(p[0])] = (int(p[1]), float(p[2]), float(p[3]),
+                               float(p[4]), float(p[5]), int(p[6]))
+        except ValueError:
+            continue
+    return rows
+
+
+def frame_aligned(logdir, nframes):
+    """Map captured frames to game ticks exactly like supertux_bot/build_dataset.py.
+
+    Video is 20 fps, game ticks 60 Hz: frame i maps to tick0 + 3*i where
+    tick0 = 3*(ready//3 + 1).  CSV row offsets are NOT frame indices.
+    """
+    logdir = Path(logdir)
+    tick0 = 3 * (_read_ready_tick(logdir / "bot.log") // 3 + 1)
+    actions = _read_actions(logdir / "actions.csv")
+    masks = np.zeros(nframes, np.int64)
+    states = np.full((nframes, 5), np.nan, np.float32)
+    for fi in range(nframes):
+        row = actions.get(tick0 + fi * 3)
+        if row is not None:
+            masks[fi] = row[0]
+            states[fi] = row[1:6]
+    return masks, states
 
 
 def run_branch(workdir, prefix_len, branch_mask, branch_len, tag, turbo=120, prefix_mask=2):
@@ -70,14 +119,15 @@ def run_branch(workdir, prefix_len, branch_mask, branch_len, tag, turbo=120, pre
             break
         vids.append(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB))
     cap.release()
-    tele = []  # x, y, on_ground, mask
+    tele = []  # x, y, on_ground, mask (row-offset order kept for diagnostics)
     ac = d / "log" / "actions.csv"
     if ac.exists():
         for ln in ac.read_text().splitlines()[1:]:
             p = ln.split(",")
             if len(p) >= 7:
                 tele.append([float(p[2]), float(p[3]), float(p[6]), float(p[1])])
-    return np.array(vids, np.uint8), np.array(tele, np.float32)
+    masks, states = frame_aligned(d / "log", len(vids))
+    return np.array(vids, np.uint8), np.array(tele, np.float32), masks, states
 
 
 def first_branch_frame(tele, P, branch_mask, K):
@@ -147,63 +197,66 @@ def build(args):
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         for item, out in ex.map(one, plans):
             P = item["prefix"]
-            vids_l, tel_l = out["left"][0], out["left"][1]
-            vids_r, tel_r = out["right"][0], out["right"][1]
-            vids_j, tel_j = out["jump"][0], out["jump"][1]
-            vids_n, tel_n = out["noop"][0], out["noop"][1]
             K = args.branch_len
             C = args.context
-            teles = {"left": tel_l, "right": tel_r, "jump": tel_j, "noop": tel_n}
-            vids = {"left": vids_l, "right": vids_r, "jump": vids_j, "noop": vids_n}
-            # FIND THE ACTUAL APPLIED-MASK ONSET FOR EACH BRANCH SEPARATELY
-            onset = onset_check(teles, K, P)
-            if onset is None:
+            nframes = min(len(out[t][0]) for t in BRANCHES)
+            masks = {t: np.asarray(out[t][2])[:nframes] for t in BRANCHES}
+            states = {t: np.asarray(out[t][3])[:nframes] for t in BRANCHES}
+
+            def first_mask(tag, mask):
+                idx = np.where(masks[tag] == mask)[0]
+                return int(idx[0]) if len(idx) else None
+
+            b_l = first_mask("left", MASK["left"])
+            b_j = first_mask("jump", MASK["jump"])
+            if b_l is None or b_j is None:
                 continue
-            b_l = onset["left"]
-            # VERIFY COMMON PREFIX: all four runs must follow the same x trajectory
-            # up to the first branch onset, and onsets must be frame-aligned.
-            common = min([b_l] + [onset[t] for t in ("right", "jump")])
-            n0 = min([len(t) for t in teles.values()] + [common])
-            pref_err = 999.0
-            if n0 > 2:
-                xs = np.stack([teles[t][1:n0, 0] for t in BRANCHES])
-                pref_err = float(np.abs(xs - xs[0]).max())
-            if pref_err > 2.0:
+            if abs(b_l - b_j) > 1:
                 continue
-            if max(onset[t] for t in ("right", "jump")) - b_l > 1:
+            b = max(b_l, b_j)
+            if b < C or b + K > nframes:
                 continue
-            # VERIFY APPLIED MASK AT EACH ONSET + that the transition into the
-            # branch is driven by the intended mask
-            mask_ok = all(int(teles[t][onset[t], 3]) == MASK[t]
-                          for t in ("left", "right", "jump"))
-            if not mask_ok:
+            # each branch must actually carry its commanded mask at the aligned onset
+            if int(masks["right"][b]) != MASK["right"]:
                 continue
-            # branch frames are sliced at THEIR OWN verified onset
-            branches = {}
-            ok = True
-            for tag in BRANCHES:
-                b = onset[tag]
-                if b + K > len(vids[tag]) or b < C:
-                    ok = False
-                    break
-                branches[tag] = np.ascontiguousarray(vids[tag][b:b + K])
-            if not ok:
+            if int(masks["noop"][b]) != MASK["noop"]:
                 continue
-            ctx = np.ascontiguousarray(vids["left"][b_l - C:b_l])
-            gt_dx_l = float(tel_l[b_l + K - 1, 0] - tel_l[b_l - 1, 0])
-            b_r = onset["right"]
-            b_j = onset["jump"]
-            b_n = onset["noop"]
-            gt_dx_r = float(tel_r[b_r + K - 1, 0] - tel_r[b_r - 1, 0])
-            gt_jump = float(tel_j[b_j, 1] - tel_j[b_j:min(len(tel_j), b_j + 30), 1].min())
-            gt_noop = float(tel_n[b_n, 1] - tel_n[b_n:min(len(tel_n), b_n + 30), 1].min())
-            settled = tel_l[b_l - 1] if b_l - 1 < len(tel_l) else tel_l[-1]
-            vel = float(tel_l[b_l - 1, 0] - tel_l[max(0, b_l - 6), 0]) / 5.0
+            # common prefix verified on BOTH x and y with a two-sided tolerance
+            lo, hi = 1, b
+            if hi - lo < 3:
+                continue
+            xs = np.stack([states[t][lo:hi, 0] for t in BRANCHES])
+            ys = np.stack([states[t][lo:hi, 1] for t in BRANCHES])
+            if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(ys))):
+                continue
+            pref_x = float(np.abs(xs - xs[0]).max())
+            pref_y = float(np.abs(ys - ys[0]).max())
+            if pref_x > 2.0 or pref_y > 2.0:
+                continue
+            # NOOP has its own verified onset: it must be settled there (no jump)
+            noop_y = states["noop"][b:min(nframes, b + 30), 1]
+            if len(noop_y) >= 5 and float(np.nanmax(np.abs(noop_y - noop_y[0]))) > 25.0:
+                continue
+            branches = {t: np.ascontiguousarray(out[t][0][b:b + K]) for t in BRANCHES}
+            ctx = np.ascontiguousarray(out["left"][0][b - C:b])
+
+            def gdx(tag):
+                st = states[tag]
+                return float(st[b + K - 1, 0] - st[b - 1, 0])
+
+            gt_dx_l = gdx("left")
+            gt_dx_r = gdx("right")
+            yj = states["jump"][b:b + 30, 1]
+            yn = states["noop"][b:b + 30, 1]
+            gt_jump = float(yj[0] - np.nanmin(yj)) if len(yj) else 999.0
+            gt_noop = float(yn[0] - np.nanmin(yn)) if len(yn) else 999.0
+            settled = states["left"][b - 1]
+            vel = float(settled[0] - states["left"][max(0, b - 6), 0]) / 5.0
             results.append({
-                "id": item["id"], "prefix": P, "branch": b_l,
-                "branch_onset_left": b_l, "branch_onset_right": b_r,
-                "branch_onset_jump": b_j, "branch_onset_noop": b_n,
-                "prefix_err": pref_err, "onset_verified": True,
+                "id": item["id"], "prefix": P, "branch": b,
+                "branch_onset_left": b_l, "branch_onset_right": b,
+                "branch_onset_jump": b_j, "branch_onset_noop": b,
+                "prefix_err": max(pref_x, pref_y), "onset_verified": True,
                 "gt_dx_left": gt_dx_l, "gt_dx_right": gt_dx_r,
                 "gt_jump": gt_jump, "gt_noop": gt_noop,
                 "state_x": float(settled[0]), "state_y": float(settled[1]),

@@ -111,9 +111,12 @@ def main():
                 payload[k] = arr[keep]
             else:
                 payload[k] = arr
+        # group ids ALIGNED TO FILTERED ROWS (scorer/dataset index filtered rows);
+        # the source-length mapping is kept separately for provenance.
         payload["audit_keep"] = np.array(keep, np.int64)
         payload["audit_eligible"] = np.array([len(keep)], np.int64)
-        payload["audit_group"] = group_of
+        payload["audit_group"] = np.arange(len(keep), dtype=np.int64)
+        payload["audit_group_source"] = group_of
         payload["audit_distinct_group"] = np.arange(len(keep), dtype=np.int64)
         # metadata counts must reflect the FILTERED bank
         meta = {}
@@ -138,8 +141,27 @@ def main():
             key = f"frames_{tag}"
             if key in rt.files:
                 assert int(rt[key].shape[0]) == len(keep), f"{key} rows mismatch"
-        assert int(rt["audit_group"].shape[0]) == n, "audit_group rows mismatch"
+        assert int(rt["audit_group"].shape[0]) == len(keep), "audit_group not aligned to filtered rows"
+        assert int(rt["audit_group_source"].shape[0]) == n, "audit_group_source rows mismatch"
         print(f"wrote {out} with {len(keep)} states (meta round-trip verified)")
+        # frozen manifest so downstream stages can verify identity + status
+        import hashlib
+        h = hashlib.sha256(out.read_bytes()).hexdigest()
+        pc_status = "UNEVALUATED"
+        try:
+            raw_frozen = Path(str(args.bank) + ".frozen.json")
+            if raw_frozen.exists():
+                rf = json.loads(raw_frozen.read_text())
+                pc_status = rf.get("positive_control", {}).get("status", "UNEVALUATED")
+        except Exception:
+            pass
+        man = {"bank_path": str(out), "sha256": h, "states": int(len(keep)),
+               "source_states": int(n), "audit": {"distinct": int(len(keep))},
+               "groups": list(range(int(len(keep)))),
+               "n_groups": int(len(keep)),
+               "positive_control": {"status": pc_status},
+               "status": "AUDITED" if len(keep) >= 50 else "INSUFFICIENT"}
+        Path(str(out) + ".frozen.json").write_text(json.dumps(man, indent=1))
     print("bank audit done")
     if len(keep) < 50:
         print(f"INSUFFICIENT: only {len(keep)} eligible distinct states (<50 required)")

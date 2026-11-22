@@ -34,21 +34,35 @@ class ActionBankDataset:
         # states.  audit_group is written by bank_audit.
         if "audit_group" in z.files:
             groups = np.asarray(z["audit_group"], np.int64)
+            if groups.shape[0] != self.n_states:
+                raise ValueError("audit_group must be aligned to filtered bank rows")
+            has_groups = True
         else:
             groups = np.arange(self.n_states, dtype=np.int64)
+            has_groups = False
         self.groups = groups
         uniq = sorted({int(g) for g in groups})
-        if holdout_groups is None:
-            n_hold = max(1, int(round(len(uniq) * float(holdout_frac)))) \
-                if len(uniq) > 1 else 0
-            holdout_groups = uniq[-n_hold:] if n_hold else []
-        self.holdout_groups = set(int(g) for g in holdout_groups)
-        self.train_groups = [g for g in uniq if g not in self.holdout_groups]
-        self.train_ids = [i for i in range(self.n_states)
-                          if int(groups[i]) in self.train_groups]
-        if not self.train_ids:
-            self.train_ids = list(range(self.n_states))
+        if not has_groups:
+            # unaudited bank: fall back to the explicit id cutoff, never train all
+            self.train_ids = [i for i in range(self.n_states)
+                              if i < int(holdout_from)]
             self.train_groups = uniq
+            self.holdout_groups = set(int(g) for g in groups[int(holdout_from):])
+            if not self.train_ids:
+                raise ValueError("action bank: no training rows under holdout_from; "
+                                 "refusing to train on held-out states")
+        else:
+            if holdout_groups is None:
+                n_hold = max(1, int(round(len(uniq) * float(holdout_frac)))) \
+                    if len(uniq) > 1 else 0
+                holdout_groups = uniq[-n_hold:] if n_hold else []
+            self.holdout_groups = set(int(g) for g in holdout_groups)
+            self.train_groups = [g for g in uniq if g not in self.holdout_groups]
+            self.train_ids = [i for i in range(self.n_states)
+                              if int(groups[i]) in self.train_groups]
+            if not self.train_ids:
+                raise ValueError("action bank: group split leaves no training rows; "
+                                 "refusing to train on held-out groups")
         self.items = [(i, name) for i in self.train_ids for name in self.branches]
         self.C, self.T = int(context), int(target)
         self.win = self.C + self.T
