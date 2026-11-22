@@ -65,7 +65,7 @@ train:
   weight_decay: 0.01
   action_mix:
     enabled: true
-    bank: data/engine_bank/l1_branch_bank.npz
+    bank: data/engine_bank/l1_branch_bank_v10_distinct.npz
     n_bank: 2
     replace: true
     holdout_from: 48

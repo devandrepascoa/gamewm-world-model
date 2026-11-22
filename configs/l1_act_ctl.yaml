@@ -29,7 +29,7 @@ model:
 train:
   action_dropout: 0.1
   action_mix:
-    bank: data/engine_bank/l1_branch_bank.npz
+    bank: data/engine_bank/l1_branch_bank_v10_distinct.npz
     enabled: true
     holdout_from: 48
     n_bank: 2
