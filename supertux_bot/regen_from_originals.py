@@ -120,7 +120,8 @@ def run_one(name, split, top, d, outdir, turbo, timeout):
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env.update({"GAMEWM_ROOT": str(G), "SUPERTUX_WIDTH": "96", "SUPERTUX_HEIGHT": "64",
-                "SUPERTUX_FPS": "180", "SUPERTUX_CAPTURE_EVERY": "4"})
+                "SUPERTUX_FPS": "180", "SUPERTUX_CAPTURE_EVERY": "4",
+                "SUPERTUX_CAPTURE_RAW_MODE": "1"})
     if bonus:
         env["SUPERTUX_START_BONUS"] = bonus
     cmd = [sys.executable, "/tmp/gw-edm96/supertux_bot/session.py",
@@ -130,7 +131,7 @@ def run_one(name, split, top, d, outdir, turbo, timeout):
     try:
         r = subprocess.run(cmd, env=env, timeout=timeout,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        ok = r.returncode == 0 and (out / "video.mp4").is_file()
+        ok = r.returncode == 0 and ((out / "video.mp4").is_file() or (out / "frames.raw").is_file())
     except subprocess.TimeoutExpired:
         ok = False
     return {"name": name, "split": split, "out": str(out),
@@ -145,10 +146,14 @@ def main():
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--only", default="", help="comma groups substring filter")
+    ap.add_argument("--names-file", default="", help="file with one run name per line")
     args = ap.parse_args()
     entries = json.loads((DATA48 / "manifest.json").read_text())["levels"]
     if args.only:
         entries = [e for e in entries if any(o in e["name"] for o in args.only.split(","))]
+    if args.names_file:
+        names = set(open(args.names_file).read().split())
+        entries = [e for e in entries if e["name"] in names]
     if args.limit:
         entries = entries[:args.limit]
     outdir = G / args.out

@@ -60,15 +60,19 @@ def main():
     ap.add_argument("--runs-root", default="runs96")
     ap.add_argument("--out", default="data/supertux_l1_96_16")
     ap.add_argument("--min-frames", type=int, default=8)
+    ap.add_argument("--require-aligned", action="store_true")
     args = ap.parse_args()
     runs_root = G / args.runs_root
     out = G / args.out
     man48 = json.loads((DATA48 / "manifest.json").read_text())
     split_by_name = {e["name"]: e["split"] for e in man48["levels"]}
     orig_valid = {}
+    orig_val = {}
     for split_dir in (DATA48 / "valid").iterdir():
         for p in split_dir.glob("*.npy"):
             orig_valid.setdefault(p.stem, np.load(p))
+            if split_dir.name == "val":
+                orig_val[p.stem] = np.load(p)
     man96 = {"width": 96, "height": 64, "fps": 16, "capture_every_ticks": 4,
              "source": "regenerated original runs via supertux_bot/regen_from_originals.py",
              "levels": [], "skipped": []}
@@ -77,18 +81,29 @@ def main():
         for d in sorted(p for p in top.iterdir() if p.is_dir()):
             name = f"{top.name}_{d.name}"
             vid, ticklog = d / "video.mp4", d / "capture_ticks.txt"
+            rawf = d / "frames.raw"
             cmd_csv = d / "actions.csv"
-            if not (vid.is_file() and ticklog.is_file() and cmd_csv.is_file()):
+            if not ticklog.is_file() or not cmd_csv.is_file() or not (vid.is_file() or rawf.is_file()):
                 man96["skipped"].append({"name": name, "reason": "missing files"})
                 continue
             ticks = np.asarray([int(x) for x in ticklog.read_text().split()])
-            frames = frames_of(vid)
+            if rawf.is_file():
+                raw = np.fromfile(rawf, dtype=np.uint8)
+                fsz = 64 * 96 * 3
+                nf = len(raw) // fsz
+                frames = raw[: nf * fsz].reshape(nf, 64, 96, 3)
+            else:
+                frames = frames_of(vid)
+            if len(ticks) != len(frames):
+                man96["skipped"].append({"name": name, "reason": f"unaligned ticks={len(ticks)} frames={len(frames)}"})
+                continue
             n = min(len(ticks), len(frames))
             ticks, frames = ticks[:n], frames[:n]
             c_ticks, c_masks = read_cmd(cmd_csv)
             # mask lookup covering capture ticks (nearest previous command)
             mask_by_tick = dict(zip(c_ticks.tolist(), c_masks.tolist()))
             acts = np.zeros(n, np.uint8)
+            mixed_flags = np.zeros(n, bool)
             mixed = 0
             for k, t in enumerate(ticks):
                 vals = [mask_by_tick.get(t + j, None) for j in range(4)]
@@ -100,6 +115,7 @@ def main():
                 acts[k] = map_id(vals[0])
                 if len(set(vals)) > 1:
                     mixed += 1
+                    mixed_flags[k] = True
             states = np.zeros((n, 5), np.float32)
             row_at = {}
             for ln in cmd_csv.read_text().splitlines()[1:]:
@@ -112,13 +128,15 @@ def main():
                         continue
             for k, t in enumerate(ticks):
                 states[k] = row_at.get(int(t), [0, 0, 0, 0, 1])
-            ov = orig_valid.get(d.name)
-            valid = np.ones(n, bool)
-            if ov is not None and len(ov):
-                # original 20fps frame index ~ tick/3; map through capture tick (origin from first tick)
+            def map_mask(arr):
+                if arr is None or not len(arr):
+                    return np.ones(n, bool)
                 t0 = int(c_ticks[0]) if len(c_ticks) else int(ticks[0])
-                idx = np.clip((ticks - t0) // 3, 0, len(ov) - 1)
-                valid = ov[idx].astype(bool)
+                idx = np.clip((ticks - t0) // 3, 0, len(arr) - 1)
+                return arr[idx].astype(bool)
+
+            valid = map_mask(orig_valid.get(d.name))
+            valid_val = map_mask(orig_val.get(d.name))
             if n < args.min_frames:
                 man96["skipped"].append({"name": name, "reason": f"short {n}"})
                 continue
@@ -126,7 +144,8 @@ def main():
             if split is None:
                 man96["skipped"].append({"name": name, "reason": "not in original manifest"})
                 continue
-            for sub, arr in (("shards", frames), ("actions", acts), ("states", states), ("valid", valid)):
+            for sub, arr in (("shards", frames), ("actions", acts), ("states", states),
+                             ("valid", valid), ("valid_val", valid_val), ("mixed", mixed_flags)):
                 p = out / sub / split / f"{name}.npy"
                 p.parent.mkdir(parents=True, exist_ok=True)
                 np.save(p, arr)

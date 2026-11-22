@@ -125,27 +125,33 @@ def main():
             if args.turbo_hz:
                 env["SUPERTUX_TURBO_HZ"] = str(args.turbo_hz)
             if args.capture:
-                fifo = logdir / "frames.fifo"
-                if fifo.exists():
-                    fifo.unlink()
-                os.mkfifo(fifo)
-                env["SUPERTUX_CAPTURE_FIFO"] = str(fifo)
+                raw_mode = os.environ.get("SUPERTUX_CAPTURE_RAW_MODE") == "1"
+                if not raw_mode:
+                    fifo = logdir / "frames.fifo"
+                    if fifo.exists():
+                        fifo.unlink()
+                    os.mkfifo(fifo)
+                    env["SUPERTUX_CAPTURE_FIFO"] = str(fifo)
+                env["SUPERTUX_CAPTURE_RAW"] = str(logdir / "frames.raw")
                 env["SUPERTUX_CAPTURE_EVERY"] = os.environ.get("SUPERTUX_CAPTURE_EVERY", "3")
                 if not env.get("SUPERTUX_CAPTURE_TICKS"):
                     env["SUPERTUX_CAPTURE_TICKS"] = str(logdir / "capture_ticks.txt")
                 out = Path(args.capture)
                 out.parent.mkdir(parents=True, exist_ok=True)
-                ffmpeg = subprocess.Popen(
+                ffmpeg = None
+                if os.environ.get("SUPERTUX_CAPTURE_RAW_MODE") != "1":
+                    ffmpeg = subprocess.Popen(
                     [
                         "ffmpeg", "-y", "-loglevel", "error",
                         "-f", "rawvideo", "-pix_fmt", "rgb24",
                         "-video_size", f"{args.width}x{args.height}",
                         "-framerate", str(args.fps), "-i", str(fifo),
                         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                        "-fps_mode", "passthrough",
                         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out),
                     ],
-                    stdout=open(logdir / "ffmpeg.log", "w"), stderr=subprocess.STDOUT,
-                )
+                        stdout=open(logdir / "ffmpeg.log", "w"), stderr=subprocess.STDOUT,
+                    )
         else:
             env.update(
                 DISPLAY=display,
@@ -202,6 +208,7 @@ def main():
                     "-video_size", f"{args.width}x{args.height}",
                     "-i", f"{display}.0",
                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                        "-fps_mode", "passthrough",
                     "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out),
                 ],
                 stdout=open(logdir / "ffmpeg.log", "w"), stderr=subprocess.STDOUT,
