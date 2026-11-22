@@ -50,18 +50,39 @@ def downsample(series, n=MAX_POINTS):
 
 
 def _macos_gpu_info():
-    """Read the JSON written by scripts/gpu_probe_macos.sh (sudo powermetrics helper)."""
-    import json as _json
+    """Read the root-owned JSON written by scripts/gpu_probe_macos.sh (macOS only).
+
+    Status is one of: live / stale / missing / error.  Unavailable counters are None.
+    """
     import os
-    path = os.environ.get("GAMEWM_GPU_JSON", "/tmp/gamewm_gpu.json")
-    try:
-        if os.path.getmtime(path) < time.time() - 5:
-            return None
-        data = _json.loads(open(path).read())
-        return {"util": int(data.get("util", 0)), "mem_used": 0, "mem_total": 0,
-                "temp": int(data.get("temp", 0) or 0)}
-    except Exception:
+    import sys
+    if sys.platform != "darwin":
         return None
+    path = os.environ.get("GAMEWM_GPU_JSON", "/var/run/gamewm/gpu.json")
+    out = {"source": "macos-probe", "mem_used": None, "mem_total": None, "temp": None,
+           "util": None, "status": "missing", "age": None}
+    try:
+        age = time.time() - os.path.getmtime(path)
+    except Exception:
+        return out
+    out["age"] = round(age, 1)
+    try:
+        data = json.loads(open(path).read())
+    except Exception:
+        out["status"] = "stale" if age > 6 else "missing"
+        return out
+    if data.get("error"):
+        out["status"] = "error"
+        out["error"] = str(data.get("error"))
+        return out
+    util = data.get("util")
+    if not isinstance(util, (int, float)) or not (0 <= float(util) <= 100):
+        out["status"] = "error"
+        out["error"] = "invalid sample"
+        return out
+    out["util"] = int(round(float(util)))
+    out["status"] = "live" if age <= 6 else "stale"
+    return out
 
 
 def gpu_info():
@@ -70,7 +91,8 @@ def gpu_info():
             ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
              "--format=csv,noheader,nounits"], timeout=2).decode().strip()
         util, used, total, temp = [x.strip() for x in out.split(",")]
-        return {"util": int(util), "mem_used": int(used), "mem_total": int(total), "temp": int(temp)}
+        return {"util": int(util), "mem_used": int(used), "mem_total": int(total),
+                "temp": int(temp), "source": "nvidia-smi", "status": "live", "age": 0.0}
     except Exception:
         return _macos_gpu_info()
 
@@ -209,9 +231,10 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <div class="card"><div class="k">loss / ema</div><div class="v" id="loss">–</div></div>
 <div class="card"><div class="k">VAL PSNR (pooled)</div><div class="v" id="psnr">–</div></div>
 <div class="card"><div class="k">s/step · eta</div><div class="v" id="speed">–</div></div>
-<div class="card"><div class="k">gpu util</div><div class="v" id="util">–</div></div>
+<div class="card"><div class="k">GPU active residency</div><div class="v" id="util">–</div></div>
 <div class="card"><div class="k">gpu mem</div><div class="v" id="mem">–</div></div>
 <div class="card"><div class="k">gpu temp</div><div class="v" id="temp">–</div></div>
+<div class="card"><div class="k">gpu probe</div><div class="v" id="probe">–</div></div>
 <div class="card"><div class="k">lr</div><div class="v" id="lr">–</div></div>
 </div>
 <div class="charts">
@@ -260,9 +283,10 @@ function refresh(){
     window.__gpuHist=(d.gpu_history||[]).map(p=>[p[0],p[1]]);
     drawAll();
     const g=d.gpu;
-    document.getElementById('util').textContent=g?g.util+'%':'–';
-    document.getElementById('mem').textContent=g?g.mem_used+'/'+g.mem_total+' MB':'–';
-    document.getElementById('temp').textContent=g?g.temp+'°C':'–';
+    document.getElementById('util').textContent=(g&&g.util!=null)?g.util+'%':'–';
+    document.getElementById('mem').textContent=(g&&g.mem_used!=null&&g.mem_total!=null)?g.mem_used+'/'+g.mem_total+' MB':'–';
+    document.getElementById('temp').textContent=(g&&g.temp!=null)?g.temp+'°C':'–';
+    document.getElementById('probe').textContent=g?(g.status+(g.age!=null?' · '+g.age+'s':'')):'–';
   }).catch(e=>{document.getElementById('status').textContent='error: '+e;});
   setTimeout(refresh, 3000);
 }
@@ -302,7 +326,7 @@ function drawAll(){
         r.val_series.map(v=>[v[0],v[2]]), '#3fb950', 'val PSNR pooled (dB)',
         (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR pooled (dB)');
   draw(document.getElementById('trainChart'), r.loss_series.map(p=>[p[0],Math.log(p[1]+1e-6)]), '#bc8cff', 'log(loss)');
-  if(window.__gpuHist&&window.__gpuHist.length) draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', 'GPU util % (history)', 0, 100);
+  if(window.__gpuHist&&window.__gpuHist.length) draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', 'GPU active residency % (history)', 0, 100);
   const rc=document.getElementById('rollChart').getContext('2d');
   if(r.roll_series&&r.roll_series.length){
     draw2(document.getElementById('rollChart'),
@@ -385,9 +409,9 @@ def gpu_sampler():
     while True:
         try:
             g = gpu_info()
-            if g is not None:
+            if g is not None and g.get("util") is not None:
                 with GPU_LOCK:
-                    GPU_HIST.append([time.time(), g["util"], g["mem_used"]])
+                    GPU_HIST.append([time.time(), g["util"], g.get("mem_used") or 0])
         except Exception:
             pass
         time.sleep(5)

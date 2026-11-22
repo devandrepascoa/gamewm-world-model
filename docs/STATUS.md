@@ -57,6 +57,14 @@ finite-LPIPS enforcement. Older numbers are not comparable.
 | clean 20k | 25.25 | 0.873 | 0.046 | 0.732 | 0.103 | 19.64 | 18.33 | 17.58 |
 | clean 24.5k | 25.71 | 0.887 | 0.042 | 0.794 | 0.091 | 19.78 | 18.04 | 17.83 |
 
+## 60k final results (run complete, fixed evaluator)
+
+- **render**: h1-h4 PSNR **27.23**, SSIM **0.922**, LPIPS **0.027**, grad-ratio 0.873, moving-edge 0.0747
+- **stability**: 1 s free 20.09 dB, 3 s free 17.96 dB, 5 s free 17.52 dB; free/reset 2.17 / 8.93 / 2.48
+- **control (cached 58-state bank)**: JUMP/NOOP **98.1%** (95% CI 0.94-1.00, gate PASS), LEFT/RIGHT **0.0%**
+- 30k pinned checkpoint: JUMP 28.8%, render PSNR 26.37 / LPIPS 0.035
+- 60k run: val ~24.8 / test ~23.6 routine (8-step sampler); final.pt step 60000
+
 ## 5 s-objective chain (armed after 60k, all from this run's checkpoints)
 
 - 116-frame windows (5.0 s after seed), depth-24 generated-context curriculum, dose p=0.25/w=0.5

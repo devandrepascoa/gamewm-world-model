@@ -7,7 +7,9 @@ PY="$G/.venv/bin/python"
 if [ ! -x "$PY" ]; then PY="python"; fi
 PROBE_PID=""
 cleanup() {
-  if [ -n "$PROBE_PID" ]; then kill "$PROBE_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "$PROBE_PID" ]; then
+    sudo -n kill "$PROBE_PID" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT INT TERM
 echo "Requesting sudo for the GPU probe (one password prompt)..."
