@@ -211,7 +211,7 @@ def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/
             for tag, m in {"left": 1, "right": 2, "jump": 4, "noop": 0}.items():
                 fr1 = roll(em, hist, m, steps, one_sec, dev, seed=7919)
                 fr3 = roll(em, hist, m, steps, three_sec, dev, seed=7919)
-                base = _os.path.join(sdir, "%s_ctx%d" % (tag, ci))
+                base = _os.path.join(sdir, "%s_%07d_ctx%d" % (tag, step, ci))
                 _save_video(fr1, base + ".mp4")
                 _save_video(fr3, _os.path.join(sdir, "long_%07d_%s_ctx%d.mp4" % (step, tag, ci)))
                 _save_grid(fr1[:5], base + ".png")
