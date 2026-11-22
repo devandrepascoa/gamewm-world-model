@@ -1,0 +1,30 @@
+# large generated artifacts
+data/
+out/
+runs/
+runs_*/
+*.npy
+*.npz
+*.pt
+*.mp4
+*.png
+*.jpg
+*.log
+!runs_campaign.log
+.play-userdir/
+
+# environments / builds
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+vendor/*/build/
+vendor/*/build-*/
+vendor/*/CMakeFiles/
+vendor/*/install/
+vendor/supertux/build*/
+
+# misc
+.DS_Store
+*.swp

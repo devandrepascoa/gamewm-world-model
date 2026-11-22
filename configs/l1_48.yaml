@@ -1,0 +1,29 @@
+# Level-1 overfit model: 48x36 @ 20 fps, 144 tokens.
+data:
+  shards: data/supertux_l1_48/shards
+  valid: data/supertux_l1_48/valid
+  context: 8
+  target: 4
+  fps: 20
+  workers: 4
+
+model:
+  res: [36, 48]
+  dim: 256
+  depth: 8
+  heads: 4
+  patch: [4, 6, 6]   # 3 x 6 x 8 = 144 tokens
+
+train:
+  batch_size: 16
+  lr: 2.0e-4
+  weight_decay: 0.01
+  warmup: 500
+  steps: 60000
+  fp16: true
+  grad_ckpt: false
+  ema: 0.999
+  ckpt_every: 2000
+  log_every: 20
+  out: data/ckpt/l1_48
+  seed: 0

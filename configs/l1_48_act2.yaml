@@ -1,0 +1,52 @@
+# Level-1 world model: C=16/T=4, 48x36, action-conditioned (dual conditioning).
+data:
+  shards: data/supertux_l1_48/shards
+  valid: data/supertux_l1_48/valid
+  actions: data/supertux_l1_48/actions
+  event_frames: data/supertux_l1_48/event_frames.json
+  novelty: data/supertux_l1_48/novelty
+  context: 16
+  target: 4
+  fps: 20
+  workers: 8
+  preload: true
+  val_limit: 64
+  test_limit: 32
+
+model:
+  res: [36, 48]
+  dim: 256
+  depth: 8
+  heads: 4
+  patch: [4, 6, 6]   # 5 x 6 x 8 = 240 tokens
+  in_ch: 9
+  action_embed: true
+
+train:
+  batch_size: 16
+  lr: 2.0e-4
+  weight_decay: 0.01
+  warmup: 500
+  steps: 100000
+  fp16: true
+  grad_ckpt: false
+  ema: 0.999
+  ckpt_every: 5000
+  log_every: 20
+  eval_every: 1500
+  eval_steps: 1
+  action_dropout: 0.10
+  context_noise: 0.30
+  context_noise_sigma: 0.05
+  context_stale_p: 0.10
+  event_weights: true
+  dedup: true
+  dedup_threshold: 0.3
+  dedup_factor: 0.5
+  idle_frac: 0.05
+  objective: x0
+  sample_every_steps: 1500
+  sample_chunks: 2
+  sample_budget: 0.05
+  out: data/ckpt/l1_48_act2
+  seed: 0

@@ -1,0 +1,32 @@
+# Level-1 action-conditioned model: 48x36, 9 input channels (3 rgb + 6 keys).
+data:
+  shards: data/supertux_l1_48/shards
+  valid: data/supertux_l1_48/valid
+  actions: data/supertux_l1_48/actions
+  context: 8
+  target: 4
+  fps: 20
+  workers: 4
+
+model:
+  res: [36, 48]
+  dim: 256
+  depth: 8
+  heads: 4
+  patch: [4, 6, 6]   # 3 x 6 x 8 = 144 tokens
+  in_ch: 9
+
+train:
+  batch_size: 16
+  lr: 2.0e-4
+  weight_decay: 0.01
+  warmup: 500
+  steps: 60000
+  fp16: true
+  grad_ckpt: false
+  ema: 0.999
+  ckpt_every: 2000
+  log_every: 20
+  action_dropout: 0.10
+  out: data/ckpt/l1_48_act
+  seed: 0

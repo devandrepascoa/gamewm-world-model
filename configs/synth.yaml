@@ -1,0 +1,28 @@
+# Smoke-test config: synthetic moving-square clips, few steps.
+data:
+  shards: data/synth/shards32
+  context: 8
+  target: 4
+  fps: 20
+  workers: 2
+
+model:
+  res: 32
+  dim: 384
+  depth: 12
+  heads: 6
+  patch: [4, 4, 4]
+
+train:
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 0.01
+  warmup: 100
+  steps: 600
+  fp16: true
+  grad_ckpt: true
+  ema: 0.999
+  ckpt_every: 100
+  log_every: 20
+  out: data/ckpt/synth
+  seed: 0

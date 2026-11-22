@@ -1,0 +1,28 @@
+# SuperTux world model: 128x96 @ 20 fps, from scratch.
+data:
+  shards: data/supertux/shards
+  context: 8
+  target: 4
+  fps: 20
+  workers: 4
+
+model:
+  res: [96, 128]
+  dim: 256
+  depth: 8
+  heads: 4
+  patch: [4, 8, 8]   # 3 x 12 x 16 = 576 tokens
+
+train:
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 0.01
+  warmup: 500
+  steps: 150000
+  fp16: true
+  grad_ckpt: true
+  ema: 0.999
+  ckpt_every: 2000
+  log_every: 20
+  out: data/ckpt/supertux
+  seed: 0

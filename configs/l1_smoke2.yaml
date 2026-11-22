@@ -1,0 +1,44 @@
+# Smoke/test config: C=8/T=4 (144 tokens), short run, no event/dedup weights.
+data:
+  shards: data/supertux_l1_48/shards
+  valid: data/supertux_l1_48/valid
+  actions: data/supertux_l1_48/actions
+  event_frames: data/supertux_l1_48/event_frames.json
+  novelty: data/supertux_l1_48/novelty
+  context: 8
+  target: 4
+  fps: 20
+  workers: 0
+  val_limit: 16
+
+model:
+  res: [36, 48]
+  dim: 256
+  depth: 8
+  heads: 4
+  patch: [4, 6, 6]   # 3 x 6 x 8 = 144 tokens
+  in_ch: 9
+  action_embed: true
+
+train:
+  batch_size: 16
+  lr: 2.0e-4
+  weight_decay: 0.01
+  warmup: 100
+  steps: 300
+  fp16: true
+  grad_ckpt: false
+  ema: 0.999
+  ckpt_every: 150
+  log_every: 50
+  eval_every: 150
+  eval_steps: 4
+  action_dropout: 0.10
+  context_noise: 0.30
+  context_noise_sigma: 0.05
+  context_stale_p: 0.10
+  event_weights: false
+  dedup: false
+  idle_frac: 0.05
+  out: data/ckpt/l1_smoke2
+  seed: 0

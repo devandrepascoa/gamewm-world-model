@@ -1,0 +1,498 @@
+"""Training loop for the next-chunk flow-matching world model."""
+
+import csv
+import math
+import os
+import subprocess
+import time
+from collections import deque
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+import yaml
+from torch.utils.data import DataLoader
+
+from gamewm.data.dataset import WindowDataset, WeightedWindowSampler
+from gamewm.diffusion.flow import action_bits, corrupt, rollout, sample_chunk
+from gamewm.models.dit import DiT
+
+
+class EMA:
+    def __init__(self, model, decay=0.999):
+        self.decay = decay
+        self.shadow = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    @torch.no_grad()
+    def update(self, model):
+        for k, v in model.state_dict().items():
+            s = self.shadow[k]
+            if s.dtype.is_floating_point:
+                s.mul_(self.decay).add_(v.detach(), alpha=1.0 - self.decay)
+            else:
+                s.copy_(v)
+
+    def state_dict(self):
+        return {k: v.detach().cpu() for k, v in self.shadow.items()}
+
+
+def lr_at(step, base_lr, warmup, total):
+    if step < warmup:
+        return base_lr * (step + 1) / warmup
+    p = (step - warmup) / max(1, total - warmup)
+    return base_lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, p)))
+
+
+def build_model(cfg):
+    return DiT(
+        res=cfg["model"]["res"],
+        context=cfg["data"]["context"],
+        target=cfg["data"]["target"],
+        patch=tuple(cfg["model"]["patch"]),
+        dim=cfg["model"]["dim"],
+        depth=cfg["model"]["depth"],
+        heads=cfg["model"]["heads"],
+        in_ch=cfg["model"].get("in_ch", 3),
+        action_embed=cfg["model"].get("action_embed", False),
+    )
+
+
+def _save(path, model, ema, opt, scaler, step, cfg):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "ema": ema.state_dict(),
+            "opt": opt.state_dict(),
+            "scaler": scaler.state_dict() if scaler else None,
+            "step": step,
+            "cfg": cfg,
+        },
+        tmp,
+    )
+    os.replace(tmp, path)
+
+
+def _psnr(pred, gt, clamp_mse=1e-3):
+    mse = ((pred - gt) ** 2).mean().item()
+    return 10.0 * math.log10(4.0 / max(mse, clamp_mse))
+
+
+def _val_batch(ds, n, dev):
+    """Stratified batch: spread windows across runs instead of only the first."""
+    idxs = []
+    for i in range(len(ds.files)):
+        starts = ds.start_of[ds.shard_of == i]
+        if len(starts):
+            idxs.append((i, int(starts[len(starts) // 2])))
+        if len(idxs) >= n:
+            break
+    xs, acts = [], []
+    for i, s in idxs:
+        x, a = ds._window(i, s)
+        xs.append(x)
+        acts.append(a)
+    return torch.stack(xs).to(dev), torch.stack(acts).to(dev)
+
+
+def _save_sample(model, val_x, val_act, cfg, out, step, dev):
+    """Save GT vs predicted target-frame grid for the dashboard."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return
+    C, T = cfg["data"]["context"], cfg["data"]["target"]
+    ctx = val_x[:1, :, :C]
+    act = val_act[:1, C - 1:C + T - 1]
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                         enabled=dev.type == "cuda"):
+        pred = sample_chunk(model, ctx, steps=cfg["train"].get("eval_steps", 8),
+                            actions=act)
+    def to_u8(t):
+        t = ((t.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
+        return t.permute(0, 2, 3, 1).cpu().numpy()[0]
+    gt = to_u8(val_x[:1, :, C:C + T])
+    pr = to_u8(pred.float())
+    row = np.concatenate([gt, pr], axis=2)  # T x H x (2W) x 3
+    img = np.repeat(np.repeat(row, 6, axis=1), 6, axis=2)
+    d = Path(out) / "samples"
+    d.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(d / f"step_{step:07d}.png"),
+                cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+
+
+def _build_sample_clip(val_ds, cfg, dev, chunks=2):
+    """Pick a fixed held-out clip for periodic GT-vs-prediction videos."""
+    import numpy as np
+    C, T = cfg["data"]["context"], cfg["data"]["target"]
+    need = C + chunks * T
+    for f in val_ds.files[:20]:
+        split = Path(f).parent.name
+        try:
+            clip = np.load(f, mmap_mode="r")
+            valid = np.load(val_ds.valid_root / f.name) if val_ds.valid_root else None
+            act = np.load(val_ds.actions_root / f.name) if val_ds.actions_root else None
+        except Exception:
+            continue
+        if len(clip) < need or act is None:
+            continue
+        starts = range(0, len(clip) - need + 1)
+        if valid is not None:
+            starts = [s for s in starts if valid[s:s + need].all()]
+        if not starts:
+            continue
+        s = starts[0]
+        ctx = torch.from_numpy(np.asarray(clip[s:s + C])).permute(3, 0, 1, 2).float()
+        gt = torch.from_numpy(np.asarray(clip[s + C:s + need])).permute(3, 0, 1, 2).float()
+        # action logged at frame f drives the transition f -> f+1, so the
+        # action for target frame (s+C) is act[s+C-1]
+        acts = torch.from_numpy(np.asarray(act[s + C - 1:s + need - 1]).astype(np.int64))
+        return (ctx.unsqueeze(0).to(dev) / 127.5 - 1.0,
+                gt.unsqueeze(0).to(dev) / 127.5 - 1.0,
+                acts.unsqueeze(0).to(dev))
+    return None
+
+
+def _save_sample_video(model, sample, cfg, out, step, dev):
+    """Write out/samples/step_XXXXXX.{mp4,png}: [GT | prediction] frames."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return 0.0
+    t0 = time.time()
+    ctx, gt, acts = sample
+    T = cfg["data"]["target"]
+    chunks = cfg["train"].get("sample_chunks", 2)
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                         enabled=dev.type == "cuda"):
+        frames = rollout(model, ctx, chunks=chunks,
+                         steps=cfg["train"].get("eval_steps", 8), actions=acts)
+
+    def to_u8(t):
+        t = ((t.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
+        return t.permute(0, 2, 3, 4, 1).cpu().numpy()[0]
+
+    pred = to_u8(frames[:, :, ctx.shape[2]:].float())
+    truth = to_u8(gt.float())
+    # horizontal timeline layout: GT frames on top row, predictions on bottom row
+    fgap = np.full((truth.shape[1], 3, 3), 30, np.uint8)
+
+    def strip(imgs):
+        parts = []
+        for i, im in enumerate(imgs):
+            if i:
+                parts.append(fgap)
+            parts.append(im)
+        return np.concatenate(parts, axis=1)
+
+    top = strip(list(truth))
+    bot = strip(list(pred))
+    rowgap = np.full((3, top.shape[1], 3), 30, np.uint8)
+    canvas = np.concatenate([top, rowgap, bot], axis=0)
+    d = Path(out) / "samples"
+    d.mkdir(parents=True, exist_ok=True)
+    scale = 6
+    h, w = canvas.shape[:2]
+    path = d / f"step_{step:07d}.mp4"
+    ff = subprocess.Popen(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-s", f"{w * scale}x{h * scale}", "-r", "20", "-i", "-",
+         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
+        stdin=subprocess.PIPE,
+    )
+    big = np.repeat(np.repeat(canvas, scale, axis=0), scale, axis=1)
+    for _ in range(len(truth)):
+        ff.stdin.write(big.tobytes())
+    ff.stdin.close()
+    ff.wait()
+    png = np.repeat(np.repeat(canvas, 4, axis=0), 4, axis=1)
+    cv2.imwrite(str(d / f"step_{step:07d}.png"), cv2.cvtColor(png, cv2.COLOR_RGB2BGR))
+    return time.time() - t0
+
+
+def evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev):
+    """Return (flow loss at fixed t, PSNR of one chunk with GT actions)."""
+    C, T = cfg["data"]["context"], cfg["data"]["target"]
+    model.eval()
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                         enabled=dev.type == "cuda"):
+        t = torch.linspace(0.05, 0.95, 8, device=dev).repeat(
+            (len(val_x) + 7) // 8)[: len(val_x)]
+        noisy, x0_target = corrupt(val_x[:, :, C:], t)
+        inp = torch.cat([val_x[:, :, :C], noisy], dim=2)
+        bits = action_bits(val_act_t)
+        if int(cfg["model"].get("in_ch", 3)) > 3:
+            chan = bits.permute(0, 2, 1)[:, :, :, None, None].expand(
+                -1, -1, -1, val_x.shape[-2], val_x.shape[-1])
+            cond = torch.zeros(val_x.shape[0], 6, val_x.shape[2],
+                               val_x.shape[-2], val_x.shape[-1], device=dev)
+            cond[:, :, C:] = chan
+            inp = torch.cat([inp, cond], dim=1)
+        pred = model(inp, t, act=bits if getattr(model, "action_embed", False) else None)[:, :, -T:]
+        loss = F.mse_loss(pred.float(), x0_target.float()).item()
+        pred_chunk = sample_chunk(model, val_ctx, steps=cfg["train"].get("eval_steps", 8),
+                                  actions=val_act_t)
+        psnr = _psnr(pred_chunk.float(), val_gt.float())
+    model.train()
+    return loss, psnr
+
+
+def train(cfg, resume=False):
+    torch.manual_seed(cfg.get("seed", 0))
+    tn = cfg["train"]
+    dn = cfg["data"]
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    out = Path(tn["out"])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+    C, T = dn["context"], dn["target"]
+    ds = WindowDataset(
+        dn["shards"], context=C, target=T, files_split="train",
+        valid_root=dn.get("valid"), valid_split="train",
+        actions_root=dn.get("actions"), event_frames=dn.get("event_frames"),
+        novelty_root=dn.get("novelty"),
+        use_event_weights=tn.get("event_weights", True),
+        use_dedup=tn.get("dedup", True),
+        dedup_threshold=float(tn.get("dedup_threshold", 0.3)),
+        dedup_factor=float(tn.get("dedup_factor", 0.5)),
+        preload_shards=bool(dn.get("preload", False)),
+    )
+    print("train dataset:", ds.stats())
+
+    val = WindowDataset(
+        dn["shards"], context=C, target=T, files_split="train",
+        valid_root=dn.get("valid"), valid_split="val",
+        actions_root=dn.get("actions"), use_event_weights=False, use_dedup=False,
+    )
+    print("val dataset:", val.stats())
+    test = WindowDataset(
+        dn["shards"], context=C, target=T, files_split="test",
+        valid_root=dn.get("valid"), valid_split="test",
+        actions_root=dn.get("actions"), use_event_weights=False, use_dedup=False,
+    )
+    print("test dataset:", test.stats())
+
+    start_step = 0
+    ckpt = out / "last.pt"
+    if resume and ckpt.exists():
+        ck = torch.load(ckpt, map_location="cpu", weights_only=False)
+        start_step = int(ck["step"])
+        print(f"resume at step {start_step}")
+        # drop rows written after the checkpoint so charts/metrics stay monotone
+        for pth in (out / "log.csv", out / "metrics.csv"):
+            if pth.exists():
+                rows = list(csv.reader(pth.open()))
+                if rows:
+                    keep = [r for r in rows[1:] if r and int(float(r[0])) <= start_step]
+                    with pth.open("w", newline="") as fh:
+                        cw = csv.writer(fh)
+                        cw.writerow(rows[0])
+                        cw.writerows(keep)
+
+    sampler = WeightedWindowSampler(
+        ds, tn["batch_size"], tn["steps"], seed=cfg.get("seed", 0),
+        idle_frac=tn.get("idle_frac", 0.0), skip=start_step,
+    )
+    dl = DataLoader(
+        ds, batch_sampler=sampler,
+        num_workers=dn["workers"], pin_memory=True,
+        persistent_workers=dn["workers"] > 0,
+        prefetch_factor=4 if dn["workers"] > 0 else None,
+    )
+
+    model = build_model(cfg).to(dev)
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"model {n_params / 1e6:.2f}M params | windows {len(ds)} | steps {tn['steps']}")
+
+    opt = torch.optim.AdamW(model.parameters(), lr=tn["lr"],
+                            weight_decay=tn["weight_decay"], betas=(0.9, 0.95))
+    scaler = torch.amp.GradScaler("cuda", enabled=bool(tn["fp16"]) and dev.type == "cuda")
+    ema = EMA(model, tn["ema"])
+
+    if resume and ckpt.exists():
+        ck = torch.load(ckpt, map_location="cpu", weights_only=False)
+        model.load_state_dict(ck["model"])
+        ema.shadow = {k: v.to(dev) for k, v in ck["ema"].items()}
+        opt.load_state_dict(ck["opt"])
+        if ck.get("scaler"):
+            scaler.load_state_dict(ck["scaler"])
+        bp = out / "best.pt"
+        if bp.exists():
+            try:
+                best_psnr = float(torch.load(bp, map_location="cpu",
+                                             weights_only=False).get("best_psnr", 0.0))
+            except Exception:
+                pass
+
+    # fixed val tensors
+    val_x, val_act = _val_batch(val, tn.get("val_limit", 64), dev)
+    val_ctx = val_x[:, :, :C]
+    val_gt = val_x[:, :, C:]
+    val_act_t = val_act[:, C - 1:C + T - 1]
+    test_x, test_act = _val_batch(test, tn.get("test_limit", 32), dev)
+    test_ctx = test_x[:, :, :C]
+    test_gt = test_x[:, :, C:]
+    test_act_t = test_act[:, C:]
+    sample_clip = _build_sample_clip(val, cfg, dev, tn.get("sample_chunks", 2))
+    sample_every = int(tn.get("sample_every_steps", 2500))
+    sample_time = 0.0
+
+    log_path = out / "log.csv"
+    metrics_path = out / "metrics.csv"
+    exists = log_path.exists() and resume
+    f = open(log_path, "a" if exists else "w", newline="")
+    w = csv.writer(f)
+    if not exists:
+        w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema"])
+    fm = open(metrics_path, "a" if resume else "w", newline="")
+    wm = csv.writer(fm)
+    if not resume:
+        wm.writerow(["step", "val_loss", "val_psnr", "test_loss", "test_psnr"])
+
+    model.train()
+    t0 = time.time()
+    t_start = time.time()
+    run_loss = 0.0
+    n_run = 0
+    step_time_sum = 0.0
+    loss_ema = None
+    step_dt_ema = 0.06  # s/step, EMA (used by the sample-budget calculator)
+    step = start_step
+    best_psnr = -1e9
+    recent = deque(maxlen=3)
+    fp16 = bool(tn["fp16"]) and dev.type == "cuda"
+    grad_ckpt = bool(tn["grad_ckpt"])
+    act_drop = float(tn.get("action_dropout", 0.0))
+    ctx_noise_p = float(tn.get("context_noise", 0.0))
+    ctx_noise_sigma = float(tn.get("context_noise_sigma", 0.05))
+    stale_p = float(tn.get("context_stale_p", 0.0))
+
+    done = step >= tn["steps"]
+    while not done:
+        for batch in dl:
+            t_batch = time.time()
+            lr = lr_at(step, tn["lr"], tn["warmup"], tn["steps"])
+            for g in opt.param_groups:
+                g["lr"] = lr
+
+            frames, act = batch
+            frames = frames.to(dev, non_blocking=True)
+            act = act.to(dev, non_blocking=True)
+            ctx, tgt = frames[:, :, :C], frames[:, :, C:]
+
+            # context corruption to reduce exposure bias
+            if ctx_noise_p > 0.0:
+                m = (torch.rand(frames.shape[0], 1, 1, 1, 1, device=dev) < ctx_noise_p).float()
+                ctx = ctx + m * (torch.randn_like(ctx) * ctx_noise_sigma)
+            if stale_p > 0.0 and C > 2:
+                m = (torch.rand(frames.shape[0], 1, 1, 1, 1, device=dev) < stale_p).float()
+                ctx = ctx * (1 - m) + ctx[:, :, -2:-1].expand_as(ctx) * m
+
+            t = torch.rand(frames.shape[0], device=dev)
+            noisy, x0_target = corrupt(tgt, t)
+            inp = torch.cat([ctx, noisy], dim=2)
+
+            a_t = act[:, C - 1:C + T - 1]  # action f drives transition f -> f+1
+            bits = torch.stack([((a_t >> i) & 1).float() for i in range(6)], dim=-1)  # (B,T,6)
+            keep = None
+            if act_drop > 0.0:
+                keep = (torch.rand(frames.shape[0], 1, 1, device=dev) > act_drop).float()
+            if keep is not None:
+                bits_model = bits * keep
+                b_chan = bits * keep
+            else:
+                bits_model, b_chan = bits, bits
+            if int(cfg["model"].get("in_ch", 3)) > 3:
+                chan = b_chan.permute(0, 2, 1)[:, :, :, None, None].expand(
+                    -1, -1, -1, frames.shape[-2], frames.shape[-1])
+                cond = torch.zeros(frames.shape[0], 6, frames.shape[2],
+                                   frames.shape[-2], frames.shape[-1], device=dev)
+                cond[:, :, C:] = chan
+                inp = torch.cat([inp, cond], dim=1)
+
+            with torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
+                pred = model(inp, t, grad_ckpt=grad_ckpt, act=bits_model)[:, :, -T:]
+                loss = F.mse_loss(pred.float(), x0_target.float())
+
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
+            scaler.step(opt)
+            scaler.update()
+            ema.update(model)
+            step_time_sum += time.time() - t_batch
+
+            step += 1
+            lv = loss.item()
+            loss_ema = lv if loss_ema is None else 0.99 * loss_ema + 0.01 * lv
+            run_loss += lv
+            n_run += 1
+
+            if step % tn["log_every"] == 0:
+                dt = step_time_sum / n_run
+                step_dt_ema = 0.9 * step_dt_ema + 0.1 * dt
+                print(f"step {step:7d} | loss {run_loss / n_run:.4f} | lr {lr:.2e} | {dt:.3f}s/step")
+                gpu_mb = torch.cuda.max_memory_allocated() / 1e6 if dev.type == "cuda" else 0.0
+                w.writerow([step, f"{run_loss / n_run:.6f}", f"{lr:.3e}", f"{dt:.4f}",
+                            f"{gnorm:.3f}", f"{gpu_mb:.1f}", f"{loss_ema:.6f}"])
+                f.flush()
+                t0, run_loss, n_run = time.time(), 0.0, 0
+                step_time_sum = 0.0
+
+            if step % tn.get("eval_every", 10000) == 0:
+                # evaluate EMA weights without disturbing training weights
+                cur = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                model.load_state_dict(ema.shadow)
+                vloss, vpsnr = evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
+                tloss, tpsnr = evaluate_val(model, test_x, test_act_t, test_ctx, test_gt, cfg, dev)
+                ts = 0.0
+                if sample_clip is not None and (step % sample_every == 0 or step >= tn["steps"]):
+                    ts = _save_sample_video(model, sample_clip, cfg, out, step, dev)
+                    sample_time += ts
+                    t_elapsed = max(1e-6, time.time() - t_start)
+                    budget = float(tn.get("sample_budget", 0.05))
+                    need = int(ts / (budget * max(1e-3, step_dt_ema))) + 1
+                    sample_every = max(int(tn.get("sample_every_steps", 1500)), need, 250)
+                    print(f"  sample video {ts:.2f}s | overhead {100*sample_time/t_elapsed:.2f}%"
+                          f" | next every {sample_every} steps")
+                model.load_state_dict(cur)
+                model.train()
+                print(f"  val loss {vloss:.4f} | val PSNR@h{T} {vpsnr:.2f} dB"
+                      f" | test loss {tloss:.4f} | test PSNR@h{T} {tpsnr:.2f} dB")
+                wm.writerow([step, f"{vloss:.6f}", f"{vpsnr:.3f}",
+                             f"{tloss:.6f}", f"{tpsnr:.3f}"])
+                fm.flush()
+                if vpsnr > best_psnr:
+                    best_psnr = vpsnr
+                    torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg,
+                                "best_psnr": float(vpsnr)}, out / "best.pt")
+                    print(f"  new best val PSNR {best_psnr:.2f} dB")
+
+            if step % tn["ckpt_every"] == 0 or step >= tn["steps"]:
+                path = out / f"ckpt_{step:07d}.pt"
+                _save(path, model, ema, opt, scaler, step, cfg)
+                recent.append(path)
+                while len(recent) > 3:
+                    old = recent.popleft()
+                    if old.exists():
+                        old.unlink()
+                _save(out / "last.pt", model, ema, opt, scaler, step, cfg)
+                torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
+                           out / "ema.pt")
+
+            if step >= tn["steps"]:
+                done = True
+                break
+
+    _save(out / "final.pt", model, ema, opt, scaler, step, cfg)
+    torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, out / "ema.pt")
+    f.close()
+    fm.close()
+    print(f"done at step {step}; weights in {out}")
