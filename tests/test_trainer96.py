@@ -419,3 +419,42 @@ def test_resume_parity_across_the_generated_boundary(tmp_path, monkeypatch):
     for step in (3, 4):
         assert b[step][0] == pytest.approx(a[step][0], abs=1e-6), (step, a[step], b[step])
         assert b[step][2] == a[step][2]
+
+
+def test_write_media_emits_gt_and_short_clip(tmp_path, monkeypatch):
+    """write_media also writes gt_* and a 2x GT|MODEL short loop (ctx0 only)."""
+    _require_ffmpeg()
+    root = _synthetic_media_root(tmp_path)
+    _stub_sampler(monkeypatch, [])
+    out = tmp_path / "run"
+    edm96_train.write_media(torch.nn.Identity(), None, None, out, 500,
+                            torch.device("cpu"), _media_cfg(root))
+    smp = out / "samples"
+    man = json.loads((smp / "media_manifest.json").read_text())
+    n_short = min(12, _MEDIA_H)
+    assert man["contexts"][0]["files"]["short"] == "short_0000500_ctx0_%df.mp4" % n_short
+    assert man["contexts"][1]["files"]["short"] is None
+    assert (smp / "gt_0000500_ctx0_3s.mp4").exists()
+    assert (smp / "gt_0000500_ctx1_3s.mp4").exists()
+    cap = cv2.VideoCapture(str(smp / man["contexts"][0]["files"]["short"]))
+    try:
+        assert int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) == 384
+        assert int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) == 152
+        assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == n_short
+        assert abs(cap.get(cv2.CAP_PROP_FPS) - 16.0) < 0.01
+    finally:
+        cap.release()
+
+    # unit: write_short_clip alone, head vs tail
+    head = smp / "head_12f.mp4"
+    edm96_train.write_short_clip(smp / man["contexts"][0]["files"]["compare"], head, n_frames=n_short)
+    tail = smp / "tail_12f.mp4"
+    edm96_train.write_short_clip(smp / man["contexts"][0]["files"]["compare"], tail,
+                                 n_frames=n_short, from_end=True)
+    for p in (head, tail):
+        cap = cv2.VideoCapture(str(p))
+        try:
+            assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == n_short
+            assert int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) == 384
+        finally:
+            cap.release()

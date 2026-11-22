@@ -445,6 +445,25 @@ def _write_video(frames, path, fps=16):
     proc.wait()
 
 
+def write_short_clip(compare, out, n_frames=12, scale=2, fps=16, from_end=False):
+    """Derive a big looping ``short_*`` clip from an existing GT|MODEL compare video.
+
+    No new model sampling: it trims ``n_frames`` frames of the compare rollout (head by
+    default, tail with ``from_end``), upscales by ``scale`` (nearest, keeps the labels crisp)
+    and re-encodes at ``fps``. 12 frames at 16 fps = 0.750 s.
+    """
+    compare, out = Path(str(compare)), Path(str(out))
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    if from_end:
+        cmd += ["-sseof", "-%.3f" % (float(n_frames) / float(fps))]
+    cmd += ["-i", str(compare), "-frames:v", str(int(n_frames)), "-an",
+            "-vf", "scale=iw*%d:ih*%d:flags=neighbor" % (int(scale), int(scale)),
+            "-r", str(fps), "-c:v", "libx264", "-preset", "ultrafast",
+            "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
+    subprocess.run(cmd, check=True)
+    return out
+
+
 #: Fixed seed for ``--media-start-mode random`` (debug only): never seeded with ``step``, so even
 #: the debug windows are identical across checkpoints.
 MEDIA_RANDOM_SEED = 424242
@@ -533,7 +552,7 @@ def choose_media_contexts(cfg, root, horizon, split="test"):
 
 
 def write_media(model, sampler, test_ds, out, step, dev, cfg):
-    """GT-action 3 s rollouts + GT|model comparison + PNG grid into ``<out>/samples``.
+    """GT-action 3 s rollouts + GT|model comparison + 0.75 s GT|MODEL loop + PNG grid into ``<out>/samples``.
 
     The clip/start policy is checkpoint-independent (:func:`choose_media_contexts`) so every
     checkpoint rolls out the same frames with the same GT actions; the chosen contexts are
@@ -601,10 +620,15 @@ def write_media(model, sampler, test_ds, out, step, dev, cfg):
             "long": "long_%07d_ctx%d_3s.mp4" % (step, ctx),
             "grid": "step%07d_ctx%d_3s_grid.png" % (step, ctx),
             "gt": "gt_%07d_ctx%d_3s.mp4" % (step, ctx),
+            "short": None,
         }
         _write_video(comp, smp / files["compare"])
         _write_video(m, smp / files["long"])
         _write_video(g, smp / files["gt"])
+        if ctx == 0:
+            n_short = min(12, horizon)
+            files["short"] = "short_%07d_ctx0_%df.mp4" % (step, n_short)
+            write_short_clip(smp / files["compare"], smp / files["short"], n_frames=n_short)
         idxs = [0, horizon // 3, 2 * horizon // 3, horizon - 1]
         grid = np.concatenate([np.concatenate([g[i], m[i]], axis=1) for i in idxs], axis=0)
         grid = cv2.resize(grid, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)

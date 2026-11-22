@@ -11,6 +11,7 @@ import csv
 import json
 import math
 import os
+import re
 import subprocess
 import threading
 import time
@@ -19,6 +20,8 @@ from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# GAMEWM_ROOT wins so the dashboard can run from a code worktree (PYTHONPATH) without a copy;
+# falls back to the repo this file lives in.
 ROOT = Path(os.environ.get("GAMEWM_ROOT") or Path(__file__).resolve().parents[3])
 CKPT = ROOT / "data" / "ckpt"
 MAX_POINTS = 1500
@@ -172,24 +175,29 @@ def discover():
         samples = []
         videos = []
         longs = []
-        gts = []
+        latest = dict(_empty_media(), step=None)
+        short = None
         media_sig = ""
         sd = d / "samples"
         if sd.exists():
-            samples = _uniform_pick(sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")]), 20)
-            import re as _re
+            samples = _uniform_pick(sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")]), 8)
             def _long_key(n):
-                m = _re.search(r"long_(\d+)", n)
+                m = re.search(r"long_(\d+)", n)
                 step = int(m.group(1)) if m else 0
                 return (step, 0 if "_gt" in n else 1)  # GT left, model right
-            longs = _uniform_pick(sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key), 10)
+            longs = _uniform_pick(sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key), 6)
             videos = _uniform_pick(sorted([f.name for f in sd.glob("*.mp4")
-                                           if not f.name.startswith(("long_", "gt_", "train_gt_"))]), 10)
-            gts = _uniform_pick(sorted([f.name for f in sd.glob("gt_*.mp4")]
-                                       + [f.name for f in sd.glob("train_gt_*.mp4")]), 10)
-            media_sig = "|".join(f"{n}:{int(f.stat().st_mtime)}"
-                                 for n in samples + longs + videos + gts
-                                 for f in [sd / n])
+                                           if not f.name.startswith(
+                                               ("long_", "gt_", "train_gt_", "short_"))]), 6)
+            idx = _media_index(sd)
+            if idx:
+                ls = max(idx)
+                latest = dict(idx[ls], step=ls)
+                short = latest.get("short")
+            # every rendered name + mtime: the 3 s poll only rebuilds media when this changes
+            rendered = samples + longs + videos + [v for v in latest.values() if isinstance(v, str)]
+            media_sig = "|".join(f"{n}:{int((sd / n).stat().st_mtime)}"
+                                 for n in dict.fromkeys(rendered))
         step = int(float(last.get("step", 0) or 0))
         eta = None
         if total and step and speed_series:
@@ -219,7 +227,8 @@ def discover():
             "samples": samples,
             "videos": videos,
             "longs": longs,
-            "gts": gts,
+            "latest": latest,
+            "short": short,
             "media_sig": media_sig,
             "roll_series": roll_series,
             "cfg": {
@@ -256,6 +265,13 @@ canvas{background:#161b22;border:1px solid #30363d;border-radius:8px;width:100%;
 #longs video{height:220px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 #videos{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;max-width:100%;align-items:flex-start}
 #videos video{height:260px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
+#latest{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+#latest video{height:132px;width:auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
+#latest .pending{height:132px;min-width:176px;border:1px dashed #30363d;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;color:#8b949e;font-size:10px;padding:0 6px}
+#short{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+#short video{width:100%;max-width:430px;height:auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
+details.hist{margin-top:12px}
+details.hist summary{cursor:pointer;color:#8b949e;font-size:12px;font-weight:600;margin:10px 0 0}
 small{color:#8b949e}
 select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:4px}
 </style></head><body>
@@ -284,10 +300,10 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <canvas id="ramChart" width="900" height="220"></canvas>
 <canvas id="rollChart" width="900" height="220"></canvas>
 </div>
-<h3 class="mhead">Model rollouts — 3 s (with GT comparison)</h3><div id="longs"></div>
-<h3 class="mhead">Model rollouts — 1 s and GT vs model comparisons</h3><div id="videos"></div>
-<h3 class="mhead">Ground truth — dataset clips (eval cohort + training split)</h3><div id="gts"></div>
-<h3 class="mhead">Frames (model)</h3><div id="samples"></div>
+<h3 class="mhead">Rollouts — 3 s · step <span id="latestep">–</span></h3><div id="latest"></div>
+<h3 class="mhead">Single rollout — GT (left) v model (right) · 0.75 s</h3><div id="short"></div>
+<details class="hist"><summary>history — older steps (3 s clips + contact sheets)</summary>
+<div id="longs"></div><div id="videos"></div><div id="samples"></div></details>
 <script>
 let RUNS=[], SEL=0;
 function draw(canvas, series, color, label, ymin=null, ymax=null){
@@ -409,6 +425,28 @@ function drawAll(){
     rc.fillStyle='#8b949e'; rc.font='11px monospace';
     rc.fillText('no rollout metrics for this run',12,22);
   }
+  const lat=document.getElementById('latest');
+  const L=r.latest||{};
+  document.getElementById('latestep').textContent=(L.step!=null)?L.step:'–';
+  const sigE='E|'+r.name+'|'+(L.step||'')+'|'+(L.gt||'')+'|'+(L.long||'')+'|'+(L.compare||'');
+  if(window.__sigE!==sigE){
+    window.__sigE=sigE;
+    const tile=(f,label)=>{
+      if(!f) return `<figure class="longfig"><div class="pending">${label}<br>pending backfill</div></figure>`;
+      return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${label}</figcaption></figure>`;
+    };
+    lat.innerHTML = tile(L.gt,'GT reference (3 s)')
+                  + tile(L.long,'model generated (3 s)')
+                  + tile(L.compare,'GT v model (3 s)');
+  }
+  const sh=document.getElementById('short');
+  const sigH='H|'+r.name+'|'+(r.short||'')+'|'+(L.step||'');
+  if(window.__sigH!==sigH){
+    window.__sigH=sigH;
+    sh.innerHTML = r.short
+      ? `<figure class="longfig"><video src="/sample/${r.name}/${r.short}" autoplay muted loop playsinline controls></video><figcaption>step ${L.step} · 0.75 s · GT left, model right</figcaption></figure>`
+      : `<figure class="longfig"><figcaption>short clip pending — run make_gt_videos --short</figcaption></figure>`;
+  }
   const s=document.getElementById('samples');
   const sigS='S|'+r.name+'|'+(r.samples||[]).join(',');
   if(window.__sigS!==sigS){
@@ -422,15 +460,6 @@ function drawAll(){
     lng.innerHTML=(r.longs||[]).map(f=>{
       const isGt=f.includes('_gt');
       const label=isGt?'GT reference (3 s)':'model generated (3 s)';
-      return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${label}</figcaption></figure>`;
-    }).join('');
-  }
-  const gts=document.getElementById('gts');
-  const sigG='G|'+r.name+'|'+(r.gts||[]).join(',');
-  if(window.__sigG!==sigG){
-    window.__sigG=sigG;
-    gts.innerHTML=(r.gts||[]).map(f=>{
-      const label = f.startsWith('train_gt_') ? 'GT — training split' : 'GT — eval cohort';
       return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${label}</figcaption></figure>`;
     }).join('');
   }
@@ -509,6 +538,37 @@ def gpu_sampler():
         except Exception:
             pass
         time.sleep(5)
+
+
+_EMPTY_MEDIA = {"gt": None, "long": None, "compare": None, "short": None, "grid": None}
+
+_MEDIA_PATTERNS = (
+    ("compare", re.compile(r"^compare_step(\d+)_ctx0_3s\.mp4$")),
+    ("long", re.compile(r"^long_(\d+)_ctx0_3s\.mp4$")),
+    ("gt", re.compile(r"^gt_(\d+)_ctx0_3s\.mp4$")),
+    ("short", re.compile(r"^short_(\d+)_ctx0_(\d+)f\.mp4$")),
+    ("grid", re.compile(r"^step(\d+)_ctx0_3s_grid\.png$")),
+)
+
+
+def _empty_media():
+    return dict(_EMPTY_MEDIA)
+
+
+def _media_index(sd):
+    """Index ctx0 media by step: ``{step: {gt, long, compare, short, grid}}`` (None when absent)."""
+    idx = {}
+    try:
+        names = [f.name for f in sd.iterdir()]
+    except OSError:
+        return idx
+    for n in names:
+        for key, rx in _MEDIA_PATTERNS:
+            m = rx.match(n)
+            if m:
+                idx.setdefault(int(m.group(1)), _empty_media())[key] = n
+                break
+    return idx
 
 
 def _uniform_pick(items, n=10):
