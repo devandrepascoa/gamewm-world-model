@@ -49,6 +49,21 @@ def downsample(series, n=MAX_POINTS):
     return series[::step]
 
 
+def _macos_gpu_info():
+    """Read the JSON written by scripts/gpu_probe_macos.sh (sudo powermetrics helper)."""
+    import json as _json
+    import os
+    path = os.environ.get("GAMEWM_GPU_JSON", "/tmp/gamewm_gpu.json")
+    try:
+        if os.path.getmtime(path) < time.time() - 5:
+            return None
+        data = _json.loads(open(path).read())
+        return {"util": int(data.get("util", 0)), "mem_used": 0, "mem_total": 0,
+                "temp": int(data.get("temp", 0) or 0)}
+    except Exception:
+        return None
+
+
 def gpu_info():
     try:
         out = subprocess.check_output(
@@ -57,7 +72,7 @@ def gpu_info():
         util, used, total, temp = [x.strip() for x in out.split(",")]
         return {"util": int(util), "mem_used": int(used), "mem_total": int(total), "temp": int(temp)}
     except Exception:
-        return None
+        return _macos_gpu_info()
 
 
 def discover():
