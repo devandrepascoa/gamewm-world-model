@@ -96,14 +96,16 @@ def main():
         for gid, row in enumerate(keep):
             group_of[row] = gid
         for i in range(n):
-            if group_of[i] < 0:
-                # duplicate row: attach it to the representative it matched
-                best, bd = -1, 1e9
-                for gid, row in enumerate(keep):
-                    d = float(np.linalg.norm(sigs[i].reshape(-1) - sigs[row].reshape(-1)))
-                    if d < bd:
-                        best, bd = gid, d
-                group_of[i] = best
+            if group_of[i] >= 0:
+                continue
+            # provenance ONLY when a qualifying duplicate match exists
+            best, bd = -1, 1e9
+            for gid, row in enumerate(keep):
+                same_state = keys[i] == keys[row] if keys[i] is not None else False
+                d = float(np.linalg.norm(sigs[i].reshape(-1) - sigs[row].reshape(-1)))
+                if same_state and d <= args.dup_thresh and d < bd:
+                    best, bd = gid, d
+            group_of[i] = best  # -1 = unknown (overlap-only / non-qualifying removal)
         payload = {}
         for k in bank.files:
             arr = np.asarray(bank[k])
@@ -127,7 +129,8 @@ def main():
                 meta = {}
         meta["source_states"] = int(n)
         meta["states"] = int(len(keep))
-        meta["audit"] = {"distinct": int(len(keep)), "source": int(n)}
+        meta["audit"] = {"distinct": int(len(keep)), "source": int(n),
+                         "overlap_with_ref": int(overlap)}
         payload["meta"] = np.array(json.dumps(meta))
         out = Path(args.write_distinct)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -144,22 +147,41 @@ def main():
         assert int(rt["audit_group"].shape[0]) == len(keep), "audit_group not aligned to filtered rows"
         assert int(rt["audit_group_source"].shape[0]) == n, "audit_group_source rows mismatch"
         print(f"wrote {out} with {len(keep)} states (meta round-trip verified)")
-        # frozen manifest so downstream stages can verify identity + status
+        # frozen manifest: validate the SOURCE bank we read, then run the
+        # positive control on the FILTERED distinct rows and bind that verdict.
         import hashlib
         h = hashlib.sha256(out.read_bytes()).hexdigest()
-        pc_status = "UNEVALUATED"
+        src_sha = hashlib.sha256(Path(args.bank).read_bytes()).hexdigest()
+        src_frozen = Path(str(args.bank) + ".frozen.json")
+        src_sha_ok = False
+        if src_frozen.exists():
+            try:
+                rf = json.loads(src_frozen.read_text())
+                src_sha_ok = rf.get("sha256") == src_sha
+            except Exception:
+                src_sha_ok = False
         try:
-            raw_frozen = Path(str(args.bank) + ".frozen.json")
-            if raw_frozen.exists():
-                rf = json.loads(raw_frozen.read_text())
-                pc_status = rf.get("positive_control", {}).get("status", "UNEVALUATED")
-        except Exception:
-            pass
+            from gamewm.eval.action_observables import positive_control
+            filtered = {k: np.asarray(v) for k, v in payload.items()}
+            pc, _ = positive_control(filtered)
+            pc_info = {"status": pc["status"],
+                       "reason": pc.get("reason", ""),
+                       "measurable_lr_groups": pc.get("measurable_lr_groups", 0),
+                       "measurable_jump_groups": pc.get("measurable_jump_groups", 0)}
+        except Exception as exc:
+            pc_info = {"status": "UNEVALUATED",
+                       "reason": f"positive control crashed: {exc}"}
+        if not src_sha_ok:
+            pc_info["status"] = "UNEVALUATED"
+            pc_info["reason"] = "source bank SHA missing/mismatched against its frozen manifest"
         man = {"bank_path": str(out), "sha256": h, "states": int(len(keep)),
-               "source_states": int(n), "audit": {"distinct": int(len(keep))},
+               "source_states": int(n), "source_sha256": src_sha,
+               "source_sha_verified": bool(src_sha_ok),
+               "audit": {"distinct": int(len(keep)),
+                         "overlap_with_ref": int(overlap)},
                "groups": list(range(int(len(keep)))),
                "n_groups": int(len(keep)),
-               "positive_control": {"status": pc_status},
+               "positive_control": pc_info,
                "status": "AUDITED" if len(keep) >= 50 else "INSUFFICIENT"}
         Path(str(out) + ".frozen.json").write_text(json.dumps(man, indent=1))
     print("bank audit done")

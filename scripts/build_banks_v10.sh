@@ -35,8 +35,12 @@ build_and_audit() {
     --prefix-step 10 --prefix-start "$start" --out "$raw"
   echo "auditing $tag bank"
   local rc=0
+  local ref="data/engine_bank/l1_branch_bank.npz"
+  if [ "$tag" = "fresh" ]; then
+    ref="data/engine_bank/l1_branch_bank_v10_distinct.npz"
+  fi
   .venv/bin/python -m gamewm.scripts.bank_audit --bank "$raw" \
-    --ref data/engine_bank/l1_branch_bank.npz --write-distinct "$distinct" || rc=$?
+    --ref "$ref" --write-distinct "$distinct" || rc=$?
   if [ "$rc" = "2" ]; then
     echo "AUDIT_INSUFFICIENT $tag bank (<50 distinct)" | tee "reports/bank_${tag}_INSUFFICIENT.txt"
   elif [ "$rc" != "0" ]; then
@@ -48,6 +52,15 @@ build_and_audit() {
     echo "missing distinct frozen manifest: $distinct.frozen.json" >&2
     exit 1
   fi
+  .venv/bin/python - "$distinct" <<'PY'
+import json, sys
+man = json.loads(open(sys.argv[1] + ".frozen.json").read())
+aud = man.get("audit", {})
+pc = man.get("positive_control", {})
+print(f"  {sys.argv[1]}: states {man.get('states')}, groups {man.get('n_groups')}, "
+      f"overlap_with_ref {aud.get('overlap_with_ref')}, pc {pc.get('status')}, "
+      f"source_sha_verified {man.get('source_sha_verified')}")
+PY
 }
 build_and_audit 58 0 data/engine_bank/l1_branch_bank_v10.npz \
   data/engine_bank/l1_branch_bank_v10_distinct.npz train

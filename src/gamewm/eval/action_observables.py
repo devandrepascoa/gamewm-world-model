@@ -35,6 +35,10 @@ BRANCHES = ("left", "right", "jump", "noop")
 MASKS = {"left": 1, "right": 2, "jump": 4, "noop": 0}
 MIN_Eligible_GROUPS = 50
 MIN_COVERAGE = 0.60          # fraction of frame pairs with a valid player centroid
+MIN_WINDOW_COVERAGE = 0.80   # tracked fraction inside the telemetry jump window
+MIN_WINDOW_TRACKS = 20       # tracked frames required inside the jump window
+MIN_TRACK_MASS = 3.0         # median residual mass (px) required for a real track
+MIN_TRACK_PX = 2.0           # absolute player displacement floor (px)
 MIN_PLAYER_PX = 0.75         # tracked player must move at least this much (image px)
 MAX_AMPLITUDE_RATIO = 4.0    # tracker vs telemetry amplitude sanity bound
 MIN_AMPLITUDE_RATIO = 0.25
@@ -148,36 +152,48 @@ def motion_track(frames):
 JUMP_WINDOW = 30  # telemetry gt_jump is measured over the first 30 branch frames
 
 
-def player_metrics(frames, jump_window=JUMP_WINDOW):
+def player_metrics(frames, jump_window=JUMP_WINDOW, anchor=0):
     """Camera-compensated player observable for one branch clip.
 
-    ``peak_up`` and ``peak_idx`` are measured on the SAME window as the engine
-    telemetry (first ``jump_window`` frames after onset), so jump timing and
-    amplitude are comparable between real footage and model rollouts.
+    The jump window is anchored to the TELEMETRY branch onset (frame ``anchor``),
+    NOT to the first frame where tracking happens to acquire.  An apex that
+    occurs before acquisition or after the telemetry window is therefore not
+    allowed to vouch for a jump.
     """
     tr = motion_track(frames)
-    out = {"coverage": tr["coverage"], "valid": tr["valid"],
+    n = len(frames)
+    out = {"coverage": tr["coverage"], "valid": False,
            "camera_dx": tr["camera"]["total_dx"],
            "camera_dy": tr["camera"]["total_dy"],
            "world_dx": float("nan"), "peak_up": float("nan"),
-           "peak_idx": None}
-    if not tr["valid"]:
+           "peak_idx": None, "window_cov": 0.0, "mass_median": 0.0}
+    xs, ys, mass = tr["xs"], tr["ys"], tr["mass"]
+    good = np.isfinite(xs) & np.isfinite(ys) & (mass >= 1)
+    out["mass_median"] = float(np.median(mass[good])) if good.any() else 0.0
+    lo = int(anchor)
+    hi = min(int(anchor) + int(jump_window), n)
+    win_good = good[lo:hi] if hi > lo else np.zeros(0, bool)
+    out["window_cov"] = float(win_good.mean()) if len(win_good) else 0.0
+    if not (tr["valid"] and out["window_cov"] >= MIN_WINDOW_COVERAGE
+            and int(win_good.sum()) >= MIN_WINDOW_TRACKS
+            and out["mass_median"] >= MIN_TRACK_MASS):
         return out
-    wx, wy = tr["wx"], tr["wy"]
-    idx = np.where(np.isfinite(wx) & np.isfinite(wy))[0]
+    idx = np.where(good)[0]
     if len(idx) < 5:
         return out
-    traj_x = np.interp(np.arange(idx[0], idx[-1] + 1), idx, wx[idx])
-    traj_y = np.interp(np.arange(idx[0], idx[-1] + 1), idx, wy[idx])
-    out["world_dx"] = float(traj_x[-1] - traj_x[0])
-    win = min(int(jump_window), len(traj_y))
-    if win < 5:
+    traj_x = np.interp(np.arange(n), idx, xs[idx] + 0 * 0)  # x, filled later
+    wx, wy = tr["wx"], tr["wy"]
+    traj_wx = np.interp(np.arange(n), idx, wx[idx])
+    traj_wy = np.interp(np.arange(n), idx, wy[idx])
+    out["world_dx"] = float(traj_wx[n - 1] - traj_wx[anchor])
+    wy_win = traj_wy[lo:hi]
+    if len(wy_win) < 5:
         return out
-    wy_win = traj_y[:win]
     dy = wy_win[0] - wy_win
     k = int(np.argmax(dy))
     out["peak_up"] = float(max(0.0, dy[k]))
-    out["peak_idx"] = int(k)
+    out["peak_idx"] = int(lo + k)
+    out["valid"] = True
     return out
 
 
@@ -214,9 +230,9 @@ def _lr_ok(obs_left, obs_right, gt_dx_left, gt_dx_right, scale):
         return False
     if np.sign(obs_right["world_dx"]) != np.sign(gt_dx_right):
         return False
-    if abs(obs_left["world_dx"]) < MIN_AMPLITUDE_RATIO * exp_l:
+    if abs(obs_left["world_dx"]) < max(MIN_AMPLITUDE_RATIO * exp_l, MIN_TRACK_PX):
         return False
-    if abs(obs_right["world_dx"]) < MIN_AMPLITUDE_RATIO * exp_r:
+    if abs(obs_right["world_dx"]) < max(MIN_AMPLITUDE_RATIO * exp_r, MIN_TRACK_PX):
         return False
     if abs(obs_left["world_dx"]) > MAX_AMPLITUDE_RATIO * exp_l:
         return False
@@ -325,19 +341,23 @@ def positive_control(bank, min_groups=MIN_Eligible_GROUPS):
     jp_rate, jp_rate_groups, jp_cov_per_group = group_rate(jp_meas, "jump_correct")
     cov = {tag: float(np.mean([r.real[tag]["coverage"] for r in rows]))
            for tag in BRANCHES}
-    # shuffled-label control: pretend left/right are swapped and jump/noop swapped
-    shuffled_lr, shuffled_jp = [], []
-    for r in lr_rows:
-        v = _lr_ok(r.real["right"], r.real["left"], r.gt_dx_left, r.gt_dx_right,
-                   r.scale)
-        if v is not None:
-            shuffled_lr.append(v)
-    for r in jp_rows:
-        v = _jump_ok(r.real["noop"], r.real["jump"], r.gt_jump, r.gt_noop, r.scale)
-        if v is not None:
-            shuffled_jp.append(v)
-    shuf_lr = float(np.mean(shuffled_lr)) if shuffled_lr else 1.0
-    shuf_jp = float(np.mean(shuffled_jp)) if shuffled_jp else 1.0
+    # shuffled-label control, averaged BY GROUP exactly like the real rates
+    def shuffled_rate(subset, probe):
+        vals = {}
+        for r in subset:
+            if probe == "lr":
+                v = _lr_ok(r.real["right"], r.real["left"], r.gt_dx_left,
+                           r.gt_dx_right, r.scale)
+            else:
+                v = _jump_ok(r.real["noop"], r.real["jump"], r.gt_jump,
+                             r.gt_noop, r.scale)
+            if v is not None:
+                vals.setdefault(r.group, []).append(bool(v))
+        if not vals:
+            return 1.0
+        return float(np.mean([np.mean(v) for v in vals.values()]))
+    shuf_lr = group_shuffled_rate(lr_meas, "lr")
+    shuf_jp = group_shuffled_rate(jp_meas, "jump")
     res.update({"lr_real_pass_rate": lr_rate, "jump_real_pass_rate": jp_rate,
                 "lr_shuffled_pass_rate": shuf_lr, "jump_shuffled_pass_rate": shuf_jp,
                 "coverage": cov})
@@ -361,6 +381,23 @@ def positive_control(bank, min_groups=MIN_Eligible_GROUPS):
     else:
         res["reason"] = "; ".join(reasons)
     return res, rows
+
+
+def group_shuffled_rate(rows, probe):
+    """Shuffled-label pass rate averaged BY GROUP (unit-testable, no CV)."""
+    vals = {}
+    for r in rows:
+        if probe == "lr":
+            v = _lr_ok(r.real["right"], r.real["left"], r.gt_dx_left,
+                       r.gt_dx_right, r.scale)
+        else:
+            v = _jump_ok(r.real["noop"], r.real["jump"], r.gt_jump,
+                         r.gt_noop, r.scale)
+        if v is not None:
+            vals.setdefault(r.group, []).append(bool(v))
+    if not vals:
+        return 1.0
+    return float(np.mean([np.mean(v) for v in vals.values()]))
 
 
 def group_accuracy(rows, probe):

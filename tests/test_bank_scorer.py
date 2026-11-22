@@ -121,7 +121,7 @@ def test_positive_control_rejects_inverted_footage(tmp_path):
     assert pc["status"] == "UNEVALUATED", pc
 
 
-def _synthetic_bank(n_states=58, swap_lr=False, noise_only=False, invert=False):
+def _synthetic_bank(n_states=58, swap_lr=False, noise_only=False, invert=False, pan_only=False):
     ctx = np.zeros((n_states, 16, H, W, 3), np.uint8)
     left = np.zeros((n_states, 60, H, W, 3), np.uint8)
     right = np.zeros_like(left)
@@ -131,6 +131,12 @@ def _synthetic_bank(n_states=58, swap_lr=False, noise_only=False, invert=False):
         seed = 100 + i
         for k in range(16):
             ctx[i, k] = make_clip(seed, n=1)[0]
+        if pan_only:
+            left[i] = make_clip(seed, cam_dx=2.0)
+            right[i] = make_clip(seed + 1, cam_dx=2.0)
+            jump[i] = make_clip(seed + 2, cam_dx=2.0)
+            noop[i] = make_clip(seed + 3, cam_dx=2.0)
+            continue
         if noise_only:
             rng = np.random.default_rng(seed)
             left[i] = rng.integers(0, 255, (60, H, W, 3), np.uint8)
@@ -510,9 +516,9 @@ def test_pipeline3_rc3_writes_marker_and_done(tmp_path):
     import subprocess, os, pathlib
     repo = _fake_repo(tmp_path, audit_rc="2")
     env = dict(os.environ)
-    log = pathlib.Path("/tmp/pipeline_after_60k.log")
-    if not log.exists() or "PIPELINE_DONE" not in log.read_text(errors="ignore"):
-        log.write_text("PIPELINE_DONE\n")
+    log = tmp_path / "seam.log"
+    log.write_text("PIPELINE_DONE\n")
+    env["SEAM_LOG"] = str(log)
     r = subprocess.run(["bash", str(repo / "scripts/pipeline3_action.sh")],
                        capture_output=True, text=True, timeout=180, env=env,
                        cwd=str(repo))
@@ -520,3 +526,145 @@ def test_pipeline3_rc3_writes_marker_and_done(tmp_path):
     assert (repo / "reports/action_gate_UNEVALUATED.txt").exists(), out
     assert "PIPELINE3_DONE" in out, out
     assert r.returncode == 0, out
+
+
+def _obs(group, lr=True, jump=True):
+    real = {"left": {"valid": True, "world_dx": -20.0, "peak_up": 0.0,
+                     "peak_idx": 0},
+            "right": {"valid": True, "world_dx": 20.0, "peak_up": 0.0,
+                      "peak_idx": 0},
+            "jump": {"valid": True, "peak_up": 8.0, "peak_idx": 10},
+            "noop": {"valid": True, "peak_up": 0.5, "peak_idx": 2}}
+    return StateObs(group, group, -150.0, 150.0, 50.0, 0.0, 0.15, real,
+                    eligible_lr=True, eligible_jump=True,
+                    lr_correct=lr, jump_correct=jump)
+
+
+def test_group_shuffled_rate_is_group_weighted():
+    from gamewm.eval.action_observables import group_shuffled_rate
+    rows = [_obs(i, lr=(i != 0), jump=(i != 0)) for i in range(50)]
+    # duplicate the reversed group 300x: row averaging would be ~86%,
+    # group averaging must stay ~1/50.
+    rows += [_obs(0, lr=False, jump=False) for _ in range(300)]
+    rate = group_shuffled_rate(rows, "lr")
+    assert rate <= 0.2, rate
+
+
+def test_scorer_requires_certified_pc_verdict(tmp_path, monkeypatch):
+    import gamewm.scripts.engine_bank as eb
+    bank = _synthetic_bank(n_states=5)
+    path = tmp_path / "bank.npz"
+    np.savez_compressed(path, **bank)
+    import hashlib, json
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    outp = tmp_path / "gate.md"
+    class A:
+        bank = str(path); ckpt = "x.pt"; out = str(outp)
+    # SHA-only manifest (no positive-control verdict) must be UNEVALUATED
+    (tmp_path / "bank.npz.frozen.json").write_text(json.dumps({"sha256": sha}))
+    monkeypatch.setattr(eb, "require_accelerator", lambda name="x": 1 / 0)
+    eb.score(A)
+    assert "UNEVALUATED" in outp.read_text()
+    # explicitly UNEVALUATED PC verdict must not pass either
+    (tmp_path / "bank.npz.frozen.json").write_text(json.dumps(
+        {"sha256": sha, "positive_control": {"status": "UNEVALUATED"}}))
+    eb.score(A)
+    assert "UNEVALUATED" in outp.read_text()
+
+
+def test_jump_same_rule_for_model_requires_timing_and_bounds():
+    from gamewm.eval.action_observables import _jump_ok
+    # controller-style spikes at frame zero are not a jump
+    assert _jump_ok({"valid": True, "peak_up": 100.0, "peak_idx": 0},
+                    {"valid": True, "peak_up": 66.0, "peak_idx": 0},
+                    50.0, 0.0, 0.15) is False
+    # same peak one frame later but 100px vs 7.5px expected -> out of bounds
+    assert _jump_ok({"valid": True, "peak_up": 100.0, "peak_idx": 10},
+                    {"valid": True, "peak_up": 0.0, "peak_idx": 0},
+                    50.0, 0.0, 0.15) is False
+
+
+def test_jump_window_anchored_to_onset_not_acquisition():
+    late = [0.0] * 25 + [-1.0 * min(k, 15) for k in range(35)]
+    clip = make_clip(21, dy_path=late)
+    m = player_metrics(clip)
+    # apex is outside the telemetry window (or tracking is insufficient): never
+    # reported as a valid in-window jump
+    assert (not m["valid"]) or m["peak_idx"] >= 30, m
+
+
+def test_positive_control_rejects_pan_only_footage(tmp_path):
+    bank = _synthetic_bank(n_states=58, pan_only=True)
+    p = _save(tmp_path, bank, "pan.npz")
+    pc, _ = positive_control(np.load(p, allow_pickle=True))
+    assert pc["status"] == "UNEVALUATED", pc
+
+
+def test_onset_check_rejects_reviewer_counterexample():
+    # LEFT31 / RIGHT22 / JUMP22 with a 100-unit prefix-y mismatch
+    teles = _teles(starts={"left": 31, "right": 22, "jump": 22},
+                   prefix_jitter={"left": 10})
+    for t in teles.values():
+        t[:, 1] += 0.0
+    teles["right"][10, 1] += 100.0
+    assert onset_check(teles, 60, 20) is None
+
+
+def test_audit_group_source_unknown_for_overlap_only_row(tmp_path):
+    import hashlib, json
+    bank = _synthetic_bank(n_states=52)
+    p = _save(tmp_path, bank, "src.npz")
+    import hashlib as _hl
+    (tmp_path / "src.npz.frozen.json").write_text(json.dumps(
+        {"sha256": _hl.sha256(p.read_bytes()).hexdigest(),
+         "positive_control": {"status": "UNEVALUATED"}}))
+    ref = {k: (v[:1].copy() if hasattr(v, "shape") and v.shape[:1] == (52,) else v)
+           for k, v in bank.items()}
+    ref["ctx"] = bank["ctx"][5:6].copy()
+    for tag in ("left", "right", "jump", "noop"):
+        ref[f"frames_{tag}"] = bank[f"frames_{tag}"][5:6].copy()
+    ref["state_x"] = bank["state_x"][5:6].copy()
+    ref["state_y"] = bank["state_y"][5:6].copy()
+    ref["on_ground"] = bank["on_ground"][5:6].copy()
+    ref["vel_x"] = bank["vel_x"][5:6].copy()
+    ref_path = tmp_path / "ref.npz"
+    np.savez_compressed(ref_path, **ref)
+    out = tmp_path / "distinct.npz"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(SRC)
+    import subprocess, sys as _sys
+    r = subprocess.run([_sys.executable, "-m", "gamewm.scripts.bank_audit",
+                        "--bank", str(p), "--ref", str(ref_path),
+                        "--write-distinct", str(out)],
+                       capture_output=True, text=True, env=env, cwd=str(ROOT))
+    assert r.returncode in (0, 2), r.stderr
+    z = np.load(out, allow_pickle=True)
+    src_group = z["audit_group_source"]
+    assert int(src_group[5]) == -1
+    man = json.loads((tmp_path / "distinct.npz.frozen.json").read_text())
+    assert "positive_control" in man and "sha256" in man
+    assert man.get("source_sha_verified") is True
+
+
+def test_settled_state_layout():
+    from gamewm.scripts.engine_bank import settled_state
+    f = settled_state([11.0, 22.0, 3.5, -1.0, 1.0])
+    assert f["state_x"] == 11.0 and f["state_y"] == 22.0
+    assert f["vel_x"] == 3.5 and f["on_ground"] == 1.0
+
+
+def test_verifier_writes_marker_on_malformed_manifest(tmp_path):
+    import subprocess, sys as _sys, pathlib
+    bank = _synthetic_bank(n_states=3)
+    p = tmp_path / "b.npz"
+    np.savez_compressed(p, **bank)
+    (tmp_path / "b.npz.frozen.json").write_text("{not json")
+    marker = ROOT / "reports/action_gate_UNEVALUATED.txt"
+    if marker.exists():
+        marker.unlink()
+    r = subprocess.run([_sys.executable, str(ROOT / "scripts/verify_bank_cert.py"), str(p)],
+                       capture_output=True, text=True, cwd=str(tmp_path),
+                       env={**os.environ, "PYTHONPATH": str(SRC)})
+    assert r.returncode == 3, r.stderr
+    assert marker.exists(), r.stderr
+    marker.unlink()

@@ -5,7 +5,8 @@ log(){ echo "[$(date +%H:%M:%S)] $*"; }
 finish(){ echo PIPELINE3_DONE $(date); }
 trap finish EXIT
 log "pipeline3 (5s objective) waiting for seam pipeline"
-while ! grep -q PIPELINE_DONE /tmp/pipeline_after_60k.log 2>/dev/null; do sleep 20; done
+SEAM_LOG="${SEAM_LOG:-/tmp/pipeline_after_60k.log}"
+while ! grep -q PIPELINE_DONE "$SEAM_LOG" 2>/dev/null; do sleep 20; done
 while pgrep -f "pipeline_after_60k.sh" >/dev/null 2>&1; do sleep 10; done
 log "seam pipeline complete; building/auditing v10 banks"
 if ! bash /tmp/build_banks_v10.sh; then
@@ -15,41 +16,9 @@ if ! bash /tmp/build_banks_v10.sh; then
 fi
 TRAINBANK=data/engine_bank/l1_branch_bank_v10_distinct.npz
 FRESHBANK=data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz
-log "verifying frozen manifests (SHA + positive-control status) before scoring"
+log "verifying frozen manifests (SHA + positive-control verdict) before scoring"
 set +e
-.venv/bin/python - <<'PY'
-import hashlib, json, sys
-from pathlib import Path
-def sha(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-problems = []
-for tag, path in (("train", "data/engine_bank/l1_branch_bank_v10_distinct.npz"),
-                  ("fresh", "data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz")):
-    p = Path(path)
-    if not p.exists():
-        problems.append(f"{tag}: bank missing"); continue
-    fp = Path(path + ".frozen.json")
-    if not fp.exists():
-        problems.append(f"{tag}: missing frozen manifest"); continue
-    man = json.loads(fp.read_text())
-    if man.get("sha256") != sha(p):
-        problems.append(f"{tag}: manifest SHA mismatch")
-    pc = man.get("positive_control", {}).get("status", "UNEVALUATED")
-    if pc != "OK":
-        problems.append(f"{tag}: positive control {pc}")
-    if int(man.get("n_groups", 0)) < 50:
-        problems.append(f"{tag}: only {man.get('n_groups', 0)} distinct groups (<50)")
-if problems:
-    print("UNEVALUATED: " + "; ".join(problems), file=sys.stderr)
-    Path("reports/action_gate_UNEVALUATED.txt").write_text(
-        "ACTION GATE UNEVALUATED: " + "; ".join(problems) + "\n")
-    sys.exit(3)
-print("manifests verified: sha + positive control OK")
-PY
+.venv/bin/python scripts/verify_bank_cert.py "$TRAINBANK" "$FRESHBANK"
 rc=$?
 set -e
 if [ "$rc" = "3" ]; then

@@ -23,8 +23,9 @@ import torch
 
 from gamewm.diffusion.flow import sample_chunk
 from gamewm.eval.action_observables import (
-    BRANCHES as OBS_BRANCHES, MASKS, gate_decision, frozen_manifest,
-    group_accuracy, player_metrics, positive_control, sha256_file, shared_noise)
+    BRANCHES as OBS_BRANCHES, MASKS, _jump_ok, _lr_ok, gate_decision,
+    frozen_manifest, group_accuracy, player_metrics, positive_control,
+    sha256_file, shared_noise)
 from gamewm.platform import describe, get_device, require_accelerator
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -87,12 +88,14 @@ def frame_aligned(logdir, nframes):
     actions = _read_actions(logdir / "actions.csv")
     masks = np.zeros(nframes, np.int64)
     states = np.full((nframes, 5), np.nan, np.float32)
+    avail = np.zeros(nframes, bool)
     for fi in range(nframes):
         row = actions.get(tick0 + fi * 3)
         if row is not None:
             masks[fi] = row[0]
             states[fi] = row[1:6]
-    return masks, states
+            avail[fi] = True
+    return masks, states, avail
 
 
 def run_branch(workdir, prefix_len, branch_mask, branch_len, tag, turbo=120, prefix_mask=2):
@@ -126,8 +129,8 @@ def run_branch(workdir, prefix_len, branch_mask, branch_len, tag, turbo=120, pre
             p = ln.split(",")
             if len(p) >= 7:
                 tele.append([float(p[2]), float(p[3]), float(p[6]), float(p[1])])
-    masks, states = frame_aligned(d / "log", len(vids))
-    return np.array(vids, np.uint8), np.array(tele, np.float32), masks, states
+    masks, states, avail = frame_aligned(d / "log", len(vids))
+    return np.array(vids, np.uint8), np.array(tele, np.float32), masks, states, avail
 
 
 def first_branch_frame(tele, P, branch_mask, K):
@@ -135,6 +138,13 @@ def first_branch_frame(tele, P, branch_mask, K):
         if int(tele[f, 3]) == branch_mask:
             return f
     return None
+
+
+def settled_state(vec):
+    """Map a build_dataset-style state row [x, y, vx, vy, on_ground]."""
+    x, y, vx, vy, ground = (float(v) for v in vec[:5])
+    return {"state_x": x, "state_y": y, "vel_x": vx,
+            "vel_y": vy, "on_ground": ground}
 
 
 def onset_check(teles, K, P, tol=2.0):
@@ -155,7 +165,10 @@ def onset_check(teles, K, P, tol=2.0):
     if n0 <= 2:
         return None
     xs = np.stack([np.asarray(teles[t])[1:n0, 0] for t in BRANCHES])
+    ys = np.stack([np.asarray(teles[t])[1:n0, 1] for t in BRANCHES])
     if float(np.abs(xs - xs[0]).max()) > tol:
+        return None
+    if float(np.abs(ys - ys[0]).max()) > tol:
         return None
     if max(onset["right"], onset["jump"]) - onset["left"] > 1:
         return None
@@ -202,9 +215,11 @@ def build(args):
             nframes = min(len(out[t][0]) for t in BRANCHES)
             masks = {t: np.asarray(out[t][2])[:nframes] for t in BRANCHES}
             states = {t: np.asarray(out[t][3])[:nframes] for t in BRANCHES}
+            avail = {t: np.asarray(out[t][4])[:nframes] for t in BRANCHES}
 
-            def first_mask(tag, mask):
-                idx = np.where(masks[tag] == mask)[0]
+            def first_mask(tag, mask, start=0):
+                idx = np.where((masks[tag] == mask) & avail[tag])[0]
+                idx = idx[idx >= start]
                 return int(idx[0]) if len(idx) else None
 
             b_l = first_mask("left", MASK["left"])
@@ -214,10 +229,27 @@ def build(args):
             if abs(b_l - b_j) > 1:
                 continue
             b = max(b_l, b_j)
-            if b < C or b + K > nframes:
+            start = max(1, min(b_l, b_j) - 8)
+            b_r = first_mask("right", MASK["right"], start=start)
+            if b_r is None or abs(b_r - b) > 1:
                 continue
-            # each branch must actually carry its commanded mask at the aligned onset
-            if int(masks["right"][b]) != MASK["right"]:
+            # EACH branch must carry its own commanded mask at ITS OWN verified onset
+            own = {"left": (b_l, MASK["left"]), "right": (b_r, MASK["right"]),
+                   "jump": (b_j, MASK["jump"])}
+            if any(int(masks[t][o]) != m or not avail[t][o]
+                   for t, (o, m) in own.items()):
+                continue
+            # missing telemetry (e.g. NOOP rows absent) must reject, not default zero
+            for t in BRANCHES:
+                if not avail[t][b] or not avail[t][b - 1]:
+                    break
+                if float(np.isfinite(states[t][b:b + 30]).mean()) < 0.9:
+                    break
+            else:
+                pass
+            if any((not avail[t][b]) or (not avail[t][b - 1]) or
+                   float(np.isfinite(states[t][b:b + 30]).mean()) < 0.9
+                   for t in BRANCHES):
                 continue
             if int(masks["noop"][b]) != MASK["noop"]:
                 continue
@@ -233,7 +265,6 @@ def build(args):
             pref_y = float(np.abs(ys - ys[0]).max())
             if pref_x > 2.0 or pref_y > 2.0:
                 continue
-            # NOOP has its own verified onset: it must be settled there (no jump)
             noop_y = states["noop"][b:min(nframes, b + 30), 1]
             if len(noop_y) >= 5 and float(np.nanmax(np.abs(noop_y - noop_y[0]))) > 25.0:
                 continue
@@ -250,8 +281,7 @@ def build(args):
             yn = states["noop"][b:b + 30, 1]
             gt_jump = float(yj[0] - np.nanmin(yj)) if len(yj) else 999.0
             gt_noop = float(yn[0] - np.nanmin(yn)) if len(yn) else 999.0
-            settled = states["left"][b - 1]
-            vel = float(settled[0] - states["left"][max(0, b - 6), 0]) / 5.0
+            sfields = settled_state(states["left"][b - 1])
             results.append({
                 "id": item["id"], "prefix": P, "branch": b,
                 "branch_onset_left": b_l, "branch_onset_right": b,
@@ -259,8 +289,8 @@ def build(args):
                 "prefix_err": max(pref_x, pref_y), "onset_verified": True,
                 "gt_dx_left": gt_dx_l, "gt_dx_right": gt_dx_r,
                 "gt_jump": gt_jump, "gt_noop": gt_noop,
-                "state_x": float(settled[0]), "state_y": float(settled[1]),
-                "on_ground": float(settled[2]), "vel_x": vel,
+                "state_x": sfields["state_x"], "state_y": sfields["state_y"],
+                "on_ground": sfields["on_ground"], "vel_x": sfields["vel_x"],
                 "ctx": ctx,
                 "frames": {k: v for k, v in branches.items()},
             })
@@ -361,10 +391,13 @@ def score(args):
     if frozen_path.exists():
         try:
             fm = json.loads(frozen_path.read_text())
-            if fm.get("sha256") == bank_sha:
-                frozen_ok, frozen_problem = True, ""
-            else:
+            pc_status = fm.get("positive_control", {}).get("status")
+            if fm.get("sha256") != bank_sha:
                 frozen_problem = "bank sha256 does not match frozen manifest"
+            elif pc_status != "OK":
+                frozen_problem = f"frozen manifest positive control is {pc_status}"
+            else:
+                frozen_ok, frozen_problem = True, ""
         except Exception as exc:
             frozen_problem = f"frozen manifest unreadable: {exc}"
     # REQUIRED ORDER: validate the tracker on REAL footage before touching the model
@@ -411,22 +444,16 @@ def score(args):
             model_obs[tag] = player_metrics(frames)
         lr_correct = jump_correct = None
         if obs.eligible_lr:
-            if all(obs.real[t]["valid"] and model_obs[t]["valid"]
-                   for t in ("left", "right")):
-                lr_correct = bool(
-                    np.sign(model_obs["left"]["world_dx"]) == np.sign(obs.real["left"]["world_dx"])
-                    and np.sign(model_obs["right"]["world_dx"]) == np.sign(obs.real["right"]["world_dx"])
-                    and abs(model_obs["left"]["world_dx"]) >= 0.5 * abs(obs.real["left"]["world_dx"])
-                    and abs(model_obs["right"]["world_dx"]) >= 0.5 * abs(obs.real["right"]["world_dx"]))
-            else:
+            # SAME rule as the positive control (direction + two-sided amplitude)
+            lr_correct = _lr_ok(model_obs["left"], model_obs["right"],
+                                obs.gt_dx_left, obs.gt_dx_right, scale)
+            if lr_correct is None:
                 lr_correct = False
         if obs.eligible_jump:
-            if all(obs.real[t]["valid"] and model_obs[t]["valid"]
-                   for t in ("jump", "noop")):
-                delta_real = obs.real["jump"]["peak_up"] - obs.real["noop"]["peak_up"]
-                delta_model = model_obs["jump"]["peak_up"] - model_obs["noop"]["peak_up"]
-                jump_correct = bool(delta_model >= 0.5 * delta_real and delta_model > 0.5)
-            else:
+            print_pre = None
+            jump_correct = _jump_ok(model_obs["jump"], model_obs["noop"],
+                                    obs.gt_jump, obs.gt_noop, scale)
+            if jump_correct is None:
                 jump_correct = False
         rows.append(StateObs(state_id=obs.state_id, group=obs.group,
                              gt_dx_left=obs.gt_dx_left, gt_dx_right=obs.gt_dx_right,
