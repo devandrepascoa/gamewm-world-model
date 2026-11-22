@@ -23,8 +23,8 @@ if have_bank data/engine_bank/l1_branch_bank_v10_distinct.npz && have_bank data/
   exit 0
 fi
 cd /home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm
-.venv/bin/python -m gamewm.scripts.engine_bank build --states 58 --workers 8 --prefix-step 10 --out data/engine_bank/l1_branch_bank_v10.npz
+.venv/bin/python -m gamewm.scripts.engine_bank build --states 58 --workers 16 --prefix-step 10 --out data/engine_bank/l1_branch_bank_v10.npz
 .venv/bin/python -m gamewm.scripts.bank_audit --bank data/engine_bank/l1_branch_bank_v10.npz --ref data/engine_bank/l1_branch_bank.npz --write-distinct data/engine_bank/l1_branch_bank_v10_distinct.npz || true
-.venv/bin/python -m gamewm.scripts.engine_bank build --states 60 --workers 8 --prefix-step 10 --prefix-start 60 --out data/engine_bank/l1_branch_bank_fresh_v10.npz
+.venv/bin/python -m gamewm.scripts.engine_bank build --states 60 --workers 16 --prefix-step 10 --prefix-start 60 --out data/engine_bank/l1_branch_bank_fresh_v10.npz
 .venv/bin/python -m gamewm.scripts.bank_audit --bank data/engine_bank/l1_branch_bank_fresh_v10.npz --ref data/engine_bank/l1_branch_bank_v10.npz --write-distinct data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz || true
 echo BANK_BUILD_DONE
