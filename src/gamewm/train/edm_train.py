@@ -253,7 +253,7 @@ def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/
                     if h in roll:
                         roll[h].append(_psnr(pi, gi))
                     nxt = xi.clamp(-1, 1).to(torch.float32)
-                    cur = pad_t(torch.cat([cur[0, 1:], nxt.permute(0, 3, 1, 2)[0]], dim=0)[None]).clamp(-1, 1)
+                    cur = pad_t(torch.cat([cur[0, 1:], nxt[0]], dim=0)[None]).clamp(-1, 1).to(dev)
             one_step = float(np.mean(os_psnr)) if os_psnr else 0.0
             rh = {h: (float(np.mean(v)) if v else 0.0) for h, v in roll.items()}
             row = [step, "0.0", "%.3f" % one_step, "", "", "", "", "", ""]
