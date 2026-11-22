@@ -74,11 +74,16 @@ manifest — enough to validate the MPS pipeline and run a short capacity pilot.
 dataset and the pinned 30k checkpoint are published on request (larger, slower upload).
 
 ```bash
-cd ~/IdeaProjects/gamewm-world-model
+cd ~/IdeaProjects/gamewm-world-model   # ALWAYS extract from the repo root
 curl -fL "<presigned-url-for-gamewm_mac_bundle.tar>" -o gamewm_mac_bundle.tar
-tar -xf gamewm_mac_bundle.tar          # data/ + reports/
-ls data/supertux_l1_48                 # shards valid actions event_frames.json manifest.json novelty
+curl -fL "<presigned-url-for-gamewm_mac_metadata.tar>" -o gamewm_mac_metadata.tar
+tar -xf gamewm_mac_bundle.tar          # creates ./data/ + reports/clips_val_15.json
+tar -xf gamewm_mac_metadata.tar        # adds event_frames.json, manifest.json, novelty/
+ls data/supertux_l1_48                 # shards valid actions novelty + event_frames.json + manifest.json
 ```
+
+Both tars store repo-relative `./data/...` paths — do **not** use `tar -C ...` (it would create
+a doubled `data/data/...` layout). If `data/` was deleted, re-download both tars.
 
 If the bundle predates the metadata fix (no `event_frames.json`), fetch the small metadata
 tarball (presigned link in chat) and merge it:
