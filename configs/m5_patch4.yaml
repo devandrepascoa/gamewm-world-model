@@ -63,3 +63,4 @@ train:
   t1_frac: 0.25
   warmup: 500
   weight_decay: 0.01
+  auto_commit: true

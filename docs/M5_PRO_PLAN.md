@@ -399,6 +399,11 @@ still < 200 ms per 4-frame chunk (report `bench_infer` timings).
 
 ## 7. Reporting: commit partial + final results (Mac side)
 
+**Automatic commits (macOS only — the trainer refuses on other platforms):** when `train.auto_commit: true` (default in
+`configs/m5_capacity_384*.yaml`), the trainer itself commits `results/<run>/` (metrics, log,
+config, runtime, env, source sha, step) plus `reports/` after every eval and at the end, on an
+`m5/<date>` branch, and pushes it. No watcher needed; no manual copy commands.
+
 Use a dedicated experiment branch so main history stays clean:
 
 ```bash

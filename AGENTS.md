@@ -66,6 +66,9 @@ command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
    `ssh laptop 'pgrep -af "<job>"'` / log tails — do not assume a job died.
 1. GPU or nothing for gamewm training/evals (CUDA or Apple MPS; CPU raises).
 2. Every gamewm code/config change goes through the codex review loop until approved.
+   Codex invocation (same session) must be explicitly `gpt-6.2-sol`, reasoning effort
+   `medium`: `codex exec resume 01a200a8-009d-7280-a9ed-dbb5baf3858b \
+   -c model=gpt-6.2-sol -c model_reasoning_effort=medium - < prompt.txt`.
 3. Long-running work: detached (`setsid nohup`) on the laptop; report logs/paths, never block.
 4. Never expose public quick tunnels; use named Cloudflare tunnels / R2 for transfers.
 

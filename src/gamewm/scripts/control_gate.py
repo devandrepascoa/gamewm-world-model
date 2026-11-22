@@ -70,7 +70,7 @@ def pick_states(ds, C, T, chunks, n):
     return states
 
 
-def branch_rollout(model, ctx, actions, chunks, T, dev, seed):
+def branch_rollout(model, ctx, actions, chunks, T, dev, seed, steps=1):
     """Free-running rollout for a fixed action stream; per-chunk shared noise."""
     C = ctx.shape[2]
     frames = [ctx]
@@ -81,7 +81,7 @@ def branch_rollout(model, ctx, actions, chunks, T, dev, seed):
         a = actions[None, k * T:(k + 1) * T].to(dev)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
                                              enabled=dev.type == "cuda"):
-            p = sample_chunk(model, cur, steps=1, actions=a, eps=eps)
+            p = sample_chunk(model, cur, steps=steps, actions=a, eps=eps)
         cur = torch.cat([cur[:, :, p.shape[2]:], p.detach().to(cur.dtype)], dim=2)
         frames.append(p.float())
     return torch.cat(frames[1:], dim=2)
@@ -142,7 +142,7 @@ def main():
         preds = {}
         for name, a in acts.items():
             frames = branch_rollout(model, ctx, a, args.chunks, T, dev,
-                                    args.clip_seed + i)
+                                    args.clip_seed + i, steps=args.steps)
             xy = probe_xy(probe, frames[0].permute(1, 0, 2, 3), dev, norm)  # (n,2)
             preds[name] = xy
         dx_left = preds["left"][-2:, 0].mean() - seed_xy[0]

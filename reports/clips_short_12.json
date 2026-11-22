@@ -1,0 +1,66 @@
+{
+ "need": 20,
+ "split": "val",
+ "clips": [
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy",
+   "start": 290,
+   "run": "runs_l1_back2_jumpleft_6750_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_bigwalk_growwalk_2250.npy",
+   "start": 19,
+   "run": "runs_l1_bigwalk_growwalk_2250"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_flyingsnowball_7120_1.npy",
+   "start": 315,
+   "run": "runs_l1_enemies_flyingsnowball_7120_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_fixed_airupdown_4250_1.npy",
+   "start": 776,
+   "run": "runs_l1_fixed_airupdown_4250_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_000.npy",
+   "start": 1013,
+   "run": "runs_l1_goals_run_000"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_highlights_coins_1700_1.npy",
+   "start": 23,
+   "run": "runs_l1_highlights_coins_1700_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_duck_1250_1.npy",
+   "start": 54,
+   "run": "runs_l1_patterns_duck_1250_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_power_grow_1250.npy",
+   "start": 70,
+   "run": "runs_l1_power_grow_1250"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_action_1.npy",
+   "start": 174,
+   "run": "runs_l1_probes_action_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_000.npy",
+   "start": 127,
+   "run": "runs_l1_run_000"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_duckmove_1250_1.npy",
+   "start": 305,
+   "run": "runs_l1_sparse_duckmove_1250_1"
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_flyingsnowball_1.npy",
+   "start": 1079,
+   "run": "runs_l1_topup_rare_flyingsnowball_1"
+  }
+ ]
+}

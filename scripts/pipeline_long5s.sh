@@ -18,4 +18,8 @@ PY
 .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$ck" --split val --chunks 25 --clips-file reports/clips_val_25.json --out reports/rollout_long5s_15k_val25.json
 .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$ck" --split val --chunks 15 --clips-file reports/clips_val_15.json --out reports/rollout_long5s_15k_val15.json
 .venv/bin/python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz --ckpt "$ck" --out reports/engine_long5s_15k.md
+.venv/bin/python -m gamewm.scripts.report_summary \
+  --rollout-3s reports/rollout_long5s_15k_val15.json \
+  --rollout-5s reports/rollout_long5s_15k_val25.json \
+  --out reports/summary_long5s_15k.md
 echo PIPELINE_LONG_DONE $(date)
