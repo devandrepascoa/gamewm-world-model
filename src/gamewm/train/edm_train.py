@@ -169,8 +169,9 @@ def main():
     start_step = 0
     if args.resume and (pathlib.Path(args.out) / "last.pt").exists():
         ck = torch.load(pathlib.Path(args.out) / "last.pt", map_location="cpu", weights_only=False)
-        ema = ck.get("ema") or ck
-        model.load_state_dict(ema)
+        _ema_ck = ck.get("ema") or ck
+        model.load_state_dict(_ema_ck)
+        ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
         start_step = int(ck.get("step", 0))
         print("resume from step", start_step, flush=True)
     if log_path.exists() and start_step:
