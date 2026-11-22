@@ -48,6 +48,7 @@ KEY_UP = {82, 65362}
 KEY_DOWN = {84, 65364}
 KEY_JUMP = {32}
 KEY_ACTION = {ord("a"), ord("A")}
+KEY_RESET = {ord("r")}
 KEY_QUIT = {27, ord("q"), ord("Q")}
 
 
@@ -130,7 +131,8 @@ def overlay(frame, mask, latency_ms, capacity_hz, presented_fps, missed, mode):
     img = frame.copy()
     bits = "".join(n for n, b in (("L", LEFT), ("R", RIGHT), ("J", JUMP),
                                   ("A", ACTION), ("D", DOWN), ("U", UP)) if mask & b) or "-"
-    lines = [f"mask={bits} ({mask:02d})  [{mode}, toggle keys]",
+    keys_hint = "toggle keys, R=reset" if mode == "interactive" else "toggle keys"
+    lines = [f"mask={bits} ({mask:02d})  [{mode}, {keys_hint}]",
              f"infer {latency_ms:5.1f} ms ({capacity_hz:5.1f} chunks/s)"]
     if presented_fps is not None:
         lines.append(f"presented {presented_fps:4.1f} fps, missed {missed}")
@@ -199,14 +201,28 @@ def main():
     masks_log = []
     lat = deque(maxlen=50)
     mask = 0
+    restart = False
     n_chunks = args.chunks if args.headless else 10 ** 9
     missed = 0
     presented = 0
     t_present0 = None
     i = 0
-    t_start = time.time()
+    t_start = time.monotonic()
     try:
         while i < n_chunks:
+            if restart:
+                ctx, ctx_src = init_context(cfg, dev, args.clip_file, args.start, args.seed,
+                                            args.random_context)
+                mask = 0
+                restart = False
+                i = 0
+                lat.clear()
+                missed = 0
+                presented = 0
+                t_present0 = None
+                t_start = time.monotonic()
+                masks_log.append({"reset": True, "context": ctx_src})
+                print(f"reset generation: {ctx_src} seed={args.seed}")
             if args.headless:
                 chunk_mask = action_for(args.action_script, i, args.chunks)
             else:
@@ -267,6 +283,9 @@ def main():
                     if key != -1:
                         if key in KEY_QUIT:
                             raise SystemExit(0)
+                        if key in KEY_RESET:
+                            restart = True
+                            break
                         for codes, bit in ((KEY_LEFT, LEFT), (KEY_RIGHT, RIGHT), (KEY_UP, UP),
                                            (KEY_DOWN, DOWN), (KEY_JUMP, JUMP), (KEY_ACTION, ACTION)):
                             if key in codes:
@@ -283,7 +302,7 @@ def main():
         mask_json.write_text(json.dumps({"ckpt": args.ckpt, "clip": ctx_src, "seed": args.seed,
                                          "action_script": args.action_script,
                                          "chunks": masks_log}, indent=1))
-    total = time.time() - t_start
+    total = time.monotonic() - t_start
     mean_lat = sum(lat) / len(lat) if lat else 0.0
     print(f"chunks={i} mean_chunk_latency={mean_lat:.1f} ms "
           f"inference_capacity={1000.0 / mean_lat if mean_lat else 0:.2f} chunks/s "
