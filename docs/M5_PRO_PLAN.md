@@ -399,6 +399,10 @@ still < 200 ms per 4-frame chunk (report `bench_infer` timings).
 
 ## 7. Reporting: commit partial + final results (Mac side)
 
+**Post-training evaluator reports are not auto-committed:** quality/engine/rollout reports
+created *after* the trainer's final publish must be committed separately, e.g.
+`git add reports results && git commit -m "m5 gates: <run>"`.
+
 **Automatic commits (macOS only — the trainer refuses on other platforms):** when `train.auto_commit: true` (default in
 `configs/m5_capacity_384*.yaml`), the trainer itself commits `results/<run>/` (metrics, log,
 config, runtime, env, source sha, step) plus `reports/` after every eval and at the end, on an
