@@ -84,8 +84,8 @@ def roll(model, hist_u8, mask, steps, n_frames, dev, seed=7919):
         fr = x.clamp(-1, 1).to(torch.uint8).permute(0, 2, 3, 1)[0].cpu().numpy()
         outs.append(fr[:36])  # crop pad
         h = hist[0, 1:]
-        nxt = x.clamp(-1, 1).to(torch.float32)
-        h = torch.cat([h, nxt.permute(0, 3, 1, 2)], dim=0)[-4:]
+        nxt = x.clamp(-1, 1).to(torch.float32)[0]  # (3,H,W)
+        h = torch.cat([h, nxt[None]], dim=0)[-4:]
         hist = pad_t(h)[None].clamp(-1, 1).to(dev)
     return np.stack(outs)
 
