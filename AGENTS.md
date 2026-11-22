@@ -51,6 +51,10 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
 
 ## Standing rules
 
+0. **Detached jobs survive the conversation.** Stopping/interrupting a turn only kills the
+   foreground `ssh`/command; anything launched with `scripts/detach.sh` (training, dashboard,
+   pipelines, uploads) keeps running on the laptop. Before relaunching, **verify** with
+   `ssh laptop 'pgrep -af "<job>"'` / log tails — do not assume a job died.
 1. GPU or nothing for gamewm training/evals (CUDA or Apple MPS; CPU raises).
 2. Every gamewm code/config change goes through the codex review loop until approved.
 3. Long-running work: detached (`setsid nohup`) on the laptop; report logs/paths, never block.
