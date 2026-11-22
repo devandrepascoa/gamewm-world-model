@@ -409,9 +409,21 @@ def test_certified_scoring_path_uses_masks_and_reports_evaluated(tmp_path, monke
         {"sha256": sha, "states": 58, "n_groups": 58,
          "positive_control": {"status": "OK"}}))
 
+    real_metrics = {"left": {"valid": True, "world_dx": -20.0,
+                             "peak_up": 0.0, "coverage": 0.9, "peak_idx": 0,
+                             "camera_dx": 0.0, "camera_dy": 0.0},
+                    "right": {"valid": True, "world_dx": 20.0,
+                              "peak_up": 0.0, "coverage": 0.9, "peak_idx": 0,
+                              "camera_dx": 0.0, "camera_dy": 0.0},
+                    "jump": {"valid": True, "world_dx": 0.0,
+                             "peak_up": 8.0, "coverage": 0.9, "peak_idx": 10,
+                             "camera_dx": 0.0, "camera_dy": 0.0},
+                    "noop": {"valid": True, "world_dx": 0.0,
+                             "peak_up": 0.5, "coverage": 0.9, "peak_idx": 2,
+                             "camera_dx": 0.0, "camera_dy": 0.0}}
     rows_real = [ao.StateObs(state_id=i, group=i, gt_dx_left=-150.0,
                              gt_dx_right=150.0, gt_jump=50.0, gt_noop=0.0,
-                             scale=0.15, real={}, eligible_lr=True,
+                             scale=0.15, real=real_metrics, eligible_lr=True,
                              eligible_jump=True, lr_correct=True,
                              jump_correct=True) for i in range(58)]
     pc_ok = {"status": "OK", "reason": "", "eligible_lr_groups": 58,
@@ -467,7 +479,7 @@ def _fake_repo(tmp_path, audit_rc="2"):
         "case \"$args\" in\n"
         "  *engine_bank*build*) exit 0;;\n"
         f"  *bank_audit*) exit {audit_rc};;\n"
-        "  *) exit 3;;\n"
+        "  *) mkdir -p reports; echo \"harness UNEVALUATED\" > reports/action_gate_UNEVALUATED.txt; exit 3;;\n"
         "esac\n")
     repo.joinpath(".venv/bin/python").chmod(0o755)
     build = pathlib.Path(ROOT / "scripts/build_banks_v10.sh").read_text()
