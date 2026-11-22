@@ -1,0 +1,74 @@
+# AGENTS.md — environment capabilities & credentials
+
+This file describes what the agent can use in this workspace. Anything here is
+available to every future session; do not re-discover it.
+
+## Machines
+
+| Machine | Access | Notes |
+|---|---|---|
+| `pascoaserver` (this host) | local shell | workspace: `/home/pascoaserver/Documents/deepseek-harness/default-workspace`; main DSH server |
+| `andrepascoa-NH5x-7xDPx` ("pascoa laptop") | `ssh laptop` (user `andrepascoa`) / `ssh laptop-root` (root) via Cloudflare tunnel `laptop.pascoa.org` | **RTX 3060 Laptop, 6 GB VRAM** (CUDA), 30 GB RAM, temperature-sensitive; runs all training; lid-close suspend masked |
+
+Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/scripts/detach.sh <log> <cmd>`), never foreground; dashboard on `:7860`; gamewm repo at
+`/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm` (private GitHub
+`devandrepascoa/gamewm-world-model`).
+
+## Cloudflare CLI & API (full permissions)
+
+- `wrangler` available on server (`npx wrangler@latest`) and installed globally on the laptop (`wrangler`, v4).
+- API credentials (chmod 600, do not print/commit):
+  **`~/.config/cloudflare/tokens.env`**
+  - `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
+  - validated with `wrangler whoami`: accounts **andre@pascoa.org** (`4c52a5…`) and **paulo@pascoa.org** (`38e3a5…`)
+  - full account permissions incl. **API token creation** (`/user/tokens`, `/accounts/.../tokens`), R2 bucket admin, DNS, Workers, tunnels.
+- **R2 S3 credentials** (Access Key ID / Secret / endpoint / bucket / public URL):
+  **`~/.config/cloudflare/r2.env`**
+  - bucket `gamewm-mac`, account `4c52a530606031af4f6ca06e32ca1ec5`, endpoint
+    `https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com`
+  - public dev URL `https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev`
+  - on the laptop this is also wired as rclone remote **`r2:`** (config `~/.config/rclone/rclone.conf`)
+  - **wrangler limitations**: `wrangler r2 object put` refuses files > 300 MiB → for larger
+    files use **rclone against the S3 API** (multipart): `rclone copy <file> r2:<bucket>/ --s3-chunk-size 64M --s3-upload-concurrency 8 --transfers 2 --stats 20s --stats-one-line -v`
+  - other rclone remote: `gdrive:` (Google Drive, used for fallback transfers)
+
+## Credentials policy
+
+- Secrets live only in `~/.config/cloudflare/*.env` (server) and mirrored to the laptop
+  `~/.config/cloudflare/` / rclone config. Never commit them, never echo values.
+- Use `set -a; . ~/.config/cloudflare/r2.env; set +a` (or `tokens.env`) to load.
+- S3 keys were provided by the user on 2026-11-22 for the `gamewm-mac` transfer; rotate if leaked.
+
+## Useful file links
+
+- R2/S3 credentials: `~/.config/cloudflare/r2.env`
+- Cloudflare API tokens: `~/.config/cloudflare/tokens.env`
+- rclone config (laptop): `~/.config/rclone/rclone.conf` (remote `r2`)
+- gamewm repo (laptop): `~/Documents/deepseek-harness/default-workspace/gamewm`
+- M5 Pro plan: `gamewm/docs/M5_PRO_PLAN.md`; status: `gamewm/docs/STATUS.md`
+- Codex review session (same session for all reviews): `01a200a8-009d-7280-a9ed-dbb5baf3858b`
+
+## Standing rules
+
+1. GPU or nothing for gamewm training/evals (CUDA or Apple MPS; CPU raises).
+2. Every gamewm code/config change goes through the codex review loop until approved.
+3. Long-running work: detached (`setsid nohup`) on the laptop; report logs/paths, never block.
+4. Never expose public quick tunnels; use named Cloudflare tunnels / R2 for transfers.
+
+## Mac (M5 Pro) offline pilot — manual, no remote access
+
+- User's work machine: **MacBook Pro M5 Pro, 48 GB unified memory**, macOS + PyTorch **MPS**.
+  It is **not reachable** by the agent; the user runs commands manually and pushes results.
+- Repo clone on the Mac: `~/IdeaProjects/gamewm-world-model` (private GitHub repo).
+- Plan + runbook (codex-approved): `gamewm/docs/M5_PRO_PLAN.md`.
+  GPU-only policy applies: `python -c "import gamewm.platform as p; print(p.get_device())"` must print `mps`.
+- **Data transfer Mac ⇄ cloud:** use R2 bucket `gamewm-mac` (S3 creds above).
+  Large files: upload from the laptop with the rclone `r2:` remote (multipart), then the Mac
+  downloads via the public dev URL, e.g.
+  `curl -fLO https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev/gamewm_mac_data.tar`
+  (single objects ≤300 MiB only matter for wrangler; rclone/S3 has no such cap).
+- Dataset tarball object key: `gamewm_mac_data.tar` (data/supertux_l1_48 + engine_bank +
+  reports/clips_val_15.json, extracted at repo root). 30k EMA checkpoint key:
+  `gamewm_mac_ckpt30k.tar` (published once the clean 60k run reaches 30k).
+- Mac results are committed by the user to branch `m5/<date>` (`results/` + `reports/`) and
+  synced back via R2 / rsync; the 1-hour capacity run is the primary deliverable.

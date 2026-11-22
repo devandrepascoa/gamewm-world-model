@@ -65,19 +65,28 @@ Expected last line: `2.x.x True`.
 
 ---
 
-## 2. Data + checkpoints to copy from the 3060 laptop (one-time, ~7.5 GB)
+## 2. Data + checkpoints (one-time, ~7.5 GB) — via Cloudflare R2
 
-Run **on the Mac** (same LAN as the laptop; replace `LAPTOP` with its local IP):
+Everything is published in the **R2 bucket `gamewm-mac`** and downloadable over plain HTTPS
+(no WARP, no LAN, no laptop needed). Run **on the Mac**:
 
 ```bash
-cd ~/gamewm
-mkdir -p data/ckpt reports
-rsync -av --progress LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48 ./data/
-rsync -av --progress LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/data/engine_bank ./data/
-# pinned 30k EMA checkpoint (~165 MB) + config
-rsync -av --progress LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/data/ckpt/l1_clean60k_keep30k ./data/ckpt/
-rsync -av --progress LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/reports/clips_val_15.json ./reports/
+# clone once (adjust the path if you cloned elsewhere)
+cd ~/IdeaProjects/gamewm-world-model
+
+# dataset: data/supertux_l1_48 + data/engine_bank + reports/clips_val_15.json
+curl -fLO https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev/gamewm_mac_data.tar
+tar -xf gamewm_mac_data.tar
+
+# pinned 30k EMA checkpoint (published once the clean 60k run reaches 30k)
+curl -fLO https://pub-eb8a706a42814e2a935b22b7aed2480d.r2.dev/gamewm_mac_ckpt30k.tar
+tar -xf gamewm_mac_ckpt30k.tar
+
+# integrity
+shasum -a 256 gamewm_mac_data.tar        # compare with .sha256 published next to it
 ```
+
+If a URL 404s, the object is still uploading; retry in a few minutes.
 
 Validation manifest `reports/clips_val_15.json` is now **portable**: scripts resolve
 absolute Linux paths by rebasing on the local `data/` root (fallback: matching shard
