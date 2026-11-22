@@ -59,19 +59,8 @@ for arm in ("gen","ctl"):
         else:
             print(f"  {tag}: free MSE {r['free_mse']:.4f} reset {r['reset_mse']:.4f} "
                   f"ratio {r['free_over_reset']:.2f} gain_ci {r['gain_ci']}")
-    try:
-        e = json.load(open(f"reports/fixv2_gate_act5s_{arm}_fresh.json"))
-    except Exception:
-        print(f"  confirmation(fresh): UNEVALUATED (missing)")
-        continue
-    status = e.get("gate_status", "UNEVALUATED")
-    print(f"  confirmation(fresh): {status}")
-    if status == "EVALUATED":
-        d = e["decision"]
-        print(f"    LR {d['probes']['left_right']['accuracy']:.1%} "
-              f"JUMP {d['probes']['jump_noop']['accuracy']:.1%}")
-        print(f"    overlap groups excluded: {len(e.get('overlap_groups', []))}")
-    else:
-        print(f"    reason: {e.get('reason','')}")
 PY
+log "gate summary (action_gate_v2)"
+.venv/bin/python -m gamewm.scripts.gate_summary \
+  reports/fixv2_gate_act5s_gen_fresh.json reports/fixv2_gate_act5s_ctl_fresh.json || true
 log "pipeline3 complete"

@@ -2,7 +2,8 @@
 set -euo pipefail
 G=/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm
 cd "$G"
-exec 9>/tmp/gamewm_bankbuild.lock
+LOCK="${GAMEWM_BANK_LOCK:-/tmp/gamewm_bankbuild.lock}"
+exec 9>"$LOCK"
 if ! flock -n 9; then
   echo "another bank build holds the lock; waiting..."
   flock 9

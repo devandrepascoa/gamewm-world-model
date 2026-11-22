@@ -101,13 +101,13 @@ def test_lr_rule_requires_direction_and_amplitude():
 
 def test_jump_rule_requires_excursion_above_noop():
     from gamewm.eval.action_observables import _jump_ok
-    assert _jump_ok({"valid": True, "peak_up": 8.0, "peak_idx": 8},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_idx": 8},
                     {"valid": True, "peak_up": 0.5, "peak_idx": 3},
                     50.0, 0.0, 0.15) is True
-    assert _jump_ok({"valid": True, "peak_up": 0.6, "peak_idx": 8},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 0.6, "peak_idx": 8},
                     {"valid": True, "peak_up": 0.5, "peak_idx": 3},
                     50.0, 0.0, 0.15) is False
-    assert _jump_ok({"valid": True, "peak_up": 8.0, "peak_idx": 8},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_idx": 8},
                     {"valid": True, "peak_up": 7.0, "peak_idx": 3},
                     50.0, 0.0, 0.15) is False
 
@@ -269,6 +269,8 @@ def _run_audit(tmp_path, bank_path, out_path):
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC)
     env["GAMEWM_ALLOW_CPU"] = "1"
+    env["TMPDIR"] = str(tmp_path)
+    env["GAMEWM_BANK_LOCK"] = str(tmp_path / "bank.lock")
     return subprocess.run(
         [sys.executable, "-m", "gamewm.scripts.bank_audit",
          "--bank", str(bank_path), "--write-distinct", str(out_path)],
@@ -344,7 +346,7 @@ def test_camera_sign_convention():
 
 def test_jump_timing_and_amplitude_bounds():
     from gamewm.eval.action_observables import _jump_ok
-    good = {"valid": True, "peak_up": 8.0, "peak_idx": 10}
+    good = {"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_idx": 10}
     noop = {"valid": True, "peak_up": 0.5, "peak_idx": 3}
     assert _jump_ok(good, noop, 50.0, 0.0, 0.15) is True
     assert _jump_ok({"valid": True, "peak_up": 8.0, "peak_idx": 40}, noop,
@@ -506,8 +508,11 @@ def _fake_repo(tmp_path, audit_rc="2"):
 def test_build_banks_insufficient_marker_survives_set_e(tmp_path):
     import subprocess
     repo = _fake_repo(tmp_path, audit_rc="2")
+    env = {**os.environ, "GAMEWM_BANK_LOCK": str(tmp_path / "bank.lock"),
+           "TMPDIR": str(tmp_path)}
     r = subprocess.run(["bash", str(repo / "scripts/build_banks_v10.sh")],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120, env=env,
+                       cwd=str(repo))
     assert r.returncode != 0
     assert (repo / "reports/bank_train_INSUFFICIENT.txt").exists(), r.stdout + r.stderr
 
@@ -515,8 +520,11 @@ def test_build_banks_insufficient_marker_survives_set_e(tmp_path):
 def test_build_banks_insufficient_marker_survives_set_e(tmp_path):
     import subprocess
     repo = _fake_repo(tmp_path, audit_rc="2")
+    env = {**os.environ, "GAMEWM_BANK_LOCK": str(tmp_path / "bank.lock"),
+           "TMPDIR": str(tmp_path)}
     r = subprocess.run(["bash", str(repo / "scripts/build_banks_v10.sh")],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120, env=env,
+                       cwd=str(repo))
     assert r.returncode != 0
     assert (repo / "reports/bank_train_INSUFFICIENT.txt").exists(), r.stdout + r.stderr
 
@@ -568,11 +576,11 @@ def test_scorer_requires_certified_pc_verdict(tmp_path, monkeypatch):
 def test_jump_same_rule_for_model_requires_timing_and_bounds():
     from gamewm.eval.action_observables import _jump_ok
     # controller-style spikes at frame zero are not a jump
-    assert _jump_ok({"valid": True, "peak_up": 100.0, "peak_idx": 0},
+    assert _jump_ok({"valid": True, "apex_ok": False, "peak_up": 100.0, "peak_idx": 0},
                     {"valid": True, "peak_up": 66.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
     # same peak one frame later but 100px vs 7.5px expected -> out of bounds
-    assert _jump_ok({"valid": True, "peak_up": 100.0, "peak_idx": 10},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 100.0, "peak_idx": 10},
                     {"valid": True, "peak_up": 0.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
 
@@ -693,11 +701,11 @@ def test_scorer_requires_certified_pc_verdict(tmp_path, monkeypatch):
 def test_jump_same_rule_for_model_requires_timing_and_bounds():
     from gamewm.eval.action_observables import _jump_ok
     # controller-style spikes at frame zero are not a jump
-    assert _jump_ok({"valid": True, "peak_up": 100.0, "peak_idx": 0},
+    assert _jump_ok({"valid": True, "apex_ok": False, "peak_up": 100.0, "peak_idx": 0},
                     {"valid": True, "peak_up": 66.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
     # same peak one frame later but 100px vs 7.5px expected -> out of bounds
-    assert _jump_ok({"valid": True, "peak_up": 100.0, "peak_idx": 10},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 100.0, "peak_idx": 10},
                     {"valid": True, "peak_up": 0.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
 
@@ -925,3 +933,132 @@ def test_gate_v2_all_heldout_groups_overlapping_is_unevaluated(tmp_path):
     assert data["gate_status"] == "UNEVALUATED", data
     assert len(data["overlap_groups"]) > 0
     assert "UNEVALUATED" in (tmp_path / "gate.md").read_text()
+
+
+def test_states_overlap_boundaries_and_ground():
+    from gamewm.scripts.action_gate_v2 import states_overlap
+    train = np.array([[0.0, 0.0]])
+    ground = np.array([1.0])
+    assert states_overlap(4.0, 0.0, 1.0, train, ground) is True
+    assert states_overlap(4.01, 0.0, 1.0, train, ground) is False
+    assert states_overlap(5.0, 0.0, 1.0, train, ground) is False
+    assert states_overlap(0.0, 4.0, 1.0, train, ground) is True
+    assert states_overlap(0.0, 5.0, 1.0, train, ground) is False
+    assert states_overlap(0.0, 0.0, 0.0, train, ground) is False  # ground mismatch
+
+
+def test_apex_ok_separate_from_tracking_validity():
+    from gamewm.eval.action_observables import apex_has_descent
+    flat = np.zeros(30)
+    horizontal = np.array([0.0] * 30)  # no vertical motion: no apex
+    assert apex_has_descent(flat, 10) is False
+    assert apex_has_descent(horizontal, 10) is False
+    plateau = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8,
+                        8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8], float)
+    assert apex_has_descent(plateau, 8) is False
+    fall = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1,
+                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], float)
+    assert apex_has_descent(fall, 8) is True
+    # late apex at frame 28 (amplitude 8) dropping 1px by frame 29
+    late = np.concatenate([np.linspace(0, 8, 29), [7.0]])
+    assert apex_has_descent(late, 28) is True
+
+
+def test_jump_requires_apex_ok():
+    from gamewm.eval.action_observables import _jump_ok
+    no_apex = {"valid": True, "apex_ok": False, "peak_up": 8.0, "peak_idx": 10}
+    noop = {"valid": True, "peak_up": 0.5, "peak_idx": 2}
+    assert _jump_ok(no_apex, noop, 50.0, 0.0, 0.15) is False
+
+
+def test_gate_summary_prints_ci_and_reason():
+    from gamewm.scripts.gate_summary import format_entry
+    ev = format_entry("gen", {"gate_status": "EVALUATED",
+                              "overlap_groups": [1, 2], "cohort_rows": 50,
+                              "decision": {"probes": {
+                                  "left_right": {"accuracy": 0.9, "ci": [0.82, 0.95], "n_groups": 50},
+                                  "jump_noop": {"accuracy": 0.7, "ci": [0.6, 0.8], "n_groups": 50}},
+                                  "pass": False}})
+    assert "left_right" in ev and "95% CI 0.82-0.95" in ev
+    assert "jump_noop" in ev and "95% CI 0.60-0.80" in ev
+    assert "overlap groups excluded 2" in ev
+    un = format_entry("ctl", {"gate_status": "UNEVALUATED",
+                              "overlap_groups": [3], "cohort_rows": 40,
+                              "reason": "all held-out groups overlap"})
+    assert "UNEVALUATED" in un and "reason: all held-out groups overlap" in un
+    assert "overlap groups excluded 1" in un
+
+
+def test_gate_v2_end_to_end_cohort_single_source(tmp_path, monkeypatch):
+    import sys as _sys
+    import gamewm.scripts.action_gate_v2 as agv
+    import gamewm.train.loop as loop
+
+    bank = _synthetic_bank(n_states=60)   # groups 0..59
+    # train bank copies groups 10..19 settled states -> those overlap
+    train = _synthetic_bank(n_states=10)
+    for key in ("state_x", "state_y", "on_ground", "vel_x"):
+        train[key] = np.asarray(bank[key][10:20]).copy()
+    bp = _save(tmp_path, bank, "fresh.npz")
+    tp = _save(tmp_path, train, "train.npz")
+    outp = tmp_path / "gate.md"
+
+    metrics = {1: {"valid": True, "apex_ok": False, "world_dx": -20.0,
+                   "peak_up": 0.0, "peak_idx": 0, "coverage": 0.9,
+                   "window_cov": 0.9, "mass_median": 20},
+               2: {"valid": True, "apex_ok": False, "world_dx": 20.0,
+                   "peak_up": 0.0, "peak_idx": 0, "coverage": 0.9,
+                   "window_cov": 0.9, "mass_median": 20},
+               4: {"valid": True, "apex_ok": True, "world_dx": 0.0,
+                   "peak_up": 8.0, "peak_idx": 10, "coverage": 0.9,
+                   "window_cov": 0.9, "mass_median": 20},
+               0: {"valid": True, "apex_ok": False, "world_dx": 0.0,
+                   "peak_up": 0.5, "peak_idx": 2, "coverage": 0.9,
+                   "window_cov": 0.9, "mass_median": 20}}
+
+    monkeypatch.setattr(agv, "probe_rollouts",
+                        lambda model, ctx, actions, chunks, T, dev, eps:
+                        np.full((60, 36, 48, 3), int(actions[0, 0]), np.uint8))
+    monkeypatch.setattr(agv, "player_metrics",
+                        lambda frames, **kw: dict(metrics[int(frames[0, 0, 0, 0])]))
+    monkeypatch.setattr(agv, "require_accelerator", lambda name="x": __import__("torch").device("cpu"))
+    monkeypatch.setattr(agv.torch, "load", lambda *a, **k: {
+        "ema": {"w": 1}, "model": None,
+        "cfg": {"data": {"context": 16, "target": 4},
+                "model": {"res": [36, 48], "patch": [4, 6, 6], "dim": 64,
+                          "depth": 2, "heads": 2, "in_ch": 9,
+                          "action_embed": True}}})
+
+    class FakeModel:
+        def to(self, d): return self
+        def load_state_dict(self, sd): return None
+        def eval(self): return self
+    monkeypatch.setattr(loop, "build_model", lambda cfg: FakeModel())
+
+    def fake_pc(cohort, min_groups=50):
+        n = int(cohort["ctx"].shape[0])
+        groups = np.asarray(cohort["audit_group"], np.int64)
+        rows = [agv.StateObs(state_id=i, group=int(groups[i]),
+                             gt_dx_left=-150.0, gt_dx_right=150.0,
+                             gt_jump=50.0, gt_noop=0.0, scale=0.15,
+                             real={"left": {"valid": True}, "right": {"valid": True},
+                                   "jump": {"valid": True}, "noop": {"valid": True}},
+                             eligible_lr=True, eligible_jump=True,
+                             lr_correct=True, jump_correct=True)
+                for i in range(n)]
+        return ({"status": "OK", "reason": "", "eligible_lr_groups": n,
+                 "eligible_jump_groups": n, "measurable_lr_groups": n,
+                 "measurable_jump_groups": n}, rows)
+    monkeypatch.setattr(agv, "positive_control", fake_pc)
+    monkeypatch.setattr(_sys, "argv", ["action_gate_v2", "--bank", str(bp),
+                                       "--ckpt", "fake.pt", "--train-bank", str(tp),
+                                       "--out", str(outp)])
+    agv.main()
+    import json
+    data = json.loads((tmp_path / "gate.json").read_text())
+    assert data["gate_status"] == "EVALUATED", data
+    # 10 overlapping groups excluded -> 50 cohort rows, ids/group ids consistent
+    assert data["cohort_rows"] == 50
+    assert data["used_row_ids"] == list(range(50))
+    assert sorted(data["used_group_ids"]) == sorted(set(range(60)) - set(range(10, 20)))
+    assert data["overlap_groups"] == list(range(10, 20))

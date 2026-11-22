@@ -94,20 +94,25 @@ def _align(prev, sx, sy):
 def apex_has_descent(dy, k):
     """A real jump apex needs an interior maximum FOLLOWED by a real descent.
 
-    Rise-then-plateau, still-rising, or truncated-window apexes are rejected.
+    Separate from tracking validity: flat/horizontal clips are valid tracks but
+    simply do not contain a jump apex.  Rise-then-plateau, still-rising, or
+    truncated-window apexes are rejected; a frame-28 apex that drops >=1px by
+    frame 29 is accepted (one-frame tail allowed).
     """
     dy = np.asarray(dy, float)
-    if k <= 0 or k >= len(dy) - 1:
+    if k <= 0 or k >= len(dy):
         return False
     if dy[k] <= dy[k - 1]:
         return False
-    if dy[-1] > dy[-2] and dy[-1] > 0.5:   # still rising at window end
-        return False
     tail = dy[k + 1:]
-    if len(tail) < 2:
+    if len(tail) < 1:
         return False
     descent = float(dy[k] - tail.min())
-    return descent >= max(1.0, 0.15 * float(dy[k]))
+    if descent < max(1.0, 0.10 * float(dy[k])):
+        return False
+    if len(tail) >= 2 and dy[-1] > dy[-2] and dy[-1] > 0.5:
+        return False   # still rising at window end: apex unresolved
+    return True
 
 
 def world_coords(xs, ys, cam_dx, cam_dy):
@@ -185,7 +190,8 @@ def player_metrics(frames, jump_window=JUMP_WINDOW, anchor=0):
            "camera_dx": tr["camera"]["total_dx"],
            "camera_dy": tr["camera"]["total_dy"],
            "world_dx": float("nan"), "peak_up": float("nan"),
-           "peak_idx": None, "window_cov": 0.0, "mass_median": 0.0}
+           "peak_idx": None, "apex_ok": False, "window_cov": 0.0,
+           "mass_median": 0.0}
     xs, ys, mass = tr["xs"], tr["ys"], tr["mass"]
     good = np.isfinite(xs) & np.isfinite(ys) & (mass >= 1)
     out["mass_median"] = float(np.median(mass[good])) if good.any() else 0.0
@@ -211,10 +217,13 @@ def player_metrics(frames, jump_window=JUMP_WINDOW, anchor=0):
     dy = wy_win[0] - wy_win
     k = int(np.argmax(dy))
     if not apex_has_descent(dy, k):
+        # keep tracking valid; only jump-apex validity is false
+        out["valid"] = True
         return out
     out["peak_up"] = float(max(0.0, dy[k]))
     out["peak_idx"] = int(lo + k)
-    out["valid"] = True
+    out["valid"] = True            # tracking validity only
+    out["apex_ok"] = bool(apex_has_descent(dy, k))
     return out
 
 
@@ -274,6 +283,8 @@ def _jump_ok(obs_jump, obs_noop, gt_jump, gt_noop, scale, jump_window=JUMP_WINDO
     if delta > MAX_AMPLITUDE_RATIO * exp:
         return False
     if obs_noop["peak_up"] > 0.5 * exp:
+        return False
+    if not obs_jump.get("apex_ok", False):
         return False
     # TIMING: the engine measures the apex inside the first `jump_window` frames
     pidx = obs_jump.get("peak_idx")

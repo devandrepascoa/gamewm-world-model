@@ -12,6 +12,7 @@ without a passing real positive control.
 """
 import argparse
 import json
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -24,20 +25,25 @@ from gamewm.eval.action_observables import (
 from gamewm.platform import require_accelerator
 
 
-STATE_TOL = {"x": 4.0, "y": 4.0, "vx": 1.5}
+STATE_TOL = 4.0  # explicit per-axis tolerance (x and y), ground must match
+
+
+def states_overlap(x, y, ground, train_xy, train_ground, tol=STATE_TOL):
+    """Per-axis near-exact overlap: |dx|<=tol AND |dy|<=tol AND same ground."""
+    train_xy = np.asarray(train_xy, float)
+    train_ground = np.asarray(train_ground, float)
+    if len(train_xy) == 0:
+        return False
+    q = train_xy[train_ground == float(ground)]
+    if len(q) == 0:
+        return False
+    return bool(np.any((np.abs(q[:, 0] - float(x)) <= tol) &
+                       (np.abs(q[:, 1] - float(y)) <= tol)))
 
 
 def _near_state(bank, i, train_xy, train_ground):
-    """Near-exact settled-state comparison (no coarse bin boundaries)."""
-    if len(train_xy) == 0:
-        return False
-    x, y = float(bank["state_x"][i]), float(bank["state_y"][i])
-    g = float(bank["on_ground"][i])
-    q = train_xy[(train_ground == g)]
-    if len(q) == 0:
-        return False
-    d2 = (q[:, 0] - x) ** 2 + (q[:, 1] - y) ** 2
-    return bool(d2.min() <= (STATE_TOL["x"] ** 2 + STATE_TOL["y"] ** 2))
+    return states_overlap(float(bank["state_x"][i]), float(bank["state_y"][i]),
+                          float(bank["on_ground"][i]), train_xy, train_ground)
 
 
 def overlap_groups(bank, train_bank):
@@ -121,12 +127,11 @@ def main():
         out.write_text("# Action gate v2\n\n- **UNEVALUATED**: " + res0["reason"] + "\n")
         print(res0["reason"])
         return
-    filtered, tmp_path = _filtered_bank(bank, keep_rows)
-    try:
-        pc, real_rows = positive_control(filtered, min_groups=min_groups)
-    finally:
-        pass
+    cohort, cohort_tmp = _filtered_bank(bank, keep_rows)
+    cohort_group = np.asarray(cohort["audit_group"], np.int64)
+    pc, real_rows = positive_control(cohort, min_groups=min_groups)
     res = {"bank": args.bank, "ckpt": args.ckpt, "positive_control": pc,
+           "cohort_rows": int(len(keep_rows)), "cohort_groups": sorted(set(int(g) for g in cohort_group)),
            "overlap_groups": sorted(excl), "train_states": n_train,
            "heldout_rows": int(len(keep_rows)), "min_groups": min_groups,
            "gate_status": "UNEVALUATED", "rows": []}
@@ -147,7 +152,7 @@ def main():
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     C, T = cfg["data"]["context"], cfg["data"]["target"]
-    meta = json.loads(str(bank["meta"]))
+    meta = json.loads(str(cohort["meta"]))
     K = int(meta["branch_len"])
     chunks = K // T
     scale = float(meta.get("px_per_unit", 0.15))
@@ -161,7 +166,13 @@ def main():
             continue
         if not (obs.eligible_lr or obs.eligible_jump):
             continue
-        ctx_np = bank["ctx"][obs.state_id]
+        # SINGLE SOURCE OF TRUTH: obs.state_id indexes the cohort npz, exactly
+        # like positive_control's rows; never the unfiltered bank.
+        if not (0 <= obs.state_id < len(cohort_group)):
+            raise AssertionError("cohort row id out of range")
+        if int(cohort_group[obs.state_id]) != int(obs.group):
+            raise AssertionError("cohort group id mismatch between PC rows and bank")
+        ctx_np = cohort["ctx"][obs.state_id]
         if ctx_np.shape[0] < C:
             continue
         ctx = torch.from_numpy(ctx_np[-C:].copy()).permute(3, 0, 1, 2).float()[None] \
@@ -195,8 +206,12 @@ def main():
         print(res["reason"])
         return
     decision = gate_decision(rows, pc, min_groups=min_groups)
+    used_ids = [r.state_id for r in rows]
+    if len(set(used_ids)) != len(used_ids):
+        raise AssertionError("duplicate cohort row ids used for rollouts")
     res.update({"gate_status": decision["status"], "decision": decision,
-                "states": len(rows)})
+                "states": len(rows), "used_row_ids": used_ids,
+                "used_group_ids": [int(cohort_group[i]) for i in used_ids]})
     out.with_suffix(".json").write_text(json.dumps(res, indent=1))
     lines = ["# Action gate v2", "",
              f"- bank `{args.bank}` | ckpt `{args.ckpt}`",
