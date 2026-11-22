@@ -98,8 +98,9 @@ def bg_shift(frames):
 
 def build(args):
     work = Path(tempfile.mkdtemp(prefix="engine_bank_"))
-    base = PREFIX_MIN + int(getattr(args, "prefix_start", 0)) * PREFIX_STEP
-    plans = [{"id": i, "prefix": base + i * PREFIX_STEP} for i in range(args.states)]
+    step = int(getattr(args, "prefix_step", PREFIX_STEP))
+    base = PREFIX_MIN + int(getattr(args, "prefix_start", 0)) * step
+    plans = [{"id": i, "prefix": base + i * step} for i in range(args.states)]
 
     pfx = MASK["left"] if args.prefix_dir == "left" else MASK["right"]
     def one(item):
@@ -304,6 +305,8 @@ def main():
     b.add_argument("--turbo", type=int, default=120)
     b.add_argument("--out", default="data/engine_bank/l1_branch_bank.npz")
     b.add_argument("--prefix-dir", default="right", choices=["left", "right"])
+    b.add_argument("--prefix-step", type=int, default=2,
+                   help="frames between prefixes; larger = more distinct settled states")
     b.add_argument("--prefix-start", type=int, default=0,
                    help="offset in prefix units for disjoint fresh banks")
     b.set_defaults(func=build)
