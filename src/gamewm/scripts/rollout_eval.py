@@ -64,14 +64,39 @@ def valid_starts(ds, f, need):
     return starts
 
 
+def action_ok(ds, f, start, need):
+    """Shifted target-action slice needs exactly start + need - 1 rows."""
+    ap = ds.actions_root / f.name if ds.actions_root else None
+    if ap is None or not ap.exists():
+        return False
+    act_len = int(np.load(ap, mmap_mode="r").shape[0])
+    return act_len >= start + need - 1
+
+
 def find_clips(ds, need, per_run=1, max_runs=None):
     clips = []
     for f in ds.files:
         starts = valid_starts(ds, f, need)
         if starts is None or not len(starts):
             continue
+        starts = np.array([s for s in starts if action_ok(ds, f, int(s), need)],
+                          dtype=np.int64)
+        if not len(starts):
+            continue
         take = min(per_run, len(starts))
-        idx = [int(round((j + 1) * len(starts) / (take + 1))) for j in range(take)]
+        # distinct, evenly spread starts
+        if take <= 1:
+            idx = [int(starts[len(starts) // 2])]
+        else:
+            pos = sorted(set(int(round(v)) for v in
+                             np.linspace(0, len(starts) - 1, take)))
+            while len(pos) < take:
+                for p in range(len(starts)):
+                    if p not in pos:
+                        pos.append(p)
+                        break
+                pos = sorted(pos)
+            idx = [int(starts[p]) for p in pos[:take]]
         for j in idx:
             clips.append({"file": str(f), "run": f.stem, "start": int(starts[j])})
         if max_runs is not None and len(clips) >= max_runs:
@@ -91,14 +116,8 @@ def validate_clips(clips, ds, need, split):
         starts = valid_starts(ds, f, need)
         if starts is None or start not in set(int(s) for s in starts):
             continue
-        # clips are full spans, and the shifted target-action slice must exist:
-        # target_actions uses act[start + C - 1 : start + C - 1 + chunks*T]
-        ap = ds.actions_root / f.name if ds.actions_root else None
-        if ap is None or not ap.exists():
-            continue
-        act_len = int(np.load(ap, mmap_mode="r").shape[0])
-        need_actions = start + need - 1
-        if act_len < need_actions or act_len < start + need:
+        # shifted target-action slice: rows [start+C-1, start+need-2]
+        if not action_ok(ds, f, start, need):
             continue
         ok.append(c)
     return ok
@@ -258,7 +277,8 @@ def aggregate(per_run, chunks, T):
            if hh[str(h)]["free_motion"] is not None]
     rms = [hh[str(h)]["repeat_motion"] for hh in mot for h in range(1, n + 1)
            if hh[str(h)]["repeat_motion"] is not None]
-    agg["motion"] = {"coverage": float(np.mean(fracs)) if fracs else 0.0,
+    agg["motion"] = {"label": "mean per-frame motion MSE (non-empty masks averaged equally)",
+                     "coverage": float(np.mean(fracs)) if fracs else 0.0,
                      "free_mse": float(np.mean(fms)) if fms else None,
                      "repeat_mse": float(np.mean(rms)) if rms else None}
     # frozen gates
