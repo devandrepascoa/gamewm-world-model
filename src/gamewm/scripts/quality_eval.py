@@ -59,6 +59,13 @@ def _resolve_clip_file(path):
     return p
 
 
+def _run_family(stem):
+    toks = stem.split("_")
+    if len(toks) > 2 and toks[0] == "runs" and toks[1] == "l1":
+        return toks[2]
+    return toks[0]
+
+
 def _split_paths(data_root, split):
     """(shards split dir, valid dir) for a requested eval split."""
     shard_split = "train" if split == "val" else "test"
@@ -112,10 +119,14 @@ def _load_render_clips(manifest_path, split, need, span):
         act_path = data_root / "actions" / shard_split / f.name
         if not act_path.exists():
             raise SystemExit(f"render clip missing actions file: {act_path}")
-        if len(np.load(act_path, mmap_mode="r")) < start + span:
-            raise SystemExit(f"render clip actions too short: {act_path}")
+        # target actions use act[start+C-1 : start+C-1+T] -> need start+span-1 rows
+        need_act = start + span - 1
+        if len(np.load(act_path, mmap_mode="r")) < need_act:
+            raise SystemExit(f"render clip actions too short: {act_path} "
+                             f"(need {need_act} rows)")
         clips.append({"file": str(f), "start": start,
-                      "run": c.get("run", f.stem)})
+                      "run": c.get("run", f.stem),
+                      "actions": str(act_path)})
     if not clips:
         raise SystemExit(f"render clip manifest is empty: {manifest_path}")
     return clips
@@ -282,9 +293,18 @@ def main():
 
     stab_clips = _list_clips(need, args.limit)
     render_clips = stab_clips
+    render_explicit = args.render_clips_file is not None
     if args.render_clips_file:
         render_clips = _load_render_clips(args.render_clips_file,
                                           split=args.split, need=C + T, span=C + T)
+    else:
+        print("WARNING: --render-clips-file not given; using the default stability "
+              "cohort for the render metric (may be unrepresentative: sorted files)")
+    families = sorted({_run_family(c["run"]) for c in render_clips})
+    runs = sorted({c["run"] for c in render_clips})
+    print(f"render cohort ({'explicit manifest' if render_explicit else 'DEFAULT'}): "
+          f"{len(render_clips)} clips across {len(families)} families: {families}")
+    print(f"render cohort runs: {runs}")
     print(f"{len(render_clips)} render clips | {len(stab_clips)} stability clips | "
           f"stability span {need} frames ({need / 20:.1f}s)")
 
@@ -296,8 +316,9 @@ def main():
         for c in render_clips:
             span = C + T
             clip = np.load(c["file"], mmap_mode="r")[c["start"]:c["start"] + span]
-            act = np.load(ds.actions_root / Path(c["file"]).name)[
-                c["start"]:c["start"] + span]
+            act_path = Path(c["actions"]) if c.get("actions") else (
+                ds.actions_root / Path(c["file"]).name)
+            act = np.load(act_path)[c["start"]:c["start"] + span]
             x = torch.from_numpy(np.ascontiguousarray(clip)).permute(3, 0, 1, 2).float()
             ctx = x[:, :C][None].to(dev) / 127.5 - 1
             gt = x[:, C:C + T][None].to(dev) / 127.5 - 1
@@ -378,6 +399,8 @@ def main():
             "free_over_reset": float(np.mean(vals["free"]) / max(np.mean(vals["reset"]), 1e-9)),
         }
     res = {"ckpt": args.ckpt, "render_clips": len(render_clips),
+           "render_cohort": {"explicit_manifest": render_explicit,
+                             "families": families, "runs": runs},
            "stability_clips": len(stab_clips), "span_frames": need,
            "render_clip_detail": [{"file": c["file"], "start": c["start"],
                                    "run": c["run"]} for c in render_clips],
@@ -390,7 +413,9 @@ def main():
     op.with_suffix(".json").write_text(json.dumps(res, indent=1))
     rs = repeat_stats
     lines = ["# Quality evaluation", "",
-             f"- ckpt `{args.ckpt}` | {len(render_clips)} render clips | "
+             f"- ckpt `{args.ckpt}` | {len(render_clips)} render clips "
+             f"({'explicit' if render_explicit else 'DEFAULT cohort'}) | "
+             f"families: {', '.join(families)} | "
              f"{len(stab_clips)} stability clips | span {need} frames "
              f"({need / 20:.1f}s)",
              f"- h1-h{T} PSNR {agg['psnr']:.2f} | SSIM {agg['ssim']:.3f} | "

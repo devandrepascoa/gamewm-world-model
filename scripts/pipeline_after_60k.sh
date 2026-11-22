@@ -16,10 +16,10 @@ print("verified pinned steps 30000 and 60000")
 PY
 C=data/ckpt/l1_clean60k
 K=data/ckpt/l1_clean60k_keep30k/ckpt_0030000.pt
-log "eval 30k"; .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$K" --chunks 25 --limit 12 --out reports/quality_clean_30k.json
+log "eval 30k"; .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$K" --chunks 25 --limit 12 --render-clips-file reports/clips_short_12.json --out reports/quality_clean_30k.json
 .venv/bin/python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz --ckpt "$K" --out reports/engine_clean_30k.md
 .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$K" --split val --chunks 15 --clips-file reports/clips_val_15.json --out reports/rollout_clean_30k_val15.json
-log "eval 60k"; .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$C/final.pt" --chunks 25 --limit 12 --out reports/quality_clean_60k.json
+log "eval 60k"; .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$C/final.pt" --chunks 25 --limit 12 --render-clips-file reports/clips_short_12.json --out reports/quality_clean_60k.json
 .venv/bin/python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz --ckpt "$C/final.pt" --out reports/engine_clean_60k.md
 .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$C/final.pt" --split val --chunks 15 --clips-file reports/clips_val_15.json --out reports/rollout_clean_60k_val15.json
 log "baseline evals done; seam postconv"
@@ -33,7 +33,7 @@ for arm in postconv noconv; do
 import torch
 k=torch.load("$ck",map_location="cpu",weights_only=False); assert int(k["step"])==15000, k["step"]
 PY
-  .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$ck" --chunks 25 --limit 12 --out reports/quality_seam_$arm.json
+  .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$ck" --chunks 25 --limit 12 --render-clips-file reports/clips_short_12.json --out reports/quality_seam_$arm.json
   .venv/bin/python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz --ckpt "$ck" --out reports/engine_seam_$arm.md
   .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$ck" --split val --chunks 15 --clips-file reports/clips_val_15.json --out reports/rollout_seam_${arm}_val15.json
 done

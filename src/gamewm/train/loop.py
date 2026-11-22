@@ -59,8 +59,11 @@ def _auto_commit_init(cfg):
             return {}
         sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
         push = bool(cfg["train"].get("auto_commit_push", False))
-        print(f"auto-commit enabled on {branch} (source {sha[:8]}, push_at_end={push})")
-        return {"branch": branch, "source_sha": sha, "push": push, "last_step": None}
+        push_every = bool(cfg["train"].get("auto_commit_push_every", False))
+        print(f"auto-commit enabled on {branch} (source {sha[:8]}, "
+              f"push_at_end={push}, push_every={push_every})")
+        return {"branch": branch, "source_sha": sha, "push": push,
+                "push_every": push_every, "last_step": None}
     except Exception as exc:
         print(f"auto-commit disabled: {exc}")
         return {}
@@ -124,7 +127,8 @@ def _auto_commit_results(out, cfg, step, state, final=False):
         else:
             state["last_step"] = step
         status = "committed locally"
-        if state.get("push") and final and not state.get("pushed"):
+        want_push = bool(state.get("push")) and (final or bool(state.get("push_every")))
+        if want_push:
             pushed_ok = False
             try:
                 P = _git(repo, "push", "-u", "origin", state["branch"], timeout=240)
@@ -132,7 +136,8 @@ def _auto_commit_results(out, cfg, step, state, final=False):
             except subprocess.TimeoutExpired:
                 pushed_ok = False
             if pushed_ok:
-                state["pushed"] = True
+                if final:
+                    state["pushed"] = True
                 status = "committed + pushed"
             else:
                 status = "committed locally, push pending"
@@ -193,6 +198,65 @@ def _should_test(step, end_step, test_every):
     """Test split at the final step and, if configured, every test_every steps."""
     if step >= end_step:
         return True
+    return int(test_every) > 0 and step % int(test_every) == 0
+
+
+def _flush_csv_row(ftm, row):
+    """Write one CSV row and make it durable (flush + fsync) immediately.
+
+    Any I/O error (flush or fsync) is propagated so the caller aborts BEFORE
+    saving/advancing last.pt; a failed sync must never be silently ignored.
+    """
+    csv.writer(ftm).writerow(row)
+    ftm.flush()
+    os.fsync(ftm.fileno())
+
+
+def _ensure_trailing_newline(path):
+    """On resume, append ONE newline if the file's last byte is not one.
+
+    Never alters existing bytes: a torn fragment simply becomes its own malformed
+    line that readers skip on the next start.
+    """
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as fh:
+        fh.seek(-1, os.SEEK_END)
+        last = fh.read(1)
+    if last == b"\n":
+        return False
+    with path.open("ab") as fh:
+        fh.write(b"\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return True
+
+
+def _open_csv(path, cols, resume):
+    """Simple append/write CSV open: no reading, rotation, truncation or filtering.
+
+    - non-resume: truncate (fresh run) and write the header
+    - resume: append; if the existing tail lacks a newline, add exactly one first
+    - empty/missing file: write the header
+    """
+    path = Path(path)
+    mode = "a" if resume else "w"
+    size = path.stat().st_size if path.exists() else 0
+    if mode == "a" and size > 0:
+        _ensure_trailing_newline(path)
+    fh = open(path, mode, newline="")
+    writer = csv.writer(fh)
+    if mode == "w" or size == 0:
+        writer.writerow(cols)
+        fh.flush()
+    return fh, writer
+
+
+def _periodic_test_due(step, end_step, test_every, will_eval):
+    """Periodic test evaluations run on test_every multiples even off the eval grid."""
+    if step >= end_step or will_eval:
+        return False
     return int(test_every) > 0 and step % int(test_every) == 0
 
 
@@ -527,7 +591,9 @@ def evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev):
                                          enabled=dev.type == "cuda"):
         t = torch.linspace(0.05, 0.95, 8, device=dev).repeat(
             (len(val_x) + 7) // 8)[: len(val_x)]
-        noisy, x0_target = corrupt(val_x[:, :, C:], t)
+        loss_gen = torch.Generator(device=dev).manual_seed(
+            int(cfg["train"].get("eval_seed", 777)) + 101)
+        noisy, x0_target = corrupt(val_x[:, :, C:], t, generator=loss_gen)
         inp = torch.cat([val_x[:, :, :C], noisy], dim=2)
         bits = action_bits(val_act_t)
         if int(cfg["model"].get("in_ch", 3)) > 3:
@@ -615,16 +681,6 @@ def train(cfg, resume=False, stop_at=None):
         ck = torch.load(ckpt, map_location="cpu", weights_only=False)
         start_step = int(ck["step"])
         print(f"resume at step {start_step}")
-        # drop rows written after the checkpoint so charts/metrics stay monotone
-        for pth in (out / "log.csv", out / "metrics.csv"):
-            if pth.exists():
-                rows = list(csv.reader(pth.open()))
-                if rows:
-                    keep = [r for r in rows[1:] if r and int(float(r[0])) <= start_step]
-                    with pth.open("w", newline="") as fh:
-                        cw = csv.writer(fh)
-                        cw.writerow(rows[0])
-                        cw.writerows(keep)
 
     sampler = WeightedWindowSampler(
         ds, tn["batch_size"], tn["steps"], seed=cfg.get("seed", 0),
@@ -715,37 +771,26 @@ def train(cfg, resume=False, stop_at=None):
 
     log_path = out / "log.csv"
     metrics_path = out / "metrics.csv"
-    exists = log_path.exists() and resume
-    f = open(log_path, "a" if exists else "w", newline="")
-    w = csv.writer(f)
-    if not exists:
-        w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
-                    "loss_ema", "aux_loss", "aux_n", "depth_max"])
+    test_metrics_path = out / "test_metrics.csv"
+    log_cols = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
+                "loss_ema", "aux_loss", "aux_n", "depth_max"]
     h_cols = [f"val_h{h}" for h in range(1, T + 1)] + \
              [f"test_h{h}" for h in range(1, T + 1)]
-    base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"] + h_cols + ["eval_steps"]
+    base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"] + \
+        h_cols + ["eval_steps"]
     roll_cols = ["roll5_h4", "roll5_h4_repeat", "roll5_h8", "roll5_h8_repeat",
                  "roll5_h12", "roll5_h12_repeat", "roll5_h16", "roll5_h16_repeat",
                  "roll5_h20", "roll5_h20_repeat"]
     all_cols = base_cols + roll_cols
-    if resume and metrics_path.exists() and metrics_path.stat().st_size > 0:
-        rows = list(csv.reader(metrics_path.open()))
-        if rows and rows[0] != all_cols:
-            idx = {c: i for i, c in enumerate(all_cols)}
-            new_rows = [all_cols]
-            for r in rows[1:]:
-                row = [""] * len(all_cols)
-                for j, col in enumerate(rows[0]):
-                    if col in idx and j < len(r):
-                        row[idx[col]] = r[j]
-                new_rows.append(row)
-            with metrics_path.open("w", newline="") as fh:
-                csv.writer(fh).writerows(new_rows)
-    fm = open(metrics_path, "a" if (resume and metrics_path.exists()) else "w", newline="")
-    wm = csv.writer(fm)
-    if metrics_path.stat().st_size == 0:
-        wm.writerow(all_cols)
-        fm.flush()
+    test_cols = ["step", "test_loss", "test_psnr"] + \
+        [f"test_h{h}" for h in range(1, T + 1)]
+    f, w = _open_csv(log_path, log_cols, resume)
+    fm, wm = _open_csv(metrics_path, all_cols, resume)
+    ftm, wtm = _open_csv(test_metrics_path, test_cols, resume)
+
+    def _write_test_row(step_i, loss_i, psnr_i, per_h_i):
+        _flush_csv_row(ftm, [step_i, f"{loss_i:.6f}", f"{psnr_i:.3f}"] +
+                       [f"{per_h_i[h]:.3f}" for h in range(1, T + 1)])
 
     model.train()
     t0 = time.time()
@@ -759,6 +804,7 @@ def train(cfg, resume=False, stop_at=None):
     if "best_psnr" not in locals():
         best_psnr = -1e9
     keep_ckpts = int(tn.get("keep_ckpts", 3))
+    test_every = int(tn.get("test_every", 0))
     recent = deque()
     if resume:
 
@@ -990,7 +1036,6 @@ def train(cfg, resume=False, stop_at=None):
                 model.load_state_dict(ema.shadow)
                 vloss, vpsnr, vh = _rng_isolate(
                     evaluate_val, model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
-                test_every = int(tn.get("test_every", 0))
                 do_test = _should_test(step, end_step, test_every)
                 if do_test:
                     tloss, tpsnr, th = _rng_isolate(
@@ -999,6 +1044,8 @@ def train(cfg, resume=False, stop_at=None):
                 else:
                     tloss = tpsnr = float("nan")
                     th = {h: float("nan") for h in range(1, T + 1)}
+                if do_test:
+                    _write_test_row(step, tloss, tpsnr, th)
                 ts = 0.0
                 if sample_clips and (step >= next_sample or step >= end_step):
                     ts = _rng_isolate(_save_sample_video, model, sample_clips,
@@ -1049,6 +1096,24 @@ def train(cfg, resume=False, stop_at=None):
                 if auto_state and step < end_step:
                     _auto_commit_results(out, cfg, step, auto_state)
 
+            # periodic test row is written (and fsynced) BEFORE any
+            # checkpoint/last.pt save at this step, so an interrupt here
+            # cannot drop a due test row.
+            will_eval = _should_eval(step, end_step,
+                                     tn.get("eval_every", 10000))
+            if _periodic_test_due(step, end_step, test_every, will_eval):
+                cur_t = {k: v.detach().clone()
+                         for k, v in model.state_dict().items()}
+                model.load_state_dict(ema.shadow)
+                tl, tp, thh = _rng_isolate(
+                    evaluate_val, model, test_x, test_act_t, test_ctx,
+                    test_gt, cfg, dev)
+                model.load_state_dict(cur_t)
+                _write_test_row(step, tl, tp, thh)
+                model.train()
+                print(f"  periodic test (off eval grid) step {step}: "
+                      f"test PSNR@h{T} {tp:.2f} dB")
+
             if step % tn["ckpt_every"] == 0 or step >= end_step:
                 path = out / f"ckpt_{step:07d}.pt"
                 _save(path, model, ema, opt, scaler, step, cfg)
@@ -1068,4 +1133,5 @@ def train(cfg, resume=False, stop_at=None):
     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, out / "ema.pt")
     f.close()
     fm.close()
+    ftm.close()
     print(f"done at step {step}; weights in {out}")

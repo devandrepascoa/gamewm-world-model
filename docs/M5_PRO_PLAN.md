@@ -403,6 +403,11 @@ still < 200 ms per 4-frame chunk (report `bench_infer` timings).
 created *after* the trainer's final publish must be committed separately, e.g.
 `git add reports results && git commit -m "m5 gates: <run>"`.
 
+Push cadence: `auto_commit_push_every: true` pushes after **every eval commit** (partials
+visible on GitHub immediately); `auto_commit_push: true` alone pushes only at the final
+milestone. Base m5 configs enable both; a failed push is nonfatal and reported as
+`committed locally, push pending`.
+
 **Automatic commits (macOS only — the trainer refuses on other platforms):** when `train.auto_commit: true` (default in
 `configs/m5_capacity_384*.yaml`), the trainer itself commits `results/<run>/` (metrics, log,
 config, runtime, env, source sha, step) plus `reports/` after every eval and at the end, on an

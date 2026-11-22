@@ -27,12 +27,27 @@ GPU_LOCK = threading.Lock()
 
 
 def read_csv(path):
+    """Read a metrics CSV, skipping malformed/torn lines.
+
+    No crash-perfect parsing: rows whose step does not parse as a finite number
+    are skipped (e.g. a torn fragment or 1e999); last row per step wins.
+    """
     if not path.exists():
         return []
     try:
-        return list(csv.DictReader(path.open()))
+        rows = list(csv.DictReader(path.open()))
     except Exception:
         return []
+    by_step = {}
+    for r in rows:
+        try:
+            v = float(r.get("step", ""))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(v):
+            continue
+        by_step[v] = r
+    return list(by_step.values())
 
 
 def _f(x):

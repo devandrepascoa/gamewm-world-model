@@ -14,7 +14,7 @@ import torch
 k=torch.load("$ck",map_location="cpu",weights_only=False); assert int(k["step"])==15000, k["step"]
 print("verified long5s step 15000")
 PY
-.venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$ck" --chunks 25 --limit 12 --out reports/quality_long5s_15k.json
+.venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$ck" --chunks 25 --limit 12 --render-clips-file reports/clips_short_12.json --out reports/quality_long5s_15k.json
 .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$ck" --split val --chunks 25 --clips-file reports/clips_val_25.json --out reports/rollout_long5s_15k_val25.json
 .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$ck" --split val --chunks 15 --clips-file reports/clips_val_15.json --out reports/rollout_long5s_15k_val15.json
 .venv/bin/python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz --ckpt "$ck" --out reports/engine_long5s_15k.md

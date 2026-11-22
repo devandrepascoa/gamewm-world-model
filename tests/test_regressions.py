@@ -225,3 +225,323 @@ def test_chunk_zero_reuses_shared_eps():
     gen2 = torch.Generator(device="cpu").manual_seed(3)
     b = _chunk_eps(gen2, 1, eps0, (1, 3, 4, 2, 2))
     assert torch.equal(a, b) and a.shape == (1, 3, 4, 2, 2)
+
+
+def _mini_root(tmp_path):
+    import numpy as np
+    from pathlib import Path
+    root = Path(tmp_path) / "data"
+    for sub in ("shards/train", "valid/train", "valid/val", "actions/train"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    frames = np.random.randint(0, 255, (60, 36, 48, 3), np.uint8)
+    np.save(root / "shards/train/run_idle.npy", frames)
+    np.save(root / "valid/train/run_idle.npy", np.ones(60, np.int8))
+    np.save(root / "valid/val/run_idle.npy", np.ones(60, np.int8))
+    np.save(root / "actions/train/run_idle.npy", np.zeros(60, np.int8))
+    frames2 = np.random.randint(0, 255, (60, 36, 48, 3), np.uint8)
+    np.save(root / "shards/train/run_active.npy", frames2)
+    np.save(root / "valid/train/run_active.npy", np.ones(60, np.int8))
+    np.save(root / "actions/train/run_active.npy", np.ones(60, np.int8))
+    return root
+
+
+def _mini_dataset(root):
+    from gamewm.data.dataset import WindowDataset
+    return WindowDataset(str(root / "shards"), context=16, target=4,
+                         files_split="train", valid_root=str(root / "valid"),
+                         valid_split="train", actions_root=str(root / "actions"),
+                         use_event_weights=False, use_dedup=False)
+
+
+def test_periodic_test_schedule_is_independent_of_eval_grid():
+    from gamewm.train.loop import _periodic_test_due, _should_eval
+    end, ev, te = 6000, 2500, 1000
+    due = {s: _periodic_test_due(s, end, te, _should_eval(s, end, ev))
+           for s in range(1000, 7001, 1000)}
+    assert due[1000] and due[2000] and due[3000] and due[4000]
+    assert not due[5000]   # eval grid step handles the test
+    assert not due[6000]   # final step handled by the eval branch
+
+
+def test_manifest_action_offbyone_and_same_action_file(tmp_path):
+    import json
+    import numpy as np
+    from pathlib import Path
+    from gamewm.scripts.quality_eval import _load_render_clips
+    root = _mini_root(tmp_path)
+    clip = root / "shards/train/run_idle.npy"
+    act = root / "actions/train/run_idle.npy"
+    man = Path(tmp_path) / "man.json"
+    man.write_text(json.dumps({"need": 20, "split": "val",
+                               "clips": [{"file": str(clip), "start": 0,
+                                          "run": "run_idle"}]}))
+    np.save(act, np.zeros(19, np.int8))  # start0, C16,T4 -> exactly 19 rows needed
+    clips = _load_render_clips(str(man), split="val", need=20, span=20)
+    assert len(clips) == 1
+    assert Path(clips[0]["actions"]) == act
+    np.save(act, np.zeros(18, np.int8))
+    with pytest.raises(SystemExit):
+        _load_render_clips(str(man), split="val", need=20, span=20)
+
+
+def test_idle_sampler_deterministic_and_resume_skip(tmp_path):
+    from gamewm.data.dataset import WeightedWindowSampler
+    ds = _mini_dataset(_mini_root(tmp_path))
+    assert len(ds.idle_shard) > 0
+    s1 = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25)
+    b1 = list(s1)
+    s2 = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25)
+    assert list(s2) == b1
+    n = len(ds.weights)
+    assert any(i >= n for batch in b1 for i in batch)
+    long = WeightedWindowSampler(ds, 8, 15, seed=0, idle_frac=0.25)
+    b_long = list(long)
+    s3 = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25, skip=5)
+    assert list(s3) == b_long[5:15]  # resume replays the skipped batch/idle draws
+
+
+def test_idle_sampler_survives_workers(tmp_path):
+    from torch.utils.data import DataLoader
+    from gamewm.data.dataset import WeightedWindowSampler
+    ds = _mini_dataset(_mini_root(tmp_path))
+    def collect():
+        s = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25)
+        dl = DataLoader(ds, batch_sampler=s, num_workers=2)
+        out = []
+        for x, a in dl:
+            out.append((x.clone(), a.clone()))
+            if len(out) == 3:
+                break
+        return out
+    a = collect()
+    b = collect()
+    assert len(a) == len(b) == 3
+    for (xa, aa), (xb, ab) in zip(a, b):
+        assert torch.equal(xa, xb) and torch.equal(aa, ab)
+
+
+def test_pipelines_pass_render_manifest():
+    from pathlib import Path
+    for name in ("scripts/pipeline_after_60k.sh", "scripts/pipeline_long5s.sh"):
+        text = Path(name).read_text()
+        assert "--render-clips-file reports/clips_short_12.json" in text, name
+
+
+def test_idle_index_bounds_and_iteration(tmp_path):
+    ds = _mini_dataset(_mini_root(tmp_path))
+    n = len(ds.weights)
+    m = len(ds.idle_shard)
+    assert m > 0
+    x, a = ds[0]
+    assert a.dim() == 1
+    ds[n - 1]
+    ds[n]  # boundary high index is a valid idle row
+    with pytest.raises(IndexError):
+        ds[n + m]
+    with pytest.raises(IndexError):
+        ds[n + m + 5]
+    assert sum(1 for _ in ds) == n + m  # iteration terminates at encoded bound
+
+
+def test_flush_csv_row_is_durable_immediately(tmp_path):
+    from gamewm.train.loop import _flush_csv_row
+    pth = tmp_path / "test_metrics.csv"
+    f = open(pth, "w", newline="")
+    f.write("step,test_psnr\n")
+    _flush_csv_row(f, [1000, "9.5"])
+    assert "1000,9.5" in pth.read_text()  # visible before close
+    f.close()
+
+
+def test_periodic_test_row_written_before_checkpoint_save():
+    from pathlib import Path
+    src = Path("src/gamewm/train/loop.py").read_text()
+    i_ckpt = src.index('if step % tn["ckpt_every"] == 0 or step >= end_step:')
+    i_marker = src.index("periodic test row is written")
+    i_periodic_write = src.index("_write_test_row(step, tl, tp, thh)")
+    assert i_marker < i_ckpt
+    assert i_periodic_write < i_ckpt
+    # eval-driven test rows are written before the eval block's last.pt save
+    i_eval_write = src.index("_write_test_row(step, tloss, tpsnr, th)")
+    i_eval_save = src.index('_save(out / "last.pt"')
+    assert i_eval_write < i_eval_save
+
+
+def test_failed_fsync_propagates_and_blocks_checkpoint(monkeypatch, tmp_path):
+    import errno
+    from gamewm.train import loop as lp
+    pth = tmp_path / "test_metrics.csv"
+    f = open(pth, "w", newline="")
+    f.write("step,test_psnr\n")
+    def boom(fd):
+        raise OSError(errno.EIO, "injected fsync failure")
+    monkeypatch.setattr(lp.os, "fsync", boom)
+    saved = []
+    def checkpoint():
+        saved.append(True)
+    with pytest.raises(OSError):
+        lp._flush_csv_row(f, [1000, "9.5"])
+        checkpoint()
+    assert saved == []
+    f.close()
+
+
+def test_failed_flush_propagates():
+    import errno
+    from gamewm.train.loop import _flush_csv_row
+    class BadFile:
+        def write(self, s):
+            return len(s)
+        def flush(self):
+            raise OSError(errno.EIO, "injected flush failure")
+        def fileno(self):
+            return 1
+    with pytest.raises(OSError):
+        _flush_csv_row(BadFile(), [1, "x"])
+
+
+def test_no_dead_duplicate_dataset_len():
+    from pathlib import Path
+    import re
+    src = Path("src/gamewm/data/dataset.py").read_text()
+    class_block = src[src.index("class WindowDataset"):src.index("class WeightedWindowSampler")]
+    assert len(re.findall(r"def __len__", class_block)) == 1
+
+
+def _write_rows(path, rows, final_newline=True):
+    lines = [",".join(str(x) for x in r) for r in rows]
+    text = "\n".join(lines) + ("\n" if final_newline else "")
+    path.write_text(text)
+
+
+def _write_lines(path, lines):
+    path.write_text("\n".join(lines) + "\n")
+
+
+
+def _write_lines(path, lines):
+    path.write_text("\n".join(lines) + "\n")
+
+
+def _read_lines(path):
+    return path.read_text().splitlines()
+
+
+    return ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
+            "loss_ema", "aux_loss", "aux_n", "depth_max"]
+
+
+    return ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema"]
+
+def test_open_csv_fresh_truncates_and_writes_header(tmp_path):
+    from gamewm.train.loop import _open_csv
+    path = tmp_path / "log.csv"
+    path.write_text("old,data\n1000,1\n")
+    fh, w = _open_csv(path, ["step", "v"], resume=False)
+    w.writerow(["1000", 0.5])
+    fh.close()
+    assert _read_lines(path) == ["step,v", "1000,0.5"]
+
+
+def test_open_csv_resume_appends_after_existing_rows(tmp_path):
+    from gamewm.train.loop import _open_csv
+    path = tmp_path / "log.csv"
+    fh, w = _open_csv(path, ["step", "v"], resume=False)
+    w.writerow(["1000", 1])
+    fh.close()
+    fh, w = _open_csv(path, ["step", "v"], resume=True)
+    w.writerow(["2000", 2])
+    fh.close()
+    assert _read_lines(path) == ["step,v", "1000,1", "2000,2"]
+
+
+def test_open_csv_resume_adds_single_newline_when_missing(tmp_path):
+    from gamewm.train.loop import _open_csv
+    path = tmp_path / "log.csv"
+    path.write_bytes(b"step,v\n1000,1")
+    fh, w = _open_csv(path, ["step", "v"], resume=True)
+    w.writerow(["2000", 2])
+    fh.close()
+    data = path.read_bytes()
+    assert data.startswith(b"step,v\n1000,1\n")
+    assert data[len(b"step,v\n1000,1\n"):].strip() == b"2000,2"
+
+
+def test_open_csv_resume_never_rewrites_existing_bytes(tmp_path):
+    from gamewm.train.loop import _open_csv
+    path = tmp_path / "log.csv"
+    before = b"step,v\n1000,1\n2000,2"
+    path.write_bytes(before)
+    fh, w = _open_csv(path, ["step", "v"], resume=True)
+    w.writerow(["3000", 3])
+    fh.close()
+    after = path.read_bytes()
+    assert after.startswith(before + b"\n")
+    assert after[len(before) + 1:].strip() == b"3000,3"
+    assert after[: len(before)] == before
+
+
+def test_open_csv_empty_file_gets_header(tmp_path):
+    from gamewm.train.loop import _open_csv
+    path = tmp_path / "test_metrics.csv"
+    path.write_text("")
+    fh, w = _open_csv(path, ["step", "v"], resume=True)
+    fh.close()
+    assert _read_lines(path) == ["step,v"]
+
+
+def test_dashboard_read_csv_tolerates_malformed_rows(tmp_path):
+    from gamewm.scripts.dashboard import read_csv
+    path = tmp_path / "metrics.csv"
+    _write_lines(path, ["step,val", "1000,1", "1e999,2", "nan,3", "abc,4",
+                        "2000,5", "2000,6"])
+    rows = read_csv(path)
+    assert [r["step"] for r in rows] == ["1000", "2000"]
+    assert rows[-1]["val"] == "6"  # last per step
+
+
+def test_dashboard_read_csv_handles_torn_trailing_line(tmp_path):
+    from gamewm.scripts.dashboard import read_csv
+    path = tmp_path / "metrics.csv"
+    path.write_bytes(b"step,val\n1000,1\n2000,2\n3000")
+    rows = read_csv(path)  # must not raise
+    steps = [r["step"] for r in rows]
+    assert steps[:2] == ["1000", "2000"]
+    assert all(isinstance(r.get("step"), str) for r in rows)
+
+
+def test_evaluate_val_bit_identical_under_ambient_rng():
+    from gamewm.train.loop import evaluate_val
+    import torch.nn as nn
+
+    class DummyModel(nn.Module):
+        target = 4
+        action_embed = False
+
+        def __init__(self):
+            super().__init__()
+            self.dummy = nn.Parameter(torch.zeros(1))
+
+        def forward(self, x, t, act=None):
+            return x[:, :3, -self.target:]  # RGB channels only
+
+    C, T, B, H, W = 16, 4, 2, 8, 8
+    cfg = {"data": {"context": C, "target": T},
+           "model": {"in_ch": 3},
+           "train": {"eval_seed": 777, "eval_steps": 1}}
+    torch.manual_seed(0)
+    val_x = torch.randn(B, 3, C + T, H, W)
+    val_act_t = torch.zeros(B, T, dtype=torch.long)
+    val_ctx, val_gt = val_x[:, :, :C], val_x[:, :, C:]
+    model = DummyModel()
+    dev = torch.device("cpu")
+
+    torch.manual_seed(1)
+    loss1, psnr1, per_h1 = evaluate_val(model, val_x, val_act_t, val_ctx,
+                                        val_gt, cfg, dev)
+    torch.manual_seed(999)
+    loss2, psnr2, per_h2 = evaluate_val(model, val_x, val_act_t, val_ctx,
+                                        val_gt, cfg, dev)
+    assert loss1 == loss2, (loss1, loss2)
+    assert psnr1 == psnr2, (psnr1, psnr2)
+    assert per_h1 == per_h2, (per_h1, per_h2)

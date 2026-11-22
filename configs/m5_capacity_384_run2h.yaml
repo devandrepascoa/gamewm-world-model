@@ -36,7 +36,7 @@ train:
   dedup_factor: 0.5
   dedup_threshold: 0.3
   ema: 0.999
-  eval_every: 1500
+  eval_every: 3750
   eval_steps: 1
   event_weights: true
   fp16: false
@@ -47,7 +47,7 @@ train:
   lr: 0.0002
   mirror_p: 0.5
   objective: x0
-  out: data/ckpt/l1_m5_capacity_2h
+  out: data/ckpt/l1_m5_capacity
   sample_budget: 0.05
   sample_chunks: 2
   sample_every_steps: 1500
@@ -59,9 +59,10 @@ train:
     start: 2500
     max_prev_chunks: 24
   seed: 0
-  steps: 42000
+  steps: 15000
   t1_frac: 0.25
   warmup: 500
   weight_decay: 0.01
   auto_commit: true
   auto_commit_push: true
+  auto_commit_push_every: true
