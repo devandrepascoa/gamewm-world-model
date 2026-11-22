@@ -155,6 +155,124 @@ def gen_videos(model, ema, bank, out_dir, dev, n_ctx=2, frames=20, steps=3):
         print("video gen failed:", exc, flush=True)
 
 
+
+def _psnr(pred_u8, gt_u8):
+    import numpy as np
+    p = pred_u8.astype(np.float32) / 127.5 - 1.0
+    g = gt_u8.astype(np.float32) / 127.5 - 1.0
+    mse = float(np.mean((p - g) ** 2))
+    return 10.0 * __import__("math").log10(4.0 / max(mse, 1e-12))
+
+
+def _save_video(frames, path, fps=20, scale=4):
+    import cv2
+    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
+                         (frames[0].shape[1] * scale, frames[0].shape[0] * scale))
+    for f in frames:
+        vw.write(cv2.cvtColor(cv2.resize(f, None, fx=scale, fy=scale,
+                                         interpolation=cv2.INTER_NEAREST), cv2.COLOR_RGB2BGR))
+    vw.release()
+
+
+def _save_grid(frames, path, scale=4):
+    import cv2
+    import numpy as np
+    tiles = [cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST) for f in frames]
+    cv2.imwrite(path, cv2.cvtColor(np.concatenate(tiles, axis=1), cv2.COLOR_RGB2BGR))
+
+
+def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/clips_short_12.json",
+                    n_ctx=2, one_sec=20, three_sec=60, steps=3, n_clips=12):
+    """Full checkpoint artifacts + metrics: 1 s clips, 3 s longs, PNGs, one-step PSNR, rollout PSNR,
+    and action-differential JSON. Never raises into training."""
+    import json as _json
+    import os as _os
+    import numpy as np
+    try:
+        from gamewm.models.edm_unet import EDMUNet
+        from gamewm.scripts.edm_probe import to_model, roll, bg_shift, tux_template, track
+        em = EDMUNet(resolution=(PAD_H, 48), context=4).to(dev)
+        em.load_state_dict({k: v for k, v in ema.items()})
+        em.eval()
+        run_dir = out_dir
+        sdir = _os.path.join(run_dir, "samples")
+        _os.makedirs(sdir, exist_ok=True)
+        # action differential + clips + longs from bank contexts
+        diffs = {}
+        for ci, state in enumerate(bank.train[:n_ctx] if bank is not None else []):
+            hist = bank.ctx[state][-4:]
+            tpl = tux_template(hist[-1])
+            for tag, m in {"left": 1, "right": 2, "jump": 4, "noop": 0}.items():
+                fr1 = roll(em, hist, m, steps, one_sec, dev, seed=7919)
+                fr3 = roll(em, hist, m, steps, three_sec, dev, seed=7919)
+                base = _os.path.join(sdir, "%s_ctx%d" % (tag, ci))
+                _save_video(fr1, base + ".mp4")
+                _save_video(fr3, _os.path.join(sdir, "long_%07d_%s_ctx%d.mp4" % (step, tag, ci)))
+                _save_grid(fr1[:5], base + ".png")
+                dx, dy = bg_shift(list(fr1))
+                tdx = track(tpl, fr1) if tpl is not None else None
+                diffs.setdefault(tag, []).append({"bg": float(dx), "tux": tdx})
+        lr = {}
+        for tag in ("left", "right", "jump", "noop"):
+            v = diffs.get(tag, [])
+            lr[tag] = {"bg_median": float(np.median([x["bg"] for x in v])) if v else None,
+                       "tux_median": float(np.median([x["tux"] for x in v if x["tux"] is not None])) if v and any(x["tux"] is not None for x in v) else None}
+        rep = {"bank_contexts": [int(i) for i in (bank.train[:n_ctx] if bank is not None else [])],
+               "steps": steps, "actions": lr}
+        _json.dump(rep, open(_os.path.join(out_dir, "action_diff.json"), "w"), indent=1)
+        # clip metrics: one-step PSNR + free rollout PSNR at horizons
+        try:
+            man = _json.load(open(clips_path))
+            os_psnr, roll = [], {4: [], 8: [], 12: [], 16: [], 20: []}
+            for clip in man["clips"][:n_clips]:
+                fr = np.load(clip["file"], mmap_mode="r")
+                ac = np.load(clip["file"].replace("/shards/", "/actions/"))
+                st = int(clip["start"])
+                h4 = np.asarray(fr[st:st + 4])
+                gt = np.asarray(fr[st + 4])
+                a0 = int(ac[st + 3]) & 63
+                hist = to_model(h4)
+                x = sample_frame(em, hist, torch.tensor([[a0] * 5], device=dev), steps, dev, seed=7919)
+                pred = x.clamp(-1, 1).to(torch.uint8).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
+                os_psnr.append(_psnr(pred, gt))
+                # free rollout with GT actions
+                hist_t = to_model(h4)
+                cur = hist_t
+                for i in range(20):
+                    act = int(ac[st + 3 + i]) & 63
+                    xi = sample_frame(em, cur, torch.tensor([[act] * 5], device=dev), steps, dev, seed=9000 + i)
+                    pi = xi.clamp(-1, 1).to(torch.uint8).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
+                    gi = np.asarray(fr[st + 4 + i]) if st + 4 + i < len(fr) else gt
+                    h = i + 1
+                    if h in roll:
+                        roll[h].append(_psnr(pi, gi))
+                    nxt = (xi.clamp(-1, 1))
+                    cur = pad_t(torch.cat([cur[0, 1:], nxt.permute(0, 3, 1, 2)[0]], dim=0)[None]).clamp(-1, 1)
+            one_step = float(np.mean(os_psnr)) if os_psnr else 0.0
+            rh = {h: (float(np.mean(v)) if v else 0.0) for h, v in roll.items()}
+            row = [step, "0.0", "%.3f" % one_step, "", "", "", "", "", ""]
+            # fill val_h1..h4 and roll5 columns where available
+            hvals = [rh.get(4, 0.0)] * 4
+            row = [step, "0.0", "%.3f" % one_step, "", "", "%.3f" % rh.get(1, 0.0),
+                   "%.3f" % (rh.get(2, 0.0) or rh.get(4, 0.0)), "%.3f" % (rh.get(3, 0.0) or rh.get(4, 0.0)),
+                   "%.3f" % rh.get(4, 0.0), "", "", "", "", "1",
+                   "%.3f" % rh.get(4, 0.0), "%.3f" % one_step, "%.3f" % rh.get(8, 0.0), "%.3f" % one_step,
+                   "%.3f" % rh.get(12, 0.0), "%.3f" % one_step, "%.3f" % rh.get(16, 0.0), "%.3f" % one_step,
+                   "%.3f" % rh.get(20, 0.0), "%.3f" % one_step]
+            import csv as _csv
+            with open(_os.path.join(out_dir, "metrics.csv"), "a", newline="") as mf:
+                _csv.writer(mf).writerow(row)
+            rep.update({"one_step_psnr": one_step, "rollout_psnr": {str(k): v for k, v in rh.items()}})
+            _json.dump(rep, open(_os.path.join(out_dir, "checkpoint_eval.json"), "w"), indent=1)
+            print("checkpoint eval: one-step PSNR %.2f, roll h4 %.2f h20 %.2f" %
+                  (one_step, rh.get(4, 0.0), rh.get(20, 0.0)), flush=True)
+        except Exception as exc:
+            print("clip eval failed:", exc, flush=True)
+        print("wrote checkpoint artifacts for", out_dir, flush=True)
+    except Exception as exc:
+        print("checkpoint eval failed:", exc, flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", default="data/supertux_l1_48")
@@ -281,7 +399,7 @@ def main():
         if step % args.ckpt_every == 0:
             torch.save({"ema": ema, "step": step, "size": SIZE}, os.path.join(args.out, "ckpt_%07d.pt" % step))
             torch.save({"ema": ema, "step": step, "size": SIZE}, os.path.join(args.out, "last.pt"))
-            gen_videos(model, ema, bank, args.out, dev, n_ctx=2, frames=20, steps=3)
+            checkpoint_eval(model, ema, bank, args.out, dev, step=step, n_ctx=2, one_sec=20, three_sec=60, steps=3)
     torch.save({"ema": ema, "step": steps, "size": SIZE}, os.path.join(args.out, "final.pt"))
     print("done", flush=True)
 
