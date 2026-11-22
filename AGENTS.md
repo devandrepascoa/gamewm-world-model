@@ -100,3 +100,16 @@ command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
 3. Long-running work: detached (`setsid nohup`) on the laptop; report logs/paths, never block.
 4. Never expose public quick tunnels; use named Cloudflare tunnels / R2 for transfers.
 
+
+## Training-run dashboard standard (MANDATORY)
+
+Every training run MUST write dashboard-readable media artifacts, at least every 500 steps, into its
+run directory (`<out>/samples/`), regardless of framework/architecture:
+- **3 s GT|model comparison videos** (GT actions, side-by-side, H.264, browser-playable):
+  `compare_step<NNNNNNN>_ctx<N>_3s.mp4`
+- **model-only 3 s rollout videos**: `long_<NNNNNNN>_ctx<N>_3s.mp4`
+- **PNG frame grids/montages** (GT|model): `step<NNNNNNN>_ctx<N>_3s_grid.png`
+- **metrics rows**: one-step PSNR h1–h4 + closed-loop rollout PSNR at every checkpoint interval in
+  `metrics.csv`; `config.yaml`, `log.csv`, `runtime.json` must exist so the dashboard can list the run.
+- Dashboard must never show a run without videos/images. "It trains but has no videos" is a bug, not
+  an acceptable state. Existing runs from before this standard are exempt only if clearly labelled.
