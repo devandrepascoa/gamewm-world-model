@@ -96,7 +96,9 @@ free-running stays ~0.095. This is the gap the long-horizon (116-frame/depth-24)
 - dashboard galleries capped and uniformly sampled (first/middle/last included):
   **10 long-rollout videos, 10 step-preview videos, 20 timeline photos**; helper moved above `main()`.
   macOS GPU util comes from a sudo `powermetrics` probe (root-owned `/var/run/gamewm/gpu.json`,
-  status live/stale/missing, unavailable counters shown as `—`).
+  0755 dir / 0644 sample, status live/stale/missing/error, stale samples clear the value and are
+  excluded from history, unavailable counters shown as `—`). `scripts/mac_dashboard.sh` is a
+  single-command supervisor (one sudo prompt, auto-picks a free local port, Ctrl-C stops both).
 - `.gitignore` bare `data/` was hiding `src/gamewm/data/` — anchored to `/data/`; the whole
   `gamewm.data` subpackage (`__init__`, `action_bank`, `dataset`, `download`, `preprocess`)
   is now tracked and verified importable from a clean clone (commit `c500b1f`).

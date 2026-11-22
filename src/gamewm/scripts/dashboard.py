@@ -52,7 +52,8 @@ def downsample(series, n=MAX_POINTS):
 def _macos_gpu_info():
     """Read the root-owned JSON written by scripts/gpu_probe_macos.sh (macOS only).
 
-    Status is one of: live / stale / missing / error.  Unavailable counters are None.
+    Status: live / stale / missing / error.  Age comes from the sample timestamp
+    (falling back to file mtime); stale samples never surface a util value.
     """
     import os
     import sys
@@ -61,16 +62,35 @@ def _macos_gpu_info():
     path = os.environ.get("GAMEWM_GPU_JSON", "/var/run/gamewm/gpu.json")
     out = {"source": "macos-probe", "mem_used": None, "mem_total": None, "temp": None,
            "util": None, "status": "missing", "age": None}
+
+    def mtime_age():
+        try:
+            return round(time.time() - os.path.getmtime(path), 1)
+        except Exception:
+            return None
+
     try:
-        age = time.time() - os.path.getmtime(path)
+        raw = open(path).read()
     except Exception:
-        return out
-    out["age"] = round(age, 1)
-    try:
-        data = json.loads(open(path).read())
-    except Exception:
+        age = mtime_age()
+        if age is None:
+            return out
+        out["age"] = age
         out["status"] = "stale" if age > 6 else "missing"
         return out
+    try:
+        data = json.loads(raw)
+    except Exception:
+        out["status"] = "error"
+        out["error"] = "bad json"
+        out["age"] = mtime_age()
+        return out
+    ts = data.get("ts")
+    try:
+        age = round(time.time() - float(ts), 1)
+    except Exception:
+        age = mtime_age()
+    out["age"] = age
     if data.get("error"):
         out["status"] = "error"
         out["error"] = str(data.get("error"))
@@ -80,7 +100,7 @@ def _macos_gpu_info():
         out["status"] = "error"
         out["error"] = "invalid sample"
         return out
-    if age <= 6:
+    if age is not None and age <= 6:
         out["util"] = int(round(float(util)))
         out["status"] = "live"
     else:
