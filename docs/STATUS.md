@@ -31,6 +31,17 @@ lr 2e-4 cosine, eval every 2 500. **Pinned 30k EMA at `data/ckpt/l1_clean60k_kee
 
 Run continues toward 60k; the 30k checkpoint is the pinned decision point.
 
+### Latest trajectory (clean60k)
+
+| step | val dB | test dB | roll5 h4 | h20 |
+|---|---|---|---|---|
+| 40 000 | 24.10 | 23.46 | 24.35 | 16.69 |
+| 42 500 | 24.32 | 23.49 | 24.35 | 16.63 |
+
+- render ~40k: PSNR 26.92, SSIM 0.916, LPIPS 0.030, grad 0.868
+- control ~42k: JUMP **84.6%** ✅, LEFT/RIGHT **0.0%**, dx R +2.27 (exp 29.1)
+- drift ~43k: late free **0.0951** (target 0.0875), free/reset **5.99×** (target 1.5), gain CI > 0
+
 ## Fixed-evaluator render reference (12 fixed clips, 5.8 s span)
 
 Evaluator: unit-range PSNR, LPIPS on [-1,1], shared free/reset noise, CPU-generated fixed noise,
