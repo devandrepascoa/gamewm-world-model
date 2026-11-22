@@ -1,4 +1,4 @@
-"""Entry point: ``python -m gamewm.train --config configs/base32.yaml``."""
+"""Entry point: ``python -m gamewm.train --config configs/supertux.yaml``."""
 
 import argparse
 
@@ -9,7 +9,7 @@ from gamewm.train.loop import train
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/base32.yaml")
+    ap.add_argument("--config", default="configs/supertux.yaml")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--batch-size", type=int, default=None)
