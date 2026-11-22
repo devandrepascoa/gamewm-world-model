@@ -143,7 +143,7 @@ class EDMUNet(nn.Module):
     def forward(self, x, sigma, act_ids):
         c = self.cond(sigma, act_ids)
         h = self.in_conv(x)
-        skips = []
+        skips = [h]
         for i, d in enumerate(self.downs):
             h, hd = d(h, c)
             if i < len(self.downs) - 1:

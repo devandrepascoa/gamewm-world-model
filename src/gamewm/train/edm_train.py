@@ -163,7 +163,7 @@ def main():
         for m in range(args.accum):
             comp = COMPS[(step + m) % len(COMPS)]
             xs, acts = get_micro_batch(tr_f, tr_a, bank, comp, rng)
-            x = to_tensor(pad_np(xs))  # (B, 5, 3, H, W)
+            x = to_tensor(pad_np(xs)).to(dev)  # (B, 5, 3, H, W)
             hist = x[:, :4].reshape(len(x), 12, SIZE[0], SIZE[1])
             tgt = x[:, 4]
             acts = torch.from_numpy(acts).to(dev)
