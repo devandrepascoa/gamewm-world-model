@@ -8,11 +8,13 @@ import glob
 import json
 import math
 import os
+import pathlib
 import sys
 import time
 
 import numpy as np
 import torch
+import yaml
 import torch.nn.functional as F
 
 sys.path.insert(0, os.environ.get("GAMEWM_SRC", "src"))
@@ -140,6 +142,7 @@ def main():
     ap.add_argument("--ckpt-every", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     dev = torch.device("cuda")
@@ -154,11 +157,40 @@ def main():
     ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
     scaler = torch.cuda.amp.GradScaler()
     os.makedirs(args.out, exist_ok=True)
+    (pathlib.Path(args.out) / "config.yaml").write_text(yaml.safe_dump(vars(args)))
+    log_path = pathlib.Path(args.out) / "log.csv"
+    metrics_path = pathlib.Path(args.out) / "metrics.csv"
+    log_cols = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema"]
+    met_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
+                "val_h1", "val_h2", "val_h3", "val_h4", "test_h1", "test_h2",
+                "test_h3", "test_h4", "eval_steps", "roll5_h4", "roll5_h4_repeat",
+                "roll5_h8", "roll5_h8_repeat", "roll5_h12", "roll5_h12_repeat",
+                "roll5_h16", "roll5_h16_repeat", "roll5_h20", "roll5_h20_repeat"]
+    start_step = 0
+    if args.resume and (pathlib.Path(args.out) / "last.pt").exists():
+        ck = torch.load(pathlib.Path(args.out) / "last.pt", map_location="cpu", weights_only=False)
+        ema = ck.get("ema") or ck
+        model.load_state_dict(ema)
+        start_step = int(ck.get("step", 0))
+        print("resume from step", start_step, flush=True)
+    if log_path.exists() and start_step:
+        log_f = open(log_path, "a", newline="")
+    else:
+        log_f = open(log_path, "w", newline="")
+        import csv as _csv
+        _csv.writer(log_f).writerow(log_cols)
+        log_f.flush()
+    if not metrics_path.exists():
+        import csv as _csv
+        with open(metrics_path, "w", newline="") as mf:
+            _csv.writer(mf).writerow(met_cols)
+    import csv as _csv
+    log_w = _csv.writer(log_f)
     steps = 10 if args.smoke else args.steps
     t0 = time.time()
     run = 0.0
     model.train()
-    for step in range(1, steps + 1):
+    for step in range(start_step + 1, steps + 1):
         opt.zero_grad(set_to_none=True)
         for m in range(args.accum):
             comp = COMPS[(step + m) % len(COMPS)]
@@ -200,9 +232,20 @@ def main():
                 else:
                     ema[k] = v.detach().clone()
         if step % args.log_every == 0 or step == steps:
-            print("step %5d | loss %.5f | %.3fs/opt-step" %
-                  (step, run / (args.log_every * args.accum) if step > args.log_every else run / (step * args.accum),
-                   (time.time() - t0) / max(1, args.log_every if step > args.log_every else step)), flush=True)
+            n_it = args.log_every if step > args.log_every else step
+            loss_avg = run / max(1, n_it * args.accum)
+            s_per = (time.time() - t0) / max(1, n_it)
+            print("step %5d | loss %.5f | %.3fs/opt-step" % (step, loss_avg, s_per), flush=True)
+            log_w.writerow([step, "%.6f" % loss_avg, "%.2e" % args.lr, "%.4f" % s_per,
+                            "0", "%.1f" % (torch.cuda.max_memory_allocated() / 1e6), "%.6f" % loss_avg])
+            log_f.flush()
+            try:
+                (pathlib.Path(args.out) / "runtime.json").write_text(json.dumps({
+                    "step": step, "ts": time.time(), "s_per_step": s_per,
+                    "mem_used_mb": int(torch.cuda.max_memory_allocated() / 1e6),
+                    "mem_driver_mb": int(torch.cuda.max_memory_reserved() / 1e6)}))
+            except Exception:
+                pass
             run = 0.0
             t0 = time.time()
         if step % args.ckpt_every == 0:
