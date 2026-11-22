@@ -113,16 +113,37 @@ def _atomic_write_csv_rows(path, rows):
 
 
 def _trim_csv_to_step(path, max_step):
-    """Drop rows with step > max_step using an atomic rewrite (never truncate)."""
+    """Drop rows with step > max_step using an atomic rewrite (never truncate).
+
+    Robust to an interrupted append: a trailing record with the wrong field count
+    (e.g. a lone ``1000`` fragment from a half-written row, with or without a
+    trailing newline) is discarded before any step comparison. Interior malformed
+    or unparseable rows are dropped as well; complete rows <= max_step are kept.
+    """
     path = Path(path)
     if not path.exists():
         return
-    with path.open() as fh:
+    with path.open(newline="") as fh:
         rows = list(csv.reader(fh))
     if not rows:
         return
-    keep = [r for r in rows[1:] if r and int(float(r[0])) <= max_step]
-    _atomic_write_csv_rows(path, [rows[0]] + keep)
+    header = rows[0]
+    n_fields = len(header)
+    data = rows[1:]
+    # drop trailing incomplete/blank records produced by an interrupted append
+    while data and len(data[-1]) != n_fields:
+        data.pop()
+    keep = []
+    for r in data:
+        if not r or len(r) != n_fields:
+            continue
+        try:
+            step = int(float(r[0]))
+        except (TypeError, ValueError):
+            continue
+        if step <= max_step:
+            keep.append(r)
+    _atomic_write_csv_rows(path, [header] + keep)
 
 
 def _periodic_test_due(step, end_step, test_every, will_eval):

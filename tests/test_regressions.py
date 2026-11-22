@@ -441,3 +441,61 @@ def test_no_dead_duplicate_dataset_len():
     src = Path("src/gamewm/data/dataset.py").read_text()
     class_block = src[src.index("class WindowDataset"):src.index("class WeightedWindowSampler")]
     assert len(re.findall(r"def __len__", class_block)) == 1
+
+
+def _write_rows(path, rows, final_newline=True):
+    lines = [",".join(str(x) for x in r) for r in rows]
+    text = "\n".join(lines) + ("\n" if final_newline else "")
+    path.write_text(text)
+
+
+def test_trim_drops_interrupted_trailing_fragment(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "metrics.csv"
+    header = ["step", "val_psnr", "test_psnr"]
+    rows = [header] + [[s, 1.0, 2.0] for s in range(1000, 10000, 1000)]
+    _write_rows(path, rows)
+    with path.open("a") as fh:
+        fh.write("10000")  # half-written next row, no newline
+    _trim_csv_to_step(path, 9000)
+    out = list(csv.reader(path.open()))
+    assert out[0] == header
+    assert [int(r[0]) for r in out[1:]] == [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
+    assert all(len(r) == 3 for r in out)
+
+
+def test_trim_handles_final_line_without_newline(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "test_metrics.csv"
+    header = ["step", "test_psnr", "test_h1"]
+    _write_rows(path, [header, [1000, 9.0, 9.1]], final_newline=False)
+    _trim_csv_to_step(path, 2000)
+    out = list(csv.reader(path.open()))
+    assert out[0] == header and out[1][0] == "1000"
+
+
+def test_trim_keeps_complete_boundary_row_and_drops_after(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "log.csv"
+    header = ["step", "loss", "lr"]
+    rows = [header] + [[s, 0.5, 1e-4] for s in range(1000, 11000, 1000)]
+    _write_rows(path, rows)
+    _trim_csv_to_step(path, 9000)
+    out = list(csv.reader(path.open()))
+    assert [int(r[0]) for r in out[1:]] == [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
+    assert out[-1][0] == "9000"  # boundary row kept
+
+
+def test_trim_is_idempotent(tmp_path):
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "metrics.csv"
+    header = ["step", "v"]
+    rows = [header] + [[s, s] for s in range(1000, 6000, 1000)]
+    _write_rows(path, rows)
+    _trim_csv_to_step(path, 3000)
+    first = path.read_bytes()
+    _trim_csv_to_step(path, 3000)
+    assert path.read_bytes() == first
