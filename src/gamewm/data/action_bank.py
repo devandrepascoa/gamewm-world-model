@@ -18,7 +18,14 @@ BRANCHES = (
     ("noop", 0b000000),
 )
 _MASK = dict(BRANCHES)
-_MANIFEST_SUFFIXES = (".json", "_distinct.json", ".frozen.json")
+_MANIFEST_SUFFIXES = (".frozen.json", ".json", "_distinct.json")
+
+
+def sidecar_candidates(path):
+    """Actual writer path first: audit writes `<bank>.npz.frozen.json`."""
+    p = Path(path)
+    return [Path(str(p) + ".frozen.json"), Path(str(p) + ".json"),
+            p.with_name(p.stem + "_distinct.json")]
 _PAIR_CYCLE = (("left", "right"), ("left", "right"), ("jump", "noop"))
 
 
@@ -53,8 +60,7 @@ class ActionBankDataset:
         if groups.shape[0] != self.n_states:
             raise ValueError("audit_group is not aligned to the bank rows")
         # sidecar manifest integrity (if one is present)
-        for suffix in _MANIFEST_SUFFIXES:
-            mp = path.with_name(path.stem + suffix)
+        for mp in sidecar_candidates(path):
             if not mp.exists():
                 continue
             man = json.loads(mp.read_text())
@@ -86,6 +92,7 @@ class ActionBankDataset:
         self.win = self.C + self.T
         self.rng = np.random.default_rng(seed)
         self.last_matched = []
+        self._pair_idx = 0   # persists across sample_matched calls
 
     def __len__(self):
         return len(self.items)
@@ -129,10 +136,10 @@ class ActionBankDataset:
         imgs, acts = [], []
         self.last_matched = []
         k = 0
-        pair_idx = 0
         while k < n:
-            tags = cycle[pair_idx % len(cycle)]
-            pair_idx += 1
+            tags = cycle[self._pair_idx % len(cycle)]
+            pair_idx = self._pair_idx
+            self._pair_idx += 1
             state = int(self.train_ids[int(self.rng.integers(len(self.train_ids)))])
             name0 = tags[0]
             n_full = int(self.ctx[state].shape[0]) + int(self.branches[name0][0][state].shape[0])

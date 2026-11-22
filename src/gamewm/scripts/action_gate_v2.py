@@ -152,17 +152,35 @@ def run_counterfactual(model, ctx, cfg, dev, steps, seeds=(1, 2, 3, 4), chunks=1
     return out
 
 
-def _median_ci(rows, key_model, key_real, n_boot=1000, seed=0):
-    by_group = {}
+def _group_ratios(rows, key_model, key_real):
+    out = {}
     for r in rows:
-        ratio, _ = _median_ratio([(r._meta.get(key_model), r._meta.get(key_real))])
-        if ratio > 0:
-            by_group.setdefault(r.group, []).append(ratio)
-    vals = np.array([np.mean(v) for v in by_group.values()], float) if by_group else np.array([])
-    if len(vals) == 0:
+        m, rv = r._meta.get(key_model), r._meta.get(key_real)
+        try:
+            m, rv = float(m), float(rv)
+        except Exception:
+            continue
+        if np.isfinite(m) and np.isfinite(rv) and abs(rv) > 1e-6:
+            out.setdefault(r.group, []).append(abs(m) / abs(rv))
+    return list(out.values())
+
+
+def ratio_ci(per_group_ratios, n_boot=1000, seed=0):
+    """95% CI of the MEDIAN ratio across groups; zero ratios are kept.
+
+    Ratios are per-group lists; undefined ratios are ignored. The CI is the
+    distribution of the resampled MEDIAN (not a mean), so a skewed set like
+    [0, 0, 1] has median 0 and a CI consistent with 0.
+    """
+    groups = [np.asarray(v, float) for v in per_group_ratios
+              if len(np.asarray(v, float))]
+    if not groups:
         return [float("nan"), float("nan")]
+    med = float(np.median([np.median(g) for g in groups]))
     rng = np.random.default_rng(seed)
-    boots = [rng.choice(vals, len(vals), replace=True).mean() for _ in range(n_boot)]
+    vals = np.array([np.median(g) for g in groups], float)
+    boots = [np.median(rng.choice(vals, len(vals), replace=True))
+             for _ in range(n_boot)]
     return [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))]
 
 
@@ -263,10 +281,10 @@ def main():
            "overlap_groups": sorted(excl), "train_states": n_train,
            "gate_status": "UNEVALUATED", "rows": []}
     if pc["status"] != "OK":
-        res["reason"] = "positive control not OK: " + pc.get("reason", "")
-        out.with_suffix(".json").write_text(json.dumps(res, indent=1))
-        out.write_text(f"# Action gate v2\n\n- **UNEVALUATED**: {res['reason']}\n")
-        print(res["reason"])
+        write_unevaluated("positive control not OK: " + pc.get("reason", ""),
+                          {"cohort_groups": manifest["cohort_groups"],
+                           "overlap_groups": sorted(excl),
+                           "audit": manifest["audit"]})
         return
 
     dev = require_accelerator("action_gate_v2")
@@ -384,17 +402,20 @@ def main():
             reasons.append(f"LEFT/RIGHT joint accuracy {lr_acc['accuracy']:.1%} < 80%")
         if jp_acc["accuracy"] < 0.8:
             reasons.append(f"JUMP joint accuracy {jp_acc['accuracy']:.1%} < 80%")
-        decision = {"status": "EVALUATED", "pass": bool(lr_pass and jp_pass),
-                    "reason": "; ".join(reasons),
+        _pass = bool(lr_pass and jp_pass)
+        decision = {"status": "EVALUATED" if _pass else "UNEVALUATED",
+                    "pass": _pass,
+                    "reason": "; ".join(reasons) if reasons else
+                    ("all floors and accuracies met" if _pass else "floor missed"),
                     "probes": {"left_right": {**lr_acc,
                                               "left_median_ratio": left_med,
                                               "right_median_ratio": right_med,
-                                              "left_ratio_ci": _median_ci(lr_meas, "left_model", "left_real"),
-                                              "right_ratio_ci": _median_ci(lr_meas, "right_model", "right_real"),
+                                              "left_ratio_ci": ratio_ci(_group_ratios(lr_meas, "left_model", "left_real")),
+                                              "right_ratio_ci": ratio_ci(_group_ratios(lr_meas, "right_model", "right_real")),
                                               "tracking_fail": track["lr"]["fail"]},
                                "jump_noop": {**jp_acc,
                                              "median_excursion_ratio": jump_med,
-                                             "median_ratio_ci": _median_ci(jp_meas, "jump_delta_model", "jump_delta_real"),
+                                             "median_ratio_ci": ratio_ci(_group_ratios(jp_meas, "jump_delta_model", "jump_delta_real")),
                                              "tracking_fail": track["jump"]["fail"]}}}
     res.update({"gate_status": decision["status"], "decision": decision,
                 "used_row_ids": [r.state_id for r in rows],

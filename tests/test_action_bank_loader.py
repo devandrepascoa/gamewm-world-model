@@ -73,7 +73,7 @@ def test_fail_closed_on_missing_audit_group(tmp_path):
 
 def test_fail_closed_on_manifest_sha_mismatch(tmp_path):
     p = save(tmp_path, make_bank())
-    (tmp_path / "bank.json").write_text(json.dumps({"sha256": "0" * 64}))
+    (tmp_path / "bank.npz.frozen.json").write_text(json.dumps({"sha256": "0" * 64}))
     with pytest.raises(ValueError, match="sha256"):
         ActionBankDataset(str(p))
 
@@ -82,7 +82,7 @@ def test_matching_manifest_passes(tmp_path):
     import hashlib
     p = save(tmp_path, make_bank())
     sha = hashlib.sha256(p.read_bytes()).hexdigest()
-    (tmp_path / "bank.json").write_text(json.dumps({"sha256": sha}))
+    (tmp_path / "bank.npz.frozen.json").write_text(json.dumps({"sha256": sha}))
     ds = ActionBankDataset(str(p))
     assert len(ds.train_ids) > 0
 

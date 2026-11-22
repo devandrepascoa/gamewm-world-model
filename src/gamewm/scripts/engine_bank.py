@@ -174,7 +174,9 @@ def branch_onsets(masks, states, avail, K, nframes):
             return None
         onsets[tag] = b
     onsets["noop"] = fork
-    if max(onsets.values()) - min(onsets.values()) > 2:
+    # STRICT FORK: every branch must start on the exact same frame as the shared
+    # pre-fork context; any skew means the common fork state is unverified.
+    if max(onsets.values()) - min(onsets.values()) != 0:
         return None
     expected = {"left": MASK["left"], "right": MASK["right"],
                 "jump": MASK["jump"], "noop": MASK["noop"]}
@@ -191,6 +193,17 @@ def branch_onsets(masks, states, avail, K, nframes):
             return None
         win = states[tag][o:o + 30]
         if len(win) < 5 or not np.isfinite(win).all():
+            return None
+    # fork-state agreement across branches (x, y, vx, on_ground) BEFORE the fork
+    o = onsets["left"]
+    base = states["left"][o - 1]
+    for tag in BRANCHES:
+        st = states[tag][o - 1]
+        if abs(float(st[0] - base[0])) > 1.0 or abs(float(st[1] - base[1])) > 1.0:
+            return None
+        if abs(float(st[2] - base[2])) > 1.0:
+            return None
+        if float(st[4]) != float(base[4]):
             return None
     return onsets
 
@@ -398,6 +411,8 @@ def _write_unevaluated(args, res, reason):
     res["reason"] = reason
     op = Path(args.out)
     op.parent.mkdir(parents=True, exist_ok=True)
+    for _k in ("gate_status", "decision", "gates"):
+        res.pop(_k, None)
     op.with_suffix(".json").write_text(json.dumps(res, indent=1))
     lines = ["# Engine same-state control gate (DEPRECATED / DIAGNOSTIC ONLY)", "",
              "- accuracy-only output; NOT certification. Use "
@@ -503,6 +518,8 @@ def score(args):
                 "states": len(rows)})
     op = Path(args.out)
     op.parent.mkdir(parents=True, exist_ok=True)
+    for _k in ("gate_status", "decision", "gates"):
+        res.pop(_k, None)
     op.with_suffix(".json").write_text(json.dumps(res, indent=1))
     lines = ["# Engine same-state control gate (DEPRECATED / DIAGNOSTIC ONLY)", "",
              "- accuracy-only output; NOT certification. Use "

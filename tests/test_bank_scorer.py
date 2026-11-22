@@ -807,16 +807,20 @@ def _mk_states(tags, nframes):
     return out
 
 
-def test_branch_onsets_uses_each_branch_own_onset():
+def test_branch_onsets_requires_aligned_fork_onsets():
     from gamewm.scripts.engine_bank import branch_onsets
     n = 130
+    # aligned fork: every branch starts on the same frame after the pause
     masks, avail = _mk_masks(("left", "right", "jump", "noop"), n,
-                             [("left", 1, 60), ("right", 2, 61), ("jump", 4, 60)])
+                             [("left", 1, 60), ("right", 2, 60), ("jump", 4, 60)])
     states = _mk_states(("left", "right", "jump", "noop"), n)
     onsets = branch_onsets(masks, states, avail, 60, n)
     assert onsets is not None
-    assert onsets["right"] == 61  # stored/sliced at ITS own onset, not common b
-    assert onsets["left"] == 60 and onsets["jump"] == 60
+    assert onsets["left"] == onsets["right"] == onsets["jump"] == onsets["noop"]
+    # strict fork: RIGHT61 vs others 60 is skew -> reject
+    masks, avail = _mk_masks(("left", "right", "jump", "noop"), n,
+                             [("left", 1, 60), ("right", 2, 61), ("jump", 4, 60)])
+    assert branch_onsets(masks, states, avail, 60, n) is None
 
 
 def test_branch_onsets_rejects_missing_tick():
@@ -1213,3 +1217,63 @@ def test_counterfactual_real_sampler_path_cpu_toy_model():
         for cname in ("gt_context", "generated_context"):
             for label in ("swap_lr", "zero"):
                 assert "rgb_mse" in entry[cname][label]
+
+
+def test_ratio_ci_keeps_zeros_and_bootstraps_median():
+    from gamewm.scripts.action_gate_v2 import ratio_ci
+    ci = ratio_ci([[0.0, 0.0, 1.0]])
+    assert ci[0] <= 0.0 <= ci[1], ci
+    assert not (ci[0] == 1.0 and ci[1] == 1.0), ci
+
+
+def test_gate_pc_failure_writes_manifest(tmp_path):
+    import subprocess, sys as _sys, json
+    bank = _synthetic_bank(n_states=58)
+    p = _save(tmp_path, bank, "b.npz")
+    out = tmp_path / "gate.md"
+    subprocess.run([_sys.executable, "-m", "gamewm.scripts.action_gate_v2",
+                    "--bank", str(p), "--ckpt", "x.pt", "--allow-overlap",
+                    "--out", str(out)], capture_output=True, text=True,
+                   env={**os.environ, "PYTHONPATH": str(SRC),
+                        "GAMEWM_ALLOW_CPU": "1"}, cwd=str(tmp_path))
+    man = json.loads((tmp_path / "gate.json.manifest.json").read_text())
+    assert man.get("gate_status") == "UNEVALUATED"
+
+
+def test_loader_reads_writer_sidecar_path(tmp_path):
+    import hashlib
+    bank = _synthetic_bank(n_states=12)
+    p = _save(tmp_path, bank, "bank.npz")
+    bad = tmp_path / "bank.npz.frozen.json"
+    bad.write_text(json.dumps({"sha256": "0" * 64}))
+    with pytest.raises(ValueError, match="sha256"):
+        from gamewm.data.action_bank import ActionBankDataset
+        ActionBankDataset(str(p))
+    sha = hashlib.sha256(p.read_bytes()).hexdigest()
+    bad.write_text(json.dumps({"sha256": sha}))
+    ds = ActionBankDataset(str(p))
+    assert ds.train_ids
+
+
+def test_loader_pair_cycle_persists_across_calls(tmp_path):
+    from gamewm.data.action_bank import ActionBankDataset
+    p = _save(tmp_path, _synthetic_bank(n_states=12))
+    ds = ActionBankDataset(str(p), seed=1)
+    ds.sample_matched(2, return_meta=True)
+    ds.sample_matched(2, return_meta=True)
+    _, _, meta3 = ds.sample_matched(2, return_meta=True)
+    assert [m["branch"] for m in meta3] == ["jump", "noop"], meta3
+
+
+def test_branch_onsets_rejects_skew_and_fork_state_mismatch():
+    from gamewm.scripts.engine_bank import branch_onsets
+    n = 130
+    masks, avail = _mk_masks(("left", "right", "jump", "noop"), n,
+                             [("left", 1, 60), ("right", 2, 61), ("jump", 4, 60)])
+    states = _mk_states(("left", "right", "jump", "noop"), n)
+    assert branch_onsets(masks, states, avail, 60, n) is None  # skew now rejected
+    masks, avail = _mk_masks(("left", "right", "jump", "noop"), n,
+                             [("left", 1, 60), ("right", 2, 60), ("jump", 4, 60)])
+    states = _mk_states(("left", "right", "jump", "noop"), n)
+    states["right"][59, 0] += 5.0  # fork-state disagreement at o-1
+    assert branch_onsets(masks, states, avail, 60, n) is None
