@@ -1,0 +1,397 @@
+"""Same-observable action-control measurement for the engine bank.
+
+The old gate graded the model with whole-image shift: JUMP was selected by the
+player's world-y excursion but scored by net vertical camera/image shift, and
+LEFT/RIGHT compared background scroll against the player's telemetry world
+displacement.  Camera motion and player motion are different observables, so the
+gate was invalid (real engine footage failed its own rule).
+
+This module measures a *player* observable with one algorithm applied
+identically to real engine branch frames and to model rollouts:
+
+* camera shift is estimated per frame pair by phase correlation and reported as
+  a DIAGNOSTIC only;
+* the player is localised by residual motion after camera compensation
+  (motion-energy centroid), which is what a player-tracking gate should use;
+* the observable is the camera-compensated player centroid trajectory:
+    world_dx  = x_end - x_start  (horizontal control)
+    peak_up   = max(0, y_start - min(y))  (jump control)
+
+Positive control: on the stored REAL branch frames the tracker must agree with
+engine telemetry (direction and amplitude) for the eligible states, and SHUFFLED
+action labels must fail.  If it does not, or fewer than 50 distinct groups are
+eligible, the probe is UNEVALUATED -- never a pass/fail.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, asdict
+
+import cv2
+import numpy as np
+
+BRANCHES = ("left", "right", "jump", "noop")
+MASKS = {"left": 1, "right": 2, "jump": 4, "noop": 0}
+MIN_Eligible_GROUPS = 50
+MIN_COVERAGE = 0.60          # fraction of frame pairs with a valid player centroid
+MIN_PLAYER_PX = 0.75         # tracked player must move at least this much (image px)
+MAX_AMPLITUDE_RATIO = 4.0    # tracker vs telemetry amplitude sanity bound
+MIN_AMPLITUDE_RATIO = 0.25
+
+
+def _gray(frames):
+    return [cv2.cvtColor(np.asarray(f, np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+            for f in frames]
+
+
+def camera_shift(frames):
+    """Cumulative background shift per frame (diagnostic only).
+
+    Returns {'dx': (n,), 'dy': (n,), 'total_dx': float, 'total_dy': float}.
+    Positive dx means image content moved right between frames.
+    """
+    gs = _gray(frames)
+    n = len(gs)
+    dx = np.zeros(n, np.float32)
+    dy = np.zeros(n, np.float32)
+    if n < 2:
+        return {"dx": dx, "dy": dy, "total_dx": 0.0, "total_dy": 0.0}
+    h, w = gs[0].shape
+    win = cv2.createHanningWindow((w, h), cv2.CV_32F)
+    # Camera estimate uses BORDER bands only: the player moves near the centre,
+    # which would otherwise bias the global phase correlation.
+    mask = np.zeros((h, w), np.float32)
+    band = max(6, h // 5)
+    mask[:band, :] = 1.0
+    mask[-band:, :] = 1.0
+    mask[:, :band] = 1.0
+    mask[:, -band:] = 1.0
+    cx = cy = 0.0
+    for i in range(1, n):
+        a = (gs[i - 1] - gs[i - 1].mean()) * mask
+        b = (gs[i] - gs[i].mean()) * mask
+        (sx, sy), _ = cv2.phaseCorrelate(a, b, win)
+        # shift reported is that of image i relative to i-1
+        cx += sx
+        cy += sy
+        dx[i] = cx
+        dy[i] = cy
+    return {"dx": dx, "dy": dy, "total_dx": float(cx), "total_dy": float(cy)}
+
+
+def _align(prev, sx, sy):
+    """Warp previous frame by the measured background shift."""
+    h, w = prev.shape
+    m = np.float32([[1, 0, sx], [0, 1, sy]])
+    return cv2.warpAffine(prev, m, (w, h))
+
+
+def motion_track(frames):
+    """Track the moving player in image space, compensating camera motion.
+
+    Returns a dict with per-frame centroids (NaN where unavailable), coverage,
+    and the camera-compensated trajectory used by the gate.
+    """
+    gs = _gray(frames)
+    n = len(gs)
+    cam = camera_shift(frames)
+    xs = np.full(n, np.nan, np.float32)
+    ys = np.full(n, np.nan, np.float32)
+    mass = np.zeros(n, np.float32)
+    if n < 2:
+        return {"xs": xs, "ys": ys, "mass": mass, "coverage": 0.0, "camera": cam,
+                "wx": xs.copy(), "wy": ys.copy(), "valid": False}
+    xs[0] = None
+    for i in range(1, n):
+        aligned = _align(gs[i - 1], cam["dx"][i] - cam["dx"][i - 1],
+                         cam["dy"][i] - cam["dy"][i - 1])
+        diff = np.abs(gs[i] - aligned)
+        diff = cv2.GaussianBlur(diff, (3, 3), 0)
+        peak = float(diff.max())
+        if peak < 2.0:
+            continue
+        th = max(3.0, float(np.percentile(diff, 99.0)) * 0.35)
+        mask = diff > th
+        area = int(mask.sum())
+        mass[i] = area
+        yy, xx = np.mgrid[0:gs[i].shape[0], 0:gs[i].shape[1]]
+        if area < 4 or area > 600:
+            # slow/small motion fallback: use the single strongest residual pixel
+            if peak < 6.0:
+                continue
+            j = int(np.argmax(diff))
+            xs[i] = float(j % gs[i].shape[1])
+            ys[i] = float(j // gs[i].shape[1])
+            mass[i] = 1
+            continue
+        wgt = diff * mask
+        xs[i] = float((wgt * xx).sum() / wgt.sum())
+        ys[i] = float((wgt * yy).sum() / wgt.sum())
+    good = np.isfinite(xs) & np.isfinite(ys)
+    coverage = float(good.mean()) if n else 0.0
+    wx = xs + cam["dx"]
+    wy = ys + cam["dy"]
+    return {"xs": xs, "ys": ys, "mass": mass, "coverage": coverage, "camera": cam,
+            "wx": wx, "wy": wy, "valid": bool(coverage >= MIN_COVERAGE and good.sum() >= 5)}
+
+
+def player_metrics(frames):
+    """Camera-compensated player observable for one branch clip."""
+    tr = motion_track(frames)
+    out = {"coverage": tr["coverage"], "valid": tr["valid"],
+           "camera_dx": tr["camera"]["total_dx"],
+           "camera_dy": tr["camera"]["total_dy"],
+           "world_dx": float("nan"), "peak_up": float("nan")}
+    if not tr["valid"]:
+        return out
+    wx, wy = tr["wx"], tr["wy"]
+    idx = np.where(np.isfinite(wx) & np.isfinite(wy))[0]
+    if len(idx) < 5:
+        return out
+    traj_x = np.interp(np.arange(idx[0], idx[-1] + 1), idx, wx[idx])
+    traj_y = np.interp(np.arange(idx[0], idx[-1] + 1), idx, wy[idx])
+    out["world_dx"] = float(traj_x[-1] - traj_x[0])
+    out["peak_up"] = float(max(0.0, traj_y[0] - np.min(traj_y)))
+    return out
+
+
+@dataclass
+class StateObs:
+    state_id: int
+    group: int
+    gt_dx_left: float
+    gt_dx_right: float
+    gt_jump: float
+    gt_noop: float
+    scale: float
+    real: dict
+    eligible_lr: bool = False
+    eligible_jump: bool = False
+    lr_correct: object = None
+    jump_correct: object = None
+
+
+def _telemetry_eligibility(gt_dx_left, gt_dx_right, gt_jump, gt_noop):
+    lr = bool(gt_dx_left < -64.0 and gt_dx_right > 64.0)
+    jp = bool(gt_jump > 25.0 and gt_noop < 12.0)
+    return lr, jp
+
+
+def _lr_ok(obs_left, obs_right, gt_dx_left, gt_dx_right, scale):
+    if not (obs_left["valid"] and obs_right["valid"]):
+        return None
+    exp_l = abs(gt_dx_left) * scale
+    exp_r = abs(gt_dx_right) * scale
+    if exp_l < MIN_PLAYER_PX or exp_r < MIN_PLAYER_PX:
+        return None
+    if np.sign(obs_left["world_dx"]) != np.sign(gt_dx_left):
+        return False
+    if np.sign(obs_right["world_dx"]) != np.sign(gt_dx_right):
+        return False
+    if abs(obs_left["world_dx"]) < MIN_AMPLITUDE_RATIO * exp_l:
+        return False
+    if abs(obs_right["world_dx"]) < MIN_AMPLITUDE_RATIO * exp_r:
+        return False
+    if abs(obs_left["world_dx"]) > MAX_AMPLITUDE_RATIO * exp_l:
+        return False
+    if abs(obs_right["world_dx"]) > MAX_AMPLITUDE_RATIO * exp_r:
+        return False
+    return True
+
+
+def _jump_ok(obs_jump, obs_noop, gt_jump, gt_noop, scale):
+    if not (obs_jump["valid"] and obs_noop["valid"]):
+        return None
+    exp = gt_jump * scale
+    if exp < MIN_PLAYER_PX:
+        return None
+    delta = obs_jump["peak_up"] - obs_noop["peak_up"]
+    if delta < MIN_AMPLITUDE_RATIO * exp:
+        return False
+    if obs_noop["peak_up"] > 0.5 * exp:
+        return False
+    return True
+
+
+def real_observables(bank):
+    """Compute real-branch observables for every stored state (CPU only).
+
+    Returns (list[StateObs], groups array, meta dict).  `audit_group` from a
+    distinct bank is used when present, otherwise rows are their own group.
+    """
+    n = int(bank["ctx"].shape[0])
+    meta_raw = bank["meta"] if "meta" in bank.files else None
+    meta = json.loads(str(meta_raw)) if meta_raw is not None else {}
+    scale = float(meta.get("px_per_unit", 0.15))
+    groups = np.asarray(bank["audit_group"], np.int64) if "audit_group" in bank.files \
+        else np.arange(n, dtype=np.int64)
+    out = []
+    for i in range(n):
+        real = {tag: player_metrics(bank[f"frames_{tag}"][i]) for tag in BRANCHES}
+        gt_l = float(bank["gt_dx_left"][i])
+        gt_r = float(bank["gt_dx_right"][i])
+        gt_j = float(bank["gt_jump"][i])
+        gt_n = float(bank["gt_noop"][i])
+        el_lr, el_j = _telemetry_eligibility(gt_l, gt_r, gt_j, gt_n)
+        obs = StateObs(state_id=i, group=int(groups[i]), gt_dx_left=gt_l,
+                       gt_dx_right=gt_r, gt_jump=gt_j, gt_noop=gt_n, scale=scale,
+                       real=real, eligible_lr=el_lr, eligible_jump=el_j)
+        if el_lr:
+            obs.lr_correct = _lr_ok(real["left"], real["right"], gt_l, gt_r, scale)
+        if el_j:
+            obs.jump_correct = _jump_ok(real["jump"], real["noop"], gt_j, gt_n, scale)
+        out.append(obs)
+    return out, groups, meta
+
+
+def positive_control(bank, min_groups=MIN_Eligible_GROUPS):
+    """Validate the tracker on REAL footage before grading any model output.
+
+    Checks (per probe): telemetry-eligible states have tracker coverage, the
+    tracker agrees with telemetry direction/amplitude, and swapping the action
+    labels breaks the agreement (discrimination).  Returns a status dict.
+    """
+    rows, groups, meta = real_observables(bank)
+    res = {"status": "UNEVALUATED", "reason": "", "scale": meta.get("px_per_unit", 0.15),
+           "states": len(rows), "branches": list(BRANCHES)}
+    lr_rows = [r for r in rows if r.eligible_lr]
+    jp_rows = [r for r in rows if r.eligible_jump]
+    lr_groups = sorted({r.group for r in lr_rows})
+    jp_groups = sorted({r.group for r in jp_rows})
+    res["eligible_lr_states"] = len(lr_rows)
+    res["eligible_jump_states"] = len(jp_rows)
+    res["eligible_lr_groups"] = len(lr_groups)
+    res["eligible_jump_groups"] = len(jp_groups)
+    lr_vals = [r.lr_correct for r in lr_rows if r.lr_correct is not None]
+    jp_vals = [r.jump_correct for r in jp_rows if r.jump_correct is not None]
+    lr_rate = float(np.mean(lr_vals)) if lr_vals else 0.0
+    jp_rate = float(np.mean(jp_vals)) if jp_vals else 0.0
+    cov = {tag: float(np.mean([r.real[tag]["coverage"] for r in rows]))
+           for tag in BRANCHES}
+    # shuffled-label control: pretend left/right are swapped and jump/noop swapped
+    shuffled_lr, shuffled_jp = [], []
+    for r in lr_rows:
+        v = _lr_ok(r.real["right"], r.real["left"], r.gt_dx_left, r.gt_dx_right,
+                   r.scale)
+        if v is not None:
+            shuffled_lr.append(v)
+    for r in jp_rows:
+        v = _jump_ok(r.real["noop"], r.real["jump"], r.gt_jump, r.gt_noop, r.scale)
+        if v is not None:
+            shuffled_jp.append(v)
+    shuf_lr = float(np.mean(shuffled_lr)) if shuffled_lr else 1.0
+    shuf_jp = float(np.mean(shuffled_jp)) if shuffled_jp else 1.0
+    res.update({"lr_real_pass_rate": lr_rate, "jump_real_pass_rate": jp_rate,
+                "lr_shuffled_pass_rate": shuf_lr, "jump_shuffled_pass_rate": shuf_jp,
+                "coverage": cov})
+    reasons = []
+    if len(lr_groups) < min_groups:
+        reasons.append(f"LEFT/RIGHT eligible distinct groups {len(lr_groups)} < {min_groups}")
+    if len(jp_groups) < min_groups:
+        reasons.append(f"JUMP eligible distinct groups {len(jp_groups)} < {min_groups}")
+    if not lr_vals or lr_rate < 0.8:
+        reasons.append(f"real LEFT/RIGHT positive control failed ({lr_rate:.1%})")
+    if not jp_vals or jp_rate < 0.8:
+        reasons.append(f"real JUMP positive control failed ({jp_rate:.1%})")
+    if lr_vals and shuf_lr >= 0.8:
+        reasons.append(f"LEFT/RIGHT tracker not discriminative (shuffled {shuf_lr:.1%})")
+    if jp_vals and shuf_jp >= 0.8:
+        reasons.append(f"JUMP tracker not discriminative (shuffled {shuf_jp:.1%})")
+    if not reasons:
+        res["status"] = "OK"
+    else:
+        res["reason"] = "; ".join(reasons)
+    return res, rows
+
+
+def group_accuracy(rows, probe):
+    """Mean accuracy and group-bootstrap CI (resampling distinct groups)."""
+    vals = {}
+    for r in rows:
+        v = r.lr_correct if probe == "lr" else r.jump_correct
+        if v is None:
+            continue
+        vals.setdefault(r.group, []).append(bool(v))
+    if not vals:
+        return {"n_groups": 0, "accuracy": 0.0, "ci": [float("nan"), float("nan")],
+                "correct": 0, "eligible": 0}
+    per_group = np.array([np.mean(v) for v in vals.values()], float)
+    acc = float(per_group.mean())
+    rng = np.random.default_rng(0)
+    boots = [rng.choice(per_group, len(per_group), replace=True).mean()
+             for _ in range(1000)]
+    ci = [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))]
+    return {"n_groups": len(per_group), "accuracy": acc, "ci": ci,
+            "correct": int(sum(sum(1 for x in v if x) for v in vals.values())),
+            "eligible": int(sum(len(v) for v in vals.values()))}
+
+
+def gate_decision(rows, pc, min_groups=MIN_Eligible_GROUPS):
+    """Combine positive control + group-level accuracy into pass/fail/UNEVALUATED."""
+    probes = {}
+    decision = {"status": "UNEVALUATED", "probes": probes}
+    if pc["status"] != "OK":
+        decision["reason"] = "positive control not OK: " + pc.get("reason", "")
+        return decision
+    lr = group_accuracy(rows, "lr")
+    jp = group_accuracy(rows, "jump")
+    probes["left_right"] = lr
+    probes["jump_noop"] = jp
+    reasons = []
+    if lr["n_groups"] < min_groups:
+        reasons.append(f"LEFT/RIGHT distinct groups {lr['n_groups']} < {min_groups}")
+    if jp["n_groups"] < min_groups:
+        reasons.append(f"JUMP distinct groups {jp['n_groups']} < {min_groups}")
+    if reasons:
+        decision["reason"] = "; ".join(reasons)
+        return decision
+    lr_pass = bool(lr["accuracy"] >= 0.8)
+    jp_pass = bool(jp["accuracy"] >= 0.8)
+    decision.update({"status": "EVALUATED", "left_right_pass": lr_pass,
+                     "jump_pass": jp_pass,
+                     "pass": bool(lr_pass and jp_pass)})
+    return decision
+
+
+def shared_noise(T, chunks, shape, seed):
+    """Per-chunk noise shared across all four actions for one state.
+
+    A single CPU generator produces one eps tensor per chunk; every branch gets
+    the SAME list, so differences between actions cannot come from noise.
+    """
+    g = __import__("torch").Generator(device="cpu").manual_seed(int(seed))
+    eps = []
+    for _ in range(int(chunks)):
+        eps.append(__import__("torch").randn(*shape, generator=g))
+    return eps
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def frozen_manifest(bank_path, bank, split=None, extra=None):
+    """Freeze bank identity + split so confirmation scores cannot drift."""
+    groups = np.asarray(bank["audit_group"], np.int64) if "audit_group" in bank.files \
+        else np.arange(int(bank["ctx"].shape[0]), dtype=np.int64)
+    uniq = sorted({int(g) for g in groups})
+    split = split or {}
+    man = {"bank_path": str(bank_path), "sha256": sha256_file(bank_path),
+           "states": int(bank["ctx"].shape[0]), "groups": uniq,
+           "n_groups": len(uniq), "branch_len": int(bank["meta"].dtype.kind == "U") and
+           json.loads(str(bank["meta"])).get("branch_len", 60),
+           "train_groups": split.get("train_groups", uniq),
+           "holdout_groups": split.get("holdout_groups", [])}
+    if extra:
+        man.update(extra)
+    out = Path(str(bank_path) + ".frozen.json")
+    out.write_text(json.dumps(man, indent=1))
+    return man
+
+
+from pathlib import Path  # noqa: E402  (kept late to avoid cycles in tests)

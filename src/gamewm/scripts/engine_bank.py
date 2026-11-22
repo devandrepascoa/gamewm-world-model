@@ -22,6 +22,9 @@ import numpy as np
 import torch
 
 from gamewm.diffusion.flow import sample_chunk
+from gamewm.eval.action_observables import (
+    BRANCHES as OBS_BRANCHES, gate_decision, frozen_manifest, group_accuracy,
+    player_metrics, positive_control, sha256_file, shared_noise)
 from gamewm.platform import describe, get_device, require_accelerator
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -84,6 +87,34 @@ def first_branch_frame(tele, P, branch_mask, K):
     return None
 
 
+def onset_check(teles, K, P, tol=2.0):
+    """Verify the four branch runs share a prefix and find per-branch onsets.
+
+    Returns a dict tag->onset frame or None when the common prefix diverges or the
+    onsets are not frame-aligned.  This is the bank-production invariant that the
+    old builder skipped (it sliced every branch at LEFT's onset).
+    """
+    onset = {}
+    for tag in ("left", "right", "jump"):
+        onset[tag] = first_branch_frame(teles[tag], P, MASK[tag], K)
+    if any(v is None for v in onset.values()):
+        return None
+    onset["noop"] = onset["left"]
+    common = min([onset["left"], onset["right"], onset["jump"]])
+    n0 = min([len(teles[t]) for t in BRANCHES] + [common])
+    if n0 <= 2:
+        return None
+    xs = np.stack([np.asarray(teles[t])[1:n0, 0] for t in BRANCHES])
+    if float(np.abs(xs - xs[0]).max()) > tol:
+        return None
+    if max(onset["right"], onset["jump"]) - onset["left"] > 1:
+        return None
+    for tag in ("left", "right", "jump"):
+        if int(np.asarray(teles[tag])[onset[tag], 3]) != MASK[tag]:
+            return None
+    return onset
+
+
 def bg_shift(frames):
     if len(frames) < 2:
         return 0.0, 0.0
@@ -121,35 +152,58 @@ def build(args):
             vids_j, tel_j = out["jump"][0], out["jump"][1]
             vids_n, tel_n = out["noop"][0], out["noop"][1]
             K = args.branch_len
-            b_l = first_branch_frame(tel_l, P, MASK["left"], K)
-            b_j = first_branch_frame(tel_j, P, MASK["jump"], K)
-            if b_l is None or b_j is None:
-                continue
             C = args.context
-            if b_l - C < 0 or b_l + K > len(tel_l) or b_l + K > len(vids_l):
+            teles = {"left": tel_l, "right": tel_r, "jump": tel_j, "noop": tel_n}
+            vids = {"left": vids_l, "right": vids_r, "jump": vids_j, "noop": vids_n}
+            # FIND THE ACTUAL APPLIED-MASK ONSET FOR EACH BRANCH SEPARATELY
+            onset = onset_check(teles, K, P)
+            if onset is None:
                 continue
-            n0 = min(len(tel_l), len(tel_r), b_l)
-            pref_err = float(np.abs(tel_l[1:n0, 0] - tel_r[1:n0, 0]).max()) if n0 > 2 else 999
-            gt_dx_l = float(tel_l[b_l + K - 1, 0] - tel_l[b_l - 1, 0])
-            gt_dx_r = float(tel_r[b_l + K - 1, 0] - tel_r[b_l - 1, 0]) \
-                if b_l + K - 1 < len(tel_r) else 999.0
-            gt_jump = float(tel_j[b_j, 1] - tel_j[b_j:min(len(tel_j), b_j + 30), 1].min())
-            gt_noop = float(tel_n[b_j, 1] - tel_n[b_j:min(len(tel_n), b_j + 30), 1].min()) \
-                if b_j < len(tel_n) else 999.0
-            ctx = np.ascontiguousarray(vids_l[b_l - C:b_l])
+            b_l = onset["left"]
+            # VERIFY COMMON PREFIX: all four runs must follow the same x trajectory
+            # up to the first branch onset, and onsets must be frame-aligned.
+            common = min([b_l] + [onset[t] for t in ("right", "jump")])
+            n0 = min([len(t) for t in teles.values()] + [common])
+            pref_err = 999.0
+            if n0 > 2:
+                xs = np.stack([teles[t][1:n0, 0] for t in BRANCHES])
+                pref_err = float(np.abs(xs - xs[0]).max())
+            if pref_err > 2.0:
+                continue
+            if max(onset[t] for t in ("right", "jump")) - b_l > 1:
+                continue
+            # VERIFY APPLIED MASK AT EACH ONSET + that the transition into the
+            # branch is driven by the intended mask
+            mask_ok = all(int(teles[t][onset[t], 3]) == MASK[t]
+                          for t in ("left", "right", "jump"))
+            if not mask_ok:
+                continue
+            # branch frames are sliced at THEIR OWN verified onset
             branches = {}
-            for tag, vids in (("left", vids_l), ("right", vids_r),
-                              ("jump", vids_j), ("noop", vids_n)):
-                if b_l + K > len(vids):
-                    continue
-                branches[tag] = np.ascontiguousarray(vids[b_l:b_l + K])
-            if len(branches) != 4:
+            ok = True
+            for tag in BRANCHES:
+                b = onset[tag]
+                if b + K > len(vids[tag]) or b < C:
+                    ok = False
+                    break
+                branches[tag] = np.ascontiguousarray(vids[tag][b:b + K])
+            if not ok:
                 continue
+            ctx = np.ascontiguousarray(vids["left"][b_l - C:b_l])
+            gt_dx_l = float(tel_l[b_l + K - 1, 0] - tel_l[b_l - 1, 0])
+            b_r = onset["right"]
+            b_j = onset["jump"]
+            b_n = onset["noop"]
+            gt_dx_r = float(tel_r[b_r + K - 1, 0] - tel_r[b_r - 1, 0])
+            gt_jump = float(tel_j[b_j, 1] - tel_j[b_j:min(len(tel_j), b_j + 30), 1].min())
+            gt_noop = float(tel_n[b_n, 1] - tel_n[b_n:min(len(tel_n), b_n + 30), 1].min())
             settled = tel_l[b_l - 1] if b_l - 1 < len(tel_l) else tel_l[-1]
             vel = float(tel_l[b_l - 1, 0] - tel_l[max(0, b_l - 6), 0]) / 5.0
             results.append({
                 "id": item["id"], "prefix": P, "branch": b_l,
-                "prefix_err": pref_err,
+                "branch_onset_left": b_l, "branch_onset_right": b_r,
+                "branch_onset_jump": b_j, "branch_onset_noop": b_n,
+                "prefix_err": pref_err, "onset_verified": True,
                 "gt_dx_left": gt_dx_l, "gt_dx_right": gt_dx_r,
                 "gt_jump": gt_jump, "gt_noop": gt_noop,
                 "state_x": float(settled[0]), "state_y": float(settled[1]),
@@ -177,27 +231,49 @@ def build(args):
         "gt_dx_right": np.array([r["gt_dx_right"] for r in results], np.float32),
         "gt_jump": np.array([r["gt_jump"] for r in results], np.float32),
         "gt_noop": np.array([r["gt_noop"] for r in results], np.float32),
+        "branch_onset_left": np.array([r["branch_onset_left"] for r in results], np.int32),
+        "branch_onset_right": np.array([r["branch_onset_right"] for r in results], np.int32),
+        "branch_onset_jump": np.array([r["branch_onset_jump"] for r in results], np.int32),
+        "branch_onset_noop": np.array([r["branch_onset_noop"] for r in results], np.int32),
     }
     for tag in BRANCHES:
         payload[f"frames_{tag}"] = np.stack([np.asarray(r["frames"][tag]) for r in results])
     meta = {"states": len(results), "branch_len": args.branch_len,
             "context": args.context, "turbo": args.turbo, "level": LEVEL,
-            "px_per_unit": PX_PER_UNIT}
+            "px_per_unit": PX_PER_UNIT,
+            "onset_check": "per-branch applied-mask onset verified",
+            "frames_aligned": "each branch sliced at its own verified onset",
+            "prefix_verified": True,
+            "tracker_observable": "camera-compensated player motion centroid"}
     payload["meta"] = np.array(json.dumps(meta))
     np.savez_compressed(out, **payload)
     (out.with_suffix(".json")).write_text(json.dumps(meta, indent=1))
     print(f"bank: {len(results)} states -> {out} ({out.stat().st_size / 1e6:.1f} MB)")
+    # REQUIRED VALIDATION: the tracker must reproduce real engine telemetry on this
+    # footage (and fail under shuffled labels) before the bank may grade a model.
+    try:
+        saved = np.load(out, allow_pickle=True)
+        pc, _ = positive_control(saved)
+        man = frozen_manifest(out, saved, extra={"positive_control": pc})
+        (out.with_suffix(".frozen.json")).write_text(json.dumps(man, indent=1))
+        print(f"positive control: {pc['status']} ({pc.get('reason','')})")
+        if pc["status"] != "OK":
+            print("WARNING: bank flagged; model scores from this bank are UNEVALUATED")
+    except Exception as exc:  # never certify a bank whose validation crashed
+        print(f"WARNING: bank validation failed to run: {exc}")
 
 
-def probe_rollouts(model, ctx, actions, chunks, T, dev, seed):
-    g = torch.Generator(device="cpu").manual_seed(seed)
-    eps = torch.randn(1, 3, T, 36, 48, generator=g).to(dev)
+def probe_rollouts(model, ctx, actions, chunks, T, dev, eps_list):
+    """Rollout one branch. `eps_list` supplies one noise tensor per chunk and is
+    IDENTICAL across the four actions of a state, so action differences cannot be
+    explained by noise."""
     cur = ctx
     parts = []
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
                                          enabled=dev.type == "cuda"):
         for k in range(chunks):
             a = actions[:, k * T:(k + 1) * T].to(dev)
+            eps = eps_list[k].to(dev) if eps_list is not None else None
             p = sample_chunk(model, cur, steps=1, actions=a, eps=eps)
             parts.append(p.float())
             cur = torch.cat([cur[:, :, p.shape[2]:], p.detach()], dim=2)
@@ -206,99 +282,139 @@ def probe_rollouts(model, ctx, actions, chunks, T, dev, seed):
         .permute(0, 2, 3, 1).cpu().numpy()
 
 
-def bootstrap(preds, n=1000, seed=0):
-    a = np.asarray(preds, float)
-    if len(a) == 0:
-        return [float("nan")] * 2
-    rng = np.random.default_rng(seed)
-    m = [rng.choice(a, size=len(a), replace=True).mean() for _ in range(n)]
-    return [float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5))]
-
-
-def score(args):
-    from gamewm.train.loop import build_model
-
-    dev = require_accelerator("engine_bank")
-    ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
-    cfg = ck["cfg"]
-    model = build_model(cfg).to(dev)
-    model.load_state_dict(ck.get("ema") or ck["model"])
-    model.eval()
-    C, T = cfg["data"]["context"], cfg["data"]["target"]
-    bank = np.load(args.bank, allow_pickle=False)
-    meta = json.loads(str(bank["meta"]))
-    K, chunks = meta["branch_len"], meta["branch_len"] // cfg["data"]["target"]
-    scale = meta["px_per_unit"]
-    n = int(meta["states"])
-    rows = []
-    for i in range(n):
-        ctx_np = bank["ctx"][i]
-        if ctx_np.shape[0] < C:
-            continue
-        ctx = torch.from_numpy(ctx_np[-C:].copy()).permute(3, 0, 1, 2).float()[None].to(dev) / 127.5 - 1
-        acts = {tag: torch.full((1, chunks * T), MASK[tag], dtype=torch.long)
-                for tag in BRANCHES}
-        shift = {}
-        for tag in BRANCHES:
-            frames = probe_rollouts(model, ctx, acts[tag], chunks, T, dev, 7919 + i)
-            shift[tag] = bg_shift(list(frames))
-        mdx_left = float(-shift["left"][0])
-        mdx_right = float(-shift["right"][0])
-        mjump = float(shift["jump"][1])
-        mnoop = float(shift["noop"][1])
-        gt_dx_l = float(bank["gt_dx_left"][i])
-        gt_dx_r = float(bank["gt_dx_right"][i])
-        gt_jump = float(bank["gt_jump"][i])
-        gt_noop = float(bank["gt_noop"][i])
-        exp_l, exp_r = abs(gt_dx_l) * scale, abs(gt_dx_r) * scale
-        elig_lr = gt_dx_l < -64.0 and gt_dx_r > 64.0
-        elig_j = gt_jump > 25.0 and gt_noop < 12.0
-        ok_lr = (mdx_left < 0 and mdx_right > 0
-                 and abs(mdx_left) >= 0.5 * exp_l
-                 and abs(mdx_right) >= 0.5 * exp_r) if elig_lr else None
-        ok_j = (mjump > mnoop + 1.5) if elig_j else None
-        rows.append({"id": i, "prefix": int(bank["prefix"][i]),
-                     "gt_dx_left": gt_dx_l, "gt_dx_right": gt_dx_r,
-                     "gt_jump": gt_jump, "gt_noop": gt_noop,
-                     "exp_left_px": exp_l, "exp_right_px": exp_r,
-                     "model_dx_left": mdx_left, "model_dx_right": mdx_right,
-                     "model_jump": mjump, "model_noop": mnoop,
-                     "eligible_lr": bool(elig_lr), "eligible_jump": bool(elig_j),
-                     "lr_correct": ok_lr, "jump_correct": ok_j})
-    if args.neutral_actions:
-        for i in range(n):
-            ctx_np = bank["ctx"][i]
-            if ctx_np.shape[0] < C:
-                continue
-            ctx = torch.from_numpy(ctx_np[-C:].copy()).permute(3, 0, 1, 2).float()[None].to(dev) / 127.5 - 1
-            zero = torch.zeros((1, chunks * T), dtype=torch.long)
-            frames = probe_rollouts(model, ctx, zero, chunks, T, dev, 7919 + i)
-            dx, dy = bg_shift(list(frames))
-            rows[i]["model_zero_dx"] = float(-dx)
-            rows[i]["model_zero_dy"] = float(dy)
-    lr = [r["lr_correct"] for r in rows if r["lr_correct"] is not None]
-    jp = [r["jump_correct"] for r in rows if r["jump_correct"] is not None]
-    lr_acc = float(np.mean(lr)) if lr else 0.0
-    jp_acc = float(np.mean(jp)) if jp else 0.0
-    res = {"ckpt": args.ckpt, "bank": args.bank, "states": len(rows),
-           "lr_states": len(lr), "jump_states": len(jp),
-           "lr_accuracy": lr_acc, "lr_ci": bootstrap(lr),
-           "jump_accuracy": jp_acc, "jump_ci": bootstrap(jp),
-           "gates": {"left_right_ge_0.8": lr_acc >= 0.8,
-                     "jump_ge_0.8": jp_acc >= 0.8},
-           "rows": rows}
+def _write_unevaluated(args, res, reason):
+    res["gate_status"] = "UNEVALUATED"
+    res["reason"] = reason
     op = Path(args.out)
     op.parent.mkdir(parents=True, exist_ok=True)
     op.with_suffix(".json").write_text(json.dumps(res, indent=1))
     lines = ["# Engine same-state control gate (cached bank)", "",
-             f"- ckpt `{args.ckpt}` | {len(rows)} states | eligible LR {len(lr)}, "
-             f"JUMP {len(jp)}",
-             f"- LEFT/RIGHT accuracy: **{lr_acc:.1%}** (95% CI "
-             f"{res['lr_ci'][0]:.2f}-{res['lr_ci'][1]:.2f})",
-             f"- JUMP/NOOP accuracy: **{jp_acc:.1%}** (95% CI "
-             f"{res['jump_ci'][0]:.2f}-{res['jump_ci'][1]:.2f})",
-             f"- gates: {json.dumps(res['gates'])}", ""]
-    op.write_text("\n".join(lines) + "\n")
+             f"- ckpt `{args.ckpt}` | bank `{args.bank}`",
+             "- **UNEVALUATED** - action control is NOT pass/fail for this checkpoint:",
+             f"  {reason}", ""]
+    op.with_suffix(".md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
+def score(args):
+    from gamewm.eval.action_observables import StateObs
+    from gamewm.train.loop import build_model
+
+    bank = np.load(args.bank, allow_pickle=False)
+    meta = json.loads(str(bank["meta"]))
+    bank_sha = sha256_file(args.bank)
+    frozen_path = Path(str(args.bank) + ".frozen.json")
+    frozen_ok, frozen_problem = False, "no frozen manifest (bank not certified)"
+    if frozen_path.exists():
+        try:
+            fm = json.loads(frozen_path.read_text())
+            if fm.get("sha256") == bank_sha:
+                frozen_ok, frozen_problem = True, ""
+            else:
+                frozen_problem = "bank sha256 does not match frozen manifest"
+        except Exception as exc:
+            frozen_problem = f"frozen manifest unreadable: {exc}"
+    # REQUIRED ORDER: validate the tracker on REAL footage before touching the model
+    pc, real_rows = positive_control(bank)
+    res = {"ckpt": args.ckpt, "bank": args.bank, "bank_sha256": bank_sha,
+           "positive_control": pc, "frozen_manifest_ok": frozen_ok,
+           "gate_status": "UNEVALUATED", "rows": []}
+    problems = []
+    if pc["status"] != "OK":
+        problems.append("positive control not OK: " + pc.get("reason", ""))
+    if not frozen_ok:
+        problems.append(frozen_problem)
+    if problems:
+        _write_unevaluated(args, res, "; ".join(problems))
+        return
+
+    dev = require_accelerator("engine_bank")
+    ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+    cfg = ck["cfg"]
+    C, T = cfg["data"]["context"], cfg["data"]["target"]
+    K = int(meta["branch_len"])
+    chunks = K // T
+    if chunks * T != K:
+        _write_unevaluated(args, res, f"branch_len {K} not divisible by target {T}")
+        return
+    model = build_model(cfg).to(dev)
+    model.load_state_dict(ck.get("ema") or ck["model"])
+    model.eval()
+    scale = float(meta.get("px_per_unit", 0.15))
+    rows = []
+    for obs in real_rows:
+        if not (obs.eligible_lr or obs.eligible_jump):
+            continue
+        ctx_np = bank["ctx"][obs.state_id]
+        if ctx_np.shape[0] < C:
+            continue
+        ctx = torch.from_numpy(ctx_np[-C:].copy()).permute(3, 0, 1, 2).float()[None] \
+            .to(dev) / 127.5 - 1
+        eps = shared_noise(T, chunks, (1, 3, T, 36, 48), seed=7919 + obs.state_id)
+        model_obs = {}
+        for tag in OBS_BRANCHES:
+            acts = torch.full((1, chunks * T), int(MASKS[tag]), dtype=torch.long)
+            frames = probe_rollouts(model, ctx, acts, chunks, T, dev, eps)
+            model_obs[tag] = player_metrics(frames)
+        lr_correct = jump_correct = None
+        if obs.eligible_lr:
+            if all(obs.real[t]["valid"] and model_obs[t]["valid"]
+                   for t in ("left", "right")):
+                lr_correct = bool(
+                    np.sign(model_obs["left"]["world_dx"]) == np.sign(obs.real["left"]["world_dx"])
+                    and np.sign(model_obs["right"]["world_dx"]) == np.sign(obs.real["right"]["world_dx"])
+                    and abs(model_obs["left"]["world_dx"]) >= 0.5 * abs(obs.real["left"]["world_dx"])
+                    and abs(model_obs["right"]["world_dx"]) >= 0.5 * abs(obs.real["right"]["world_dx"]))
+            else:
+                lr_correct = False
+        if obs.eligible_jump:
+            if all(obs.real[t]["valid"] and model_obs[t]["valid"]
+                   for t in ("jump", "noop")):
+                delta_real = obs.real["jump"]["peak_up"] - obs.real["noop"]["peak_up"]
+                delta_model = model_obs["jump"]["peak_up"] - model_obs["noop"]["peak_up"]
+                jump_correct = bool(delta_model >= 0.5 * delta_real and delta_model > 0.5)
+            else:
+                jump_correct = False
+        rows.append(StateObs(state_id=obs.state_id, group=obs.group,
+                             gt_dx_left=obs.gt_dx_left, gt_dx_right=obs.gt_dx_right,
+                             gt_jump=obs.gt_jump, gt_noop=obs.gt_noop, scale=scale,
+                             real=model_obs, eligible_lr=obs.eligible_lr,
+                             eligible_jump=obs.eligible_jump,
+                             lr_correct=lr_correct, jump_correct=jump_correct))
+        res["rows"].append({
+            "id": obs.state_id, "group": obs.group,
+            "eligible_lr": obs.eligible_lr, "eligible_jump": obs.eligible_jump,
+            "real_left_dx": obs.real["left"]["world_dx"],
+            "real_right_dx": obs.real["right"]["world_dx"],
+            "model_left_dx": model_obs["left"]["world_dx"],
+            "model_right_dx": model_obs["right"]["world_dx"],
+            "real_jump_peak": obs.real["jump"]["peak_up"],
+            "real_noop_peak": obs.real["noop"]["peak_up"],
+            "model_jump_peak": model_obs["jump"]["peak_up"],
+            "model_noop_peak": model_obs["noop"]["peak_up"],
+            "lr_correct": lr_correct, "jump_correct": jump_correct})
+    decision = gate_decision(rows, pc)
+    res.update({"gate_status": decision["status"], "decision": decision,
+                "states": len(rows)})
+    op = Path(args.out)
+    op.parent.mkdir(parents=True, exist_ok=True)
+    op.with_suffix(".json").write_text(json.dumps(res, indent=1))
+    lines = ["# Engine same-state control gate (cached bank)", "",
+             f"- ckpt `{args.ckpt}` | bank `{args.bank}` (sha256 {bank_sha[:16]}...)",
+             f"- positive control: **{pc['status']}** "
+             f"(real LR {pc.get('lr_real_pass_rate', 0):.1%}, "
+             f"JUMP {pc.get('jump_real_pass_rate', 0):.1%}; "
+             f"shuffled LR {pc.get('lr_shuffled_pass_rate', 0):.1%}, "
+             f"JUMP {pc.get('jump_shuffled_pass_rate', 0):.1%})",
+             f"- gate status: **{decision['status']}**"]
+    if decision["status"] != "EVALUATED":
+        lines.append(f"- reason: {decision.get('reason', '')}")
+    else:
+        for name, p in decision["probes"].items():
+            lines.append(f"- {name}: **{p['accuracy']:.1%}** (95% CI "
+                         f"{p['ci'][0]:.2f}-{p['ci'][1]:.2f}, groups {p['n_groups']})")
+        lines.append(f"- pass: {decision['pass']}")
+    op.with_suffix(".md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
 

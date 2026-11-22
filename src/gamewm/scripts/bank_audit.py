@@ -5,6 +5,7 @@
         --write-distinct data/engine_bank/l1_branch_bank_fresh_distinct.npz
 """
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -90,20 +91,60 @@ def main():
         print(f"distinct & non-overlapping: {len(keep)} / {n}")
 
     if args.write_distinct:
+        # group id per ORIGINAL row: index of the kept representative it maps to
+        group_of = np.full(n, -1, np.int64)
+        for gid, row in enumerate(keep):
+            group_of[row] = gid
+        for i in range(n):
+            if group_of[i] < 0:
+                # duplicate row: attach it to the representative it matched
+                best, bd = -1, 1e9
+                for gid, row in enumerate(keep):
+                    d = float(np.linalg.norm(sigs[i].reshape(-1) - sigs[row].reshape(-1)))
+                    if d < bd:
+                        best, bd = gid, d
+                group_of[i] = best
         payload = {}
         for k in bank.files:
-            v = bank[k]
-            payload[k] = v[keep] if getattr(v, "shape", [None])[0] == n else v
+            arr = np.asarray(bank[k])
+            if arr.ndim >= 1 and arr.shape[0] == n and k != "audit_keep":
+                payload[k] = arr[keep]
+            else:
+                payload[k] = arr
         payload["audit_keep"] = np.array(keep, np.int64)
         payload["audit_eligible"] = np.array([len(keep)], np.int64)
+        payload["audit_group"] = group_of
+        payload["audit_distinct_group"] = np.arange(len(keep), dtype=np.int64)
+        # metadata counts must reflect the FILTERED bank
+        meta = {}
+        if "meta" in bank.files:
+            try:
+                meta = json.loads(str(bank["meta"]))
+            except Exception:
+                meta = {}
+        meta["source_states"] = int(n)
+        meta["states"] = int(len(keep))
+        meta["audit"] = {"distinct": int(len(keep)), "source": int(n)}
+        payload["meta"] = np.array(json.dumps(meta))
         out = Path(args.write_distinct)
         out.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out, **payload)
-        print(f"wrote {out} with {len(keep)} states")
-    if len(keep) < 50:
-        print(f"WARNING: only {len(keep)} eligible distinct states (<50 required)")
+        # round-trip validation: reload and verify identity/shape invariants
+        rt = np.load(out, allow_pickle=True)
+        rt_meta = json.loads(str(rt["meta"]))
+        assert int(rt_meta["states"]) == len(keep), "metadata states mismatch"
+        assert int(rt["ctx"].shape[0]) == len(keep), "ctx rows mismatch"
+        for tag in ("left", "right", "jump", "noop"):
+            key = f"frames_{tag}"
+            if key in rt.files:
+                assert int(rt[key].shape[0]) == len(keep), f"{key} rows mismatch"
+        assert int(rt["audit_group"].shape[0]) == n, "audit_group rows mismatch"
+        print(f"wrote {out} with {len(keep)} states (meta round-trip verified)")
     print("bank audit done")
-    return 0 if len(keep) >= 50 else 1
+    if len(keep) < 50:
+        print(f"INSUFFICIENT: only {len(keep)} eligible distinct states (<50 required)")
+        return 2
+    return 0
 
 
 if __name__ == "__main__":

@@ -23,8 +23,26 @@ if have_bank data/engine_bank/l1_branch_bank_v10_distinct.npz && have_bank data/
   exit 0
 fi
 cd /home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm
+echo "building train bank"
 .venv/bin/python -m gamewm.scripts.engine_bank build --states 58 --workers 16 --prefix-step 10 --out data/engine_bank/l1_branch_bank_v10.npz
-.venv/bin/python -m gamewm.scripts.bank_audit --bank data/engine_bank/l1_branch_bank_v10.npz --ref data/engine_bank/l1_branch_bank.npz --write-distinct data/engine_bank/l1_branch_bank_v10_distinct.npz || true
+echo "auditing train bank"
+.venv/bin/python -m gamewm.scripts.bank_audit --bank data/engine_bank/l1_branch_bank_v10.npz --ref data/engine_bank/l1_branch_bank.npz --write-distinct data/engine_bank/l1_branch_bank_v10_distinct.npz
+rc=$?
+if [ "$rc" = "2" ]; then
+  echo "AUDIT_INSUFFICIENT train bank (<50 distinct)" > reports/bank_train_INSUFFICIENT.txt
+elif [ "$rc" != "0" ]; then
+  echo "bank audit CRASHED (rc=$rc)" >&2
+  exit 1
+fi
+echo "building fresh bank"
 .venv/bin/python -m gamewm.scripts.engine_bank build --states 60 --workers 16 --prefix-step 10 --prefix-start 60 --out data/engine_bank/l1_branch_bank_fresh_v10.npz
-.venv/bin/python -m gamewm.scripts.bank_audit --bank data/engine_bank/l1_branch_bank_fresh_v10.npz --ref data/engine_bank/l1_branch_bank_v10.npz --write-distinct data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz || true
+echo "auditing fresh bank"
+.venv/bin/python -m gamewm.scripts.bank_audit --bank data/engine_bank/l1_branch_bank_fresh_v10.npz --ref data/engine_bank/l1_branch_bank_v10.npz --write-distinct data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz
+rc=$?
+if [ "$rc" = "2" ]; then
+  echo "AUDIT_INSUFFICIENT fresh bank (<50 distinct)" > reports/bank_fresh_INSUFFICIENT.txt
+elif [ "$rc" != "0" ]; then
+  echo "bank audit CRASHED (rc=$rc)" >&2
+  exit 1
+fi
 echo BANK_BUILD_DONE

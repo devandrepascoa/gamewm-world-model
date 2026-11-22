@@ -19,7 +19,8 @@ class ActionBankDataset:
     settle frame (NOOP); all target frames lie inside the branch clip.
     """
 
-    def __init__(self, npz_path, context=16, target=4, holdout_from=48, seed=0):
+    def __init__(self, npz_path, context=16, target=4, holdout_from=48, seed=0,
+                 holdout_frac=0.2, holdout_groups=None):
         z = np.load(npz_path, allow_pickle=True)
         self.ctx = torch.from_numpy(np.asarray(z["ctx"]))
         self.branches = {}
@@ -28,9 +29,26 @@ class ActionBankDataset:
             if key in z:
                 self.branches[name] = (torch.from_numpy(np.asarray(z[key])), mask)
         self.n_states = int(self.ctx.shape[0])
-        self.train_ids = [i for i in range(self.n_states) if i < int(holdout_from)]
+        # GROUP-AWARE SPLIT: duplicate/near-identical settled states must stay on
+        # one side of the split, otherwise "held-out" scoring can leak training
+        # states.  audit_group is written by bank_audit.
+        if "audit_group" in z.files:
+            groups = np.asarray(z["audit_group"], np.int64)
+        else:
+            groups = np.arange(self.n_states, dtype=np.int64)
+        self.groups = groups
+        uniq = sorted({int(g) for g in groups})
+        if holdout_groups is None:
+            n_hold = max(1, int(round(len(uniq) * float(holdout_frac)))) \
+                if len(uniq) > 1 else 0
+            holdout_groups = uniq[-n_hold:] if n_hold else []
+        self.holdout_groups = set(int(g) for g in holdout_groups)
+        self.train_groups = [g for g in uniq if g not in self.holdout_groups]
+        self.train_ids = [i for i in range(self.n_states)
+                          if int(groups[i]) in self.train_groups]
         if not self.train_ids:
             self.train_ids = list(range(self.n_states))
+            self.train_groups = uniq
         self.items = [(i, name) for i in self.train_ids for name in self.branches]
         self.C, self.T = int(context), int(target)
         self.win = self.C + self.T
