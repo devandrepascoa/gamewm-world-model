@@ -42,6 +42,26 @@ python -c "import gamewm.platform as p; print(p.get_device(), p.describe(p.get_d
 FP32 on MPS (Apple fp16/autocast is unreliable). `PYTORCH_ENABLE_MPS_FALLBACK` may be used
 only after a missing-op error is identified, and then only with that exact setting benchmarked.
 
+## 0.9 Acceptance goals — minimum, plus a stretch target
+
+The 3060 project's three minimum goals apply to this Mac pilot too. A run is **not** evaluated
+until it reports all three, even if the answers are "fails on the subset":
+
+1. **Render properly (G1):** no checkerboard/patch-seam artefacts, no blurry mean-collapse;
+   h1–h4 and 3 s rollouts should approach GT on PSNR/SSIM/**LPIPS** and moving-edge error.
+2. **Action-conditioned (G2):** engine same-state bank gates — LEFT/RIGHT ≥ 80 % and
+   JUMP/NOOP ≥ 80 % over **≥ 50 distinct eligible states**, with correct direction and at least
+   half the engine's camera-corrected displacement; the demo must visibly obey actions.
+3. **Stable rollouts (G3):** late 3 s free MSE ≤ 0.088, late 5 s MSE ≥ 20 % better than
+   GT-context control, drift ≤ 1.5×, no meltdown. Reliable-horizon ladder:
+   **5 s absolute minimum, 10 s actual minimum/target, 30 s ideal**
+   (5 s = 25 chunks / 100 frames; 10 s = 50 chunks / 200 frames; 30 s = 150 chunks / 600 frames).
+
+**Horizon target (why we are here):** reliable gameplay **≥ 5 s absolute minimum, ≥ 10 s actual
+minimum, > 30 s ideal**. The kit's subset may be too short for full 30 s clips — then report
+measured coverage/horizon and evaluate the stretch on the 3060's full data. The Mac's 3 ms/chunk
+inference makes long rollouts cheap; training time and data are the limits.
+
 ## 1. What to install (one-time, ~15 min)
 
 ```bash
@@ -67,8 +87,8 @@ Expected last line: `2.x.x True`.
 
 ## 2. Data — one single download link (private Cloudflare R2)
 
-Everything the Mac needs is in **one tarball**: a subset dataset (8 train + 4 test runs with
-shards/valid/actions), the required dataset metadata (`event_frames.json`, `manifest.json`,
+Everything the Mac needs is in **one tarball** (~191 MB): a validation-eligible subset dataset
+(12 train + 8 test runs with shards/valid/actions; the builder reports actual coverage), the required dataset metadata (`event_frames.json`, `manifest.json`,
 `novelty/`), the cached engine bank, and the frozen clip manifest. The bucket is private; the
 link below is a **presigned URL** (committed here at the user's request; expires
 **2026-11-29** — regenerate with `rclone link r2:gamewm-mac/gamewm_mac_kit.tar --expire 168h`
@@ -76,8 +96,8 @@ and update this file + its sha256).
 
 ```bash
 cd ~/IdeaProjects/gamewm-world-model   # ALWAYS extract from the repo root
-curl -fL "https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com/gamewm-mac/gamewm_mac_kit.tar?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=8eb3cfb62490eeb96ec6bd6e6ed2a22a%2F20261122%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261122T143259Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=ed5e59f4dcebf63e80be3f21014eb2f4594de3d5c4d64ac3e86a6e8675287831" -o gamewm_mac_kit.tar
-# integrity: sha256 must equal 7da2f937d3866fba162466baf2a6445e4a44c62a0c9b0d0a85b8ef861a478377
+curl -fL "https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com/gamewm-mac/gamewm_mac_kit.tar?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=8eb3cfb62490eeb96ec6bd6e6ed2a22a%2F20261122%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261122T144036Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=e0f116497a998b005215ffc58925707ba76ba83c826e6b519b7c4fd5515500ba" -o gamewm_mac_kit.tar
+# integrity: sha256 must equal 0ec504e3cafbab087cf726ad1dd75cd751ef6dd49260cf36bcefd4275a28cfc3
 shasum -a 256 gamewm_mac_kit.tar
 tar -xf gamewm_mac_kit.tar             # creates ./data/ + reports/clips_val_15.json
 ls data/supertux_l1_48                 # shards valid actions novelty + event_frames.json + manifest.json
@@ -85,7 +105,11 @@ ls data/supertux_l1_48                 # shards valid actions novelty + event_fr
 
 The tar stores repo-relative `./data/...` paths — extract from the repo root and do **not**
 use `tar -C ...` (that would create a doubled `data/data/...` layout). `scripts/make_mac_bundle.sh`
-reproduces this kit locally (including metadata).
+reproduces this kit locally (including metadata). It selects **validation-eligible runs**
+(valid val/test spans >= 116 frames where possible) and writes `reports/clips_val_15_mac.json`
+(15-chunk drift manifest) inside the kit; the builder prints actual train/test/val coverage and
+clip count. **Report that coverage with every run** - the kit is a subset and its gate numbers
+are only meaningful alongside it.
 
 Because the kit is a subset, treat Mac training/validation as a **plumbing + throughput +
 capacity signal**, not a quality claim; the 3060 runs remain the source of truth.
@@ -139,16 +163,28 @@ python -m gamewm.train --config /tmp/m5_bench.yaml --steps 400 \
 # steady-state = mean s_per_step over /tmp/m5_bench/log.csv rows with step > 250
 ```
 
-Then choose the step budget (assume ~2 min of eval/save overhead per 4 evals plus a small
-buffer):
+Use **measured end-to-end training wall time per step** (include batch retrieval; logged
+`s_per_step` excludes it) and reserve explicit eval/save overhead. Budget formula for a target
+duration `T` seconds:
 
 ```
-steps = round_down((3600 - 600) / s_per_step) to a multiple of 4
-eval_every = steps // 4      # four validation points, final step included
+overhead  = measured time of one routine eval + one save (× number of evals) + 120 s buffer
+steps     = floor((T - overhead) / wall_s_per_step)   # round down to a multiple of 4
+eval_every = steps // EVALS                          # EVALS = 4..8 (final step included)
 ```
 
-Expected range on MPS: `s/step ≈ 0.05` → ~60k steps; `0.10` → ~30k; `0.20` → ~15k.
-If the measured value is much lower, the one-hour run simply trains longer — that is the point.
+Planned durations (the plan is not limited to one hour):
+
+| target | evals | notes |
+|---|---|---|
+| **1 h** | 4 | quick capacity/throughput signal |
+| **2 h** | 6 | default pilot |
+| **3 h** | 8 | strongest same-day signal |
+| **day-long** | every 30–60 min (~24–48) | pin best/last, resume-safe; run when a recipe looks promising |
+
+The Mac is expected to be fast (3.1 ms one-step chunk on 256/8), so a 2–3 h run may reach tens
+of thousands of steps. Do not shorten the run just because a smaller model "looked fine" after
+an hour; report the target duration actually achieved.
 
 ## 3.5 Smoke-test the validation path on the Mac before going offline
 
@@ -175,6 +211,14 @@ c["data"]["workers"] = 0
 yaml.safe_dump(c, open("/tmp/m5_smoke.yaml", "w"), sort_keys=False)
 PY
 python -m gamewm.train --config /tmp/m5_smoke.yaml --steps 50 --eval-every 50 --ckpt-every 50 --workers 0
+
+# gate-suite plumbing on the kit (report coverage; expect weak numbers on the subset)
+python -m gamewm.scripts.quality_eval --ckpt /tmp/m5_smoke/final.pt --chunks 5 --limit 2 \
+  --out /tmp/m5_smoke_quality.json
+python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz \
+  --ckpt /tmp/m5_smoke/final.pt --out /tmp/m5_smoke_engine.md
+python -m gamewm.scripts.rollout_eval --ckpt /tmp/m5_smoke/final.pt --split val --chunks 15 \
+  --clips-file reports/clips_val_15_mac.json --out /tmp/m5_smoke_drift.json
 ```
 
 The frozen manifest uses portable path resolution (absolute Linux paths are rebased onto the
@@ -182,7 +226,7 @@ local `data/` root or matched by shard filename), noise for quality/rollout comp
 CPU-generated and moved to the device so CUDA and MPS see identical draws, and LPIPS/SSIM
 now use the correct value ranges. If the smoke test passes, the Mac can run offline.
 
-## 4. The 1-hour training run (primary Mac deliverable)
+## 4. The 1–3 hour training run (primary Mac deliverable; scales to day-long runs)
 
 **Experiment name:** `l1_m5_capacity` (config `configs/m5_capacity_384.yaml`).
 
@@ -195,15 +239,18 @@ now use the correct value ranges. If the smoke test passes, the Mac can run offl
 - Batch: **8** (try 16 only if the bench shows ≥1.5× examples/sec without memory pressure)
 - MPS settings: `fp16: false`, `workers: 2`, **`preload: false`** (macOS spawn workers would
   copy the 7 GB preload instead of sharing it), `seed: 0`
-- Validation: **4 evenly spaced evals including the final step**
-  (`eval_every = steps // 4`), saving `last.pt`/`ema.pt`; final `final.pt`
+- Validation: **4–8 evenly spaced evals including the final step** (default 4 for 1 h,
+  6–8 for 2–3 h; `eval_every = steps // EVALS`), saving `last.pt`/`ema.pt`; final `final.pt`
+  (checkpoints are resume-safe: a day-long run can be continued with `--resume`)
 
-Command (after setting `train.steps` and `eval_every = steps // 4`):
+Command (after setting `train.steps` and `eval_every`):
 
 ```bash
 cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
 python -m gamewm.train \
   --config configs/m5_capacity_384.yaml --eval-every <computed> --ckpt-every 1000 --workers 2
+# resume an interrupted / extended run:
+# python -m gamewm.train --config configs/m5_capacity_384.yaml --resume --workers 2
 ```
 
 Because MPS inference is ~3 ms/chunk, this pilot is also the first real check that a playable
@@ -212,20 +259,38 @@ realtime demo will fit the 200 ms/chunk budget on the Mac.
 ### Deliverable checklist
 
 ```bash
-# full quality + stability on fixed clips (12 clips, 5.8 s span)
+# G1 render: quality + 1/3/5 s stability
 python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
-  --chunks 25 --limit 12 --out reports/quality_m5_capacity.json
+  --chunks 25 --limit 6 --out reports/quality_m5_capacity.json
 
-# engine control gate (cached bank)
+# G2 action control: same-state bank (LEFT/RIGHT + JUMP/NOOP + displacement)
 python -m gamewm.scripts.engine_bank score \
   --bank data/engine_bank/l1_branch_bank.npz \
   --ckpt data/ckpt/l1_m5_capacity/final.pt --out reports/engine_m5_capacity.md
 
-# 15-chunk drift eval (frozen val clips)
+# G3 stability: 15-chunk (3 s) drift on the kit's Mac manifest
 python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
-  --split val --chunks 15 --clips-file reports/clips_val_15.json \
+  --split val --chunks 15 --clips-file reports/clips_val_15_mac.json \
   --out reports/rollout_m5_capacity_val15.json
+
+# HORIZON minimum: 10 s (50 chunks) — mandatory when clips are long enough
+python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
+  --split val --chunks 50 --clips-file reports/clips_val_15_mac.json \
+  --out reports/rollout_m5_capacity_10s.json || true
+
+# HORIZON ideal: 30 s (150 chunks) only where clips are long enough; report coverage/horizon
+python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
+  --split val --chunks 150 --clips-file reports/clips_val_15_mac.json \
+  --out reports/rollout_m5_capacity_30s.json || true
+
+# realtime claim for THIS architecture (256/8 timing does not transfer to 384/12)
+python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_m5_capacity/final.pt --batch 1
 ```
+
+Report G1/G2/G3 explicitly (numbers + kit coverage) and the longest coherent horizon measured
+(5 s absolute minimum, 10 s actual minimum, 30 s ideal).
+If seams remain the main visual defect after the 384/12 run, the next step is **4x4 patches**,
+not a jump to 512-wide.
 
 Send back `reports/*m5*` and `results/` via git; optionally upload the final weights to R2 (`rclone copy data/ckpt/l1_m5_capacity/final.pt r2:gamewm-mac/mac_results/`) and note it in the commit (no rsync to
 the 3060 laptop under the same paths).
