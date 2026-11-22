@@ -1,20 +1,15 @@
 # 10 — Current state and exact next actions
 
-Last updated 2026-11-22 ~17:35 (Europe/Lisbon). Active goal: `docs/goals/2026-11-22_04_action-first-gating.md` (action-first gating; see `11_goal_history.md`). Update this file whenever state changes.
+Last updated 2026-11-22 ~18:50 (Europe/Lisbon). Active goal: `docs/goals/2026-11-22_04_action-first-gating.md` (action-first gating; see `11_goal_history.md`). Update this file whenever state changes.
 
 ## What is running
 
-- **Walking pilot, gen arm**: `l1_act5s_gen_v2` (init `l1_long5s60k/final.pt`, 116f/depth-24,
-  matched-pair action bank, 2 bank slots), detached, log `/tmp/act5s_gen_v2.log`, 15k steps,
-  eval every 1.5k. This is the first training attempt whose success = visible LEFT/RIGHT motion.
-- **Bigger aligned bank rebuild**: `/tmp/build_banks_v2.sh` detached, log
-  `/tmp/build_banks_v2.log`, using `--prefix-min` disjoint prefix grids (train grid 60+4k, fresh
-  grid 22+4k; level-end rejections previously capped accepted states at ~25). Builds 100-state
-  train and fresh banks + audits into `data/engine_bank/l1_branch_bank_v10*`.
-- GPU ~43% (training) + CPU engine workers (bank build); thermal firmware fans / 90 W / gaming.
-- Earlier small bank: `l1_branch_bank_v10_distinct.npz` has 25 audited states (used by this pilot);
-  its positive control currently FAILS (LR 12%, JUMP 10%) — tracker needs debugging before
-  certification (see below).
+- **EDM U-Net long continuation** (`data/ckpt/edm_unet_pilot`, branch `feat/edm-unet` code in
+  `/tmp/gw-edm`, run with `GAMEWM_SRC`): 24k -> 144k steps (~80 min at 0.037 s/step), microbatch
+  32, EDM U-Net 48x36 + 4-frame history + bank-mixed batches; checkpoint eval every 10k writes
+  1 s clips, 3 s `long_*` rollouts, PNG grids, one-step/rollout PSNR into `metrics.csv`, and
+  `action_diff.json`; H.264 videos so the dashboard can play them.
+- GPU: ~30% util, ~315 MiB, thermal firmware fans / 90 W.
 
 ## What is done
 

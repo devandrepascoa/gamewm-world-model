@@ -68,3 +68,22 @@ Real engine (legacy bank): left ~−0.33 px (broken footage), right +13.66 px.
 - Render numbers must come from `quality_eval` with `--render-clips-file reports/clips_short_12.json`
   and paired repeat-last delta CI.
 - Stability numbers must include absolute free MSE + gain CI + late-band (h80–h100) values.
+
+
+## EDM U-Net sharp-turn pilot (`data/ckpt/edm_unet_pilot`, native 48x36, 4-frame history)
+
+| step | one-step PSNR | free-roll h4 | h8 | h12 | h16 | h20 |
+|---|---|---|---|---|---|---|
+| 3k | 26.12 | 21.63 | — | — | — | 15.48 |
+| 6k | 28.20 | 23.12 | — | — | — | 17.97 |
+| 9k | 29.79 | 24.35 | 22.12 | 20.95 | 20.07 | 18.96 |
+| 12k | 30.40 | 25.10 | 22.38 | 21.52 | 20.32 | 18.98 |
+| 15k | 30.75 | 25.72 | 22.98 | 22.15 | 20.50 | 19.09 |
+| 18k | 31.01 | 26.06 | 23.35 | 22.20 | 20.55 | 19.08 |
+| 24k | 31.68 (probe) | 26.06 | — | — | — | 19.08 |
+
+Action @24k (5 held-out bank contexts, 1 s, 3 Euler steps): LEFT bg +2.57 px (5/5 sign),
+RIGHT −13.79 px (5/5), NOOP ~0, contrast −16.36 px; 2-step contrast −15.85 px.
+Latency batch 1: 2 steps p50 15.5/p95 16.1 ms; 3 steps p50 23.1/p95 23.2 ms.
+Artifacts: `samples/` (1 s clips, `long_*` 3 s rollouts, PNG grids), `action_diff.json`,
+`metrics.csv` rows, H.264 videos.

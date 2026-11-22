@@ -47,3 +47,11 @@ D19. **Runs are detached and resumable** (`scripts/detach.sh`, `last.pt` resume;
      profile) are part of long-run readiness.
 D20. **Document investigations here** (docs/investigations/) as experiments/decisions happen;
      keep this folder current (AGENTS.md rule).
+
+D21. **Sharp turn to a pixel EDM U-Net (DIAMOND-style) after the DiT action failure.** The
+     user-directed pilot at native 48×36 with 4-frame history and 6-bit action IDs beat the DiT on
+     one-step PSNR (31.0 vs ~27), 5 s rollout PSNR (19.1 vs 16.5), action differential (LEFT/RIGHT
+     both sign-correct, LR contrast −16.4 px vs −4.0) and latency (p95 16 ms at 2 steps). Decision:
+     continue the EDM architecture (longer run + generated-history phase) and make it the candidate
+     for the mandatory 6–10 h run; the DiT lineage remains the fallback and comparison baseline.
+     Details: `docs/investigations/12_sharp_turn_edm.md`.
