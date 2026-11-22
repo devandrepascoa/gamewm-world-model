@@ -62,18 +62,23 @@ def _auto_commit_init(cfg):
         return {}
 
 
-def _auto_commit_results(out, cfg, step, state):
+def _auto_commit_results(out, cfg, step, state, final=False):
     """Commit only this run's allowlisted artifacts; never raises into training."""
     if not state:
         return
     try:
-        if state.get("last_step") == step:
+        if state.get("last_step") == step and not final:
+            return
+        if final and state.get("final_done"):
             return
         repo = Path(__file__).resolve().parents[3]
+        branch_now = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if branch_now != state.get("branch"):
+            print(f"auto-commit skipped: branch changed to {branch_now} "
+                  f"(expected {state.get('branch')})")
+            return
         out = Path(out)
         run = out.name
-        end_step = int(cfg["train"]["steps"])
-        final = step >= end_step
         res = repo / "results" / run
         res.mkdir(parents=True, exist_ok=True)
         for name in ("metrics.csv", "log.csv", "config.yaml", "runtime.json"):
@@ -86,19 +91,35 @@ def _auto_commit_results(out, cfg, step, state):
         (res / "checkpoint_step.txt").write_text(f"step {step}\n")
         paths = [f"results/{run}"]
         if final:
-            paths.append(":(glob)reports/*m5*")
+            tag = run.replace("l1_", "")
+            reports_dir = repo / "reports"
+            for f in sorted(reports_dir.glob("*")):
+                if f.is_file() and tag in f.name and f.suffix in (".json", ".md"):
+                    paths.append(str(f.relative_to(repo)))
+        add_rc = 0
         for path in paths:
-            _git(repo, "add", "--", path)
+            r = _git(repo, "add", "--", path)
+            add_rc = add_rc or r.returncode
+        if add_rc != 0:
+            print(f"auto-commit skipped ({run} step {step}): git add failed")
+            return
         r = _git(repo, "commit", "--only", "-m",
                  f"auto: {run} step {step}", "--", *paths, timeout=180)
         if r.returncode != 0:
             print(f"auto-commit skipped ({run} step {step}): {r.stderr.strip()[:200]}")
             return
-        state["last_step"] = step
+        if final:
+            state["final_done"] = True
+        else:
+            state["last_step"] = step
         status = "committed locally"
-        if state.get("push") and final:
+        if state.get("push") and final and not state.get("pushed"):
             P = _git(repo, "push", "-u", "origin", state["branch"], timeout=240)
-            status = "committed + pushed" if P.returncode == 0 else "committed (push pending)"
+            if P.returncode == 0:
+                state["pushed"] = True
+                status = "committed + pushed"
+            else:
+                status = "committed locally, push pending"
         print(f"auto-commit: {run} step {step} {status} on {state['branch']}")
     except Exception as exc:
         print(f"auto-commit skipped: {exc}")
@@ -1009,7 +1030,7 @@ def train(cfg, resume=False, stop_at=None):
                                 "best_psnr": float(vpsnr)}, _bt)
                     os.replace(_bt, out / "best.pt")
                     print(f"  new best val PSNR {best_psnr:.2f} dB")
-                if auto_state:
+                if auto_state and step < end_step:
                     _auto_commit_results(out, cfg, step, auto_state)
 
             if step % tn["ckpt_every"] == 0 or step >= end_step:
@@ -1027,7 +1048,7 @@ def train(cfg, resume=False, stop_at=None):
 
     _save(out / "final.pt", model, ema, opt, scaler, step, cfg)
     if auto_state:
-        _auto_commit_results(out, cfg, step, auto_state)
+        _auto_commit_results(out, cfg, step, auto_state, final=True)
     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, out / "ema.pt")
     f.close()
     fm.close()
