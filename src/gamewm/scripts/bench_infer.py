@@ -52,7 +52,7 @@ def main():
         from gamewm.diffusion.flow import sample_chunk
         ctx = torch.randn((args.batch, 3, C, 36, 48), device=dev)
         act = torch.zeros(args.batch, T, dtype=torch.long, device=dev)
-        for steps in (2, 4, 8, 15):
+        for steps in (1, 2, 4, 8, 15):
             sample_chunk(model, ctx, steps=steps, actions=act)
             sync(dev)
             s = time.time()

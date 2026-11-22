@@ -12,6 +12,7 @@ Reports, on frozen held-out clips:
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -51,23 +52,29 @@ def grad_terms(pred, gt):
     return float(ep / max(eg, 1e-6)), float(edge)
 
 
-def one_chunk_quality(model, ctx, gt, acts, cfg, dev):
+def one_chunk_quality(model, ctx, gt, acts, cfg, dev, seed=9000):
     T = cfg["data"]["target"]
+    # fixed CPU-generated noise so CUDA and MPS runs receive identical draws
+    g = torch.Generator(device="cpu").manual_seed(int(seed))
+    b, c, _, h, w = ctx.shape
+    eps = torch.randn(b, c, T, h, w, generator=g).to(dev)
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
                                          enabled=dev.type == "cuda"):
-        pred = sample_chunk(model, ctx, steps=1, actions=acts)
+        pred = sample_chunk(model, ctx, steps=1, actions=acts, eps=eps)
     rows = []
     for h in range(T):
-        p, g = pred[:, :, h].float(), gt[:, :, h].float()
-        pn, gn = (p + 1) / 2, (g + 1) / 2
+        p, gt_h = pred[:, :, h].float(), gt[:, :, h].float()
+        pn, gn = (p + 1) / 2, (gt_h + 1) / 2
         mse = float(((pn - gn) ** 2).mean())
         ratio, edge = grad_terms(pn, gn)
         try:
-            lp = float(lpips_fn(p, g))  # LPIPS expects [-1, 1]
-        except Exception:
-            lp = float("nan")
+            lp = float(lpips_fn(p, gt_h))  # LPIPS expects [-1, 1]
+        except Exception as exc:
+            raise RuntimeError(f"LPIPS failed: {exc}") from exc
+        if not math.isfinite(lp):
+            raise RuntimeError("LPIPS returned non-finite value")
         rows.append({"h": h + 1, "mse": mse, "psnr": psnr_unit(mse),
-                     "ssim": float(ssim(pn, gn)), "lpips": lp,
+                     "ssim": float(ssim(p, gt_h)), "lpips": lp,
                      "grad_ratio": ratio, "edge_l1": edge})
     return rows, pred
 
@@ -111,10 +118,10 @@ def rollout(model, ctx, acts, chunks, T, dev, reset_gt=None, eps_seed=None):
             a = acts[:, k * T:(k + 1) * T]
             eps = None
             if eps_seed is not None:
-                g = torch.Generator(device=dev)
+                g = torch.Generator(device="cpu")
                 g.manual_seed(int(eps_seed) + k)
                 b, c, _, h, w = cur.shape
-                eps = torch.randn(b, c, T, h, w, device=dev, generator=g)
+                eps = torch.randn(b, c, T, h, w, generator=g).to(dev)
             p = sample_chunk(model, cur, steps=1, actions=a, eps=eps)
             parts.append(p.float())
             cur = torch.cat([cur[:, :, p.shape[2]:], p.detach()], dim=2)
@@ -178,7 +185,8 @@ def main():
             ctx = x[:, :C][None].to(dev) / 127.5 - 1
             gt = x[:, C:C + T][None].to(dev) / 127.5 - 1
             acts = torch.from_numpy(target_actions(act[None], C, T)).to(dev)
-            rows, pred = one_chunk_quality(model, ctx, gt, acts, cfg, dev)
+            rows, pred = one_chunk_quality(model, ctx, gt, acts, cfg, dev,
+                                           seed=9000 + len(q_rows))
             q_rows.append({k: float(np.mean([r[k] for r in rows]))
                            for k in ("mse", "psnr", "ssim", "lpips",
                                      "grad_ratio", "edge_l1")})

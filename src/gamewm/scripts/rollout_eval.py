@@ -110,24 +110,27 @@ def find_clips(ds, need, per_run=1, max_runs=None):
 def validate_clips(clips, ds, need, split):
     ok = []
     seen = set()
+    by_name = {p.name: p for p in ds.files}
     for c in clips:
-        f = Path(c["file"])
+        f = resolve_clip(c["file"])
+        # rebase an absolute foreign path onto the local split file of the same name
+        if f.name in by_name:
+            f = by_name[f.name]
+        elif f not in ds.files:
+            continue
         key = (str(f), int(c["start"]))
         if key in seen:
             continue
         seen.add(key)
-        if f not in ds.files:
-            continue
         start = int(c["start"])
-        clip_len = int(np.load(f, mmap_mode="r").shape[0])
-        # full requested span must exist and pass the split mask
         starts = valid_starts(ds, f, need)
         if starts is None or start not in set(int(s) for s in starts):
             continue
-        # shifted target-action slice: rows [start+C-1, start+need-2]
         if not action_ok(ds, f, start, need):
             continue
-        ok.append(c)
+        c2 = dict(c)
+        c2["file"] = str(f)
+        ok.append(c2)
     return ok
 
 

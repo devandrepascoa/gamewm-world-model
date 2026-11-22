@@ -105,8 +105,9 @@ cd ~/gamewm && source .venv/bin/activate
 # 1) inference latency (this also verifies MPS execution): batch 1 (interactive target
 #    is < 200 ms per 4-frame chunk) and the production batch 8/4
 python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --batch 1
-python -m gamewm.scripts.bench_infer --batch 8 --dim 384 --depth 12   # if supported
-# (or just use the train-step benchmark below for throughput)
+python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --batch 8
+# bench_infer timings include the deployed one-step sampler (steps=1) and the
+# multi-step variants; report both the 1-step chunk latency and the model forward
 
 # 2) steady-state train bench: production batch + SHORT aux ramp so the generated-context
 #    path is actually exercised; measure s/step from log.csv AFTER the ramp
@@ -121,7 +122,10 @@ yaml.safe_dump(c, open("/tmp/m5_bench.yaml", "w"), sort_keys=False)
 PY
 python -m gamewm.train --config /tmp/m5_bench.yaml --steps 400 \
   --eval-every 100000 --ckpt-every 100000 --workers 2
-# steady-state = mean s_per_step for log.csv rows with step > 250
+# steady-state = mean s_per_step for /tmp/m5_bench/log.csv rows with step > 250
+# (the short aux ramp guarantees the generated-context path is included)
+# then subtract LATER the measured cost of one routine eval (metrics.csv lines timed
+# via the log timestamps) and the checkpoint saves before computing the 1-hour budget
 ```
 
 Take `s_per_step` from `data/ckpt/l1_m5_capacity/metrics.csv` (or the printed
@@ -133,9 +137,35 @@ steps ≈ (3600 − 600 eval/overhead) / s_per_step
 
 Example: `s/step = 0.18` → ~16,000 steps; `0.30` → ~10,000; `0.45` → ~6,600.
 Set `train.steps` in the config to the computed value (round down), and keep
-`eval_every ≈ steps / 8` so you get ~8 validation points.
+Round the step count **down to a multiple of four** and set
+`eval_every = steps // 4` so you get exactly four validation points **and the final step
+(eval at step == steps) is always evaluated**.
 
 ---
+
+## 3.5 Smoke-test the validation path on the Mac before going offline
+
+Do this **once** on the copied pin, on the Mac, before starting the timed run:
+
+```bash
+cd ~/gamewm && source .venv/bin/activate
+brew install ffmpeg lfs 2>/dev/null || true
+# cache LPIPS weights while online (evaluator now raises on non-finite LPIPS)
+python -c "import lpips; lpips.LPIPS(net='alex', verbose=False); print('lpips cached')"
+
+# one real validation pass on the pinned 30k EMA (a few minutes)
+python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt \
+  --chunks 5 --limit 2 --out reports/m5_smoke_quality.json
+python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz \
+  --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --out reports/m5_smoke_engine.md
+python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt \
+  --split val --chunks 3 --clips-file reports/clips_val_15.json --out reports/m5_smoke_rollout.json
+```
+
+The frozen manifest uses portable path resolution (absolute Linux paths are rebased onto the
+local `data/` root or matched by shard filename), noise for quality/rollout comparisons is
+CPU-generated and moved to the device so CUDA and MPS see identical draws, and LPIPS/SSIM
+now use the correct value ranges. If the smoke test passes, the Mac can run offline.
 
 ## 4. The 1-hour training run (primary Mac deliverable)
 
@@ -241,26 +271,34 @@ git config user.email "devandrepascoa@users.noreply.github.com"
 gh auth login          # or: git remote set-url origin https://<PAT>@github.com/devandrepascoa/gamewm-world-model.git
 ```
 
-**After every validation point (partial results)**
+**After every validation point (partial results; commit works offline)**
 
 ```bash
 cd ~/gamewm
 mkdir -p results/l1_m5_capacity
 cp data/ckpt/l1_m5_capacity/metrics.csv results/l1_m5_capacity/metrics.csv
 cp data/ckpt/l1_m5_capacity/log.csv     results/l1_m5_capacity/log.csv
+# metadata promised above: effective config, source sha, env, timings, checkpoint step
+cp data/ckpt/l1_m5_capacity/config.yaml results/l1_m5_capacity/config.yaml 2>/dev/null || true
+git rev-parse HEAD > results/l1_m5_capacity/source_sha.txt
+{ python -V; uv pip freeze | grep -Ei '^(torch|numpy|opencv|pyyaml)'; } \
+  > results/l1_m5_capacity/env.txt
+tail -1 results/l1_m5_capacity/metrics.csv > results/l1_m5_capacity/checkpoint_step.txt
+tail -1 results/l1_m5_capacity/log.csv > results/l1_m5_capacity/last_log_row.txt
 git add results reports
 git commit -m "m5 partial: l1_m5_capacity step $(tail -1 results/l1_m5_capacity/metrics.csv | cut -d, -f1)"
-git push origin master
+# push the CURRENT branch (not master), or leave the commit and push when back online
+git push -u origin "$(git branch --show-current)"
 ```
 
-Do this **every ~15 min** while the 1-hour run is going (or after each eval). Partial
-commits are expected — they let me compare your curve live with the 3060 clean run.
+Do this **after each routine eval** (four times in the 1-hour run). Partial commits are
+expected — they let me compare your curve live with the 3060 clean run.
 
 **At the end of the run (final results)**
 
 ```bash
 cd ~/gamewm
-# 1) commit all small artifacts
+# 1) run the end-of-run suite and collect metadata BEFORE committing
 python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
   --chunks 25 --limit 12 --out reports/quality_m5_capacity.json
 python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz \
@@ -270,24 +308,26 @@ python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
   --out reports/rollout_m5_capacity_val15.json
 cp data/ckpt/l1_m5_capacity/metrics.csv results/l1_m5_capacity/final_metrics.csv
 cp data/ckpt/l1_m5_capacity/log.csv     results/l1_m5_capacity/final_log.csv
+# one fixed-clip preview (small, tracked)
+cp reports/*m5_capacity* results/l1_m5_capacity/ 2>/dev/null || true
+shasum -a 256 data/ckpt/l1_m5_capacity/final.pt | tee results/l1_m5_capacity/final_sha256.txt
 git add results reports
 git commit -m "m5 final: l1_m5_capacity 1h run (validation + quality + engine + drift)"
-git push origin master
+git push -u origin "$(git branch --show-current)"
 
 # 2) checkpoint is too big for git -> rsync it back to the 3060 laptop
 rsync -av --progress data/ckpt/l1_m5_capacity/final.pt \
   LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/data/ckpt/l1_m5_capacity/final.pt
-# record the checksum for the transfer
-shasum -a 256 data/ckpt/l1_m5_capacity/final.pt | tee results/l1_m5_capacity/final_sha256.txt
 ```
 
-If rsync is not possible, install git-lfs and push the checkpoint (optional):
+If rsync is not possible, push the checkpoint with git-lfs (optional):
 
 ```bash
 brew install git-lfs && git lfs install
 git lfs track "*.pt" && git add .gitattributes
 git add data/ckpt/l1_m5_capacity/final.pt
-git commit -m "m5 final: checkpoint (lfs)" && git push origin master
+git commit -m "m5 final: checkpoint (lfs)"
+git push -u origin "$(git branch --show-current)"
 ```
 
 **What to send:** the pushed commits (`results/` + `reports/`) are enough for me to
