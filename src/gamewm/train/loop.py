@@ -67,6 +67,12 @@ def build_model(cfg):
 _ACTION_BANK_DS = None
 
 
+def _require_resume_ckpt(resume, ckpt):
+    """Raise when --resume was requested but the checkpoint does not exist."""
+    if resume and not Path(ckpt).exists():
+        raise SystemExit(f"--resume requested but checkpoint is missing: {ckpt}")
+
+
 def _rotate_checkpoints(recent, keep):
     """Delete the oldest checkpoint files once more than `keep` exist."""
     removed = []
@@ -474,8 +480,7 @@ def train(cfg, resume=False, stop_at=None):
 
     start_step = 0
     ckpt = out / "last.pt"
-    if resume and not ckpt.exists():
-        raise SystemExit(f"--resume requested but checkpoint is missing: {ckpt}")
+    _require_resume_ckpt(resume, ckpt)
     if resume and ckpt.exists():
         ck = torch.load(ckpt, map_location="cpu", weights_only=False)
         start_step = int(ck["step"])

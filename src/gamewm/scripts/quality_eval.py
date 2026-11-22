@@ -31,13 +31,23 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def psnr_mse(mse):
-    """PSNR for normalized [-1, 1] tensors (data range 2)."""
-    return 10.0 * np.log10(4.0 / max(mse, 1e-3))
+    """PSNR for normalized [-1, 1] tensors (data range 2). Uncapped."""
+    return 10.0 * np.log10(4.0 / max(float(mse), 1e-12))
 
 
 def psnr_unit(mse):
-    """PSNR for [0, 1] tensors (data range 1)."""
-    return 10.0 * np.log10(1.0 / max(mse, 1e-3))
+    """PSNR for [0, 1] tensors (data range 1). Uncapped (no 30 dB ceiling)."""
+    return 10.0 * np.log10(1.0 / max(float(mse), 1e-12))
+
+
+def _bootstrap_ci(vals, n=2000, seed=0):
+    """95% percentile bootstrap CI of the mean."""
+    arr = np.asarray(vals, dtype=float)
+    if arr.size == 0:
+        return [float("nan"), float("nan")]
+    rng = np.random.default_rng(seed)
+    means = rng.choice(arr, size=(n, arr.size), replace=True).mean(axis=1)
+    return [float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))]
 
 
 def grad_terms(pred, gt):
@@ -139,6 +149,8 @@ def main():
     ap.add_argument("--split", default="val", choices=["val", "test"])
     ap.add_argument("--chunks", type=int, default=25)  # 5 s at T=4
     ap.add_argument("--limit", type=int, default=24)
+    ap.add_argument("--render-clips-file", default=None,
+                    help="optional short-span clip manifest for the h1-T render metric")
     ap.add_argument("--out", default="reports/quality.json")
     args = ap.parse_args()
 
@@ -156,31 +168,47 @@ def main():
                        files_split=split_dir, valid_root=str(root / "valid"),
                        valid_split=args.split, actions_root=str(root / "actions"),
                        use_event_weights=False, use_dedup=False)
-    clips = []
-    for f in ds.files:
-        vp = ds.valid_root / f.name
-        if not vp.exists():
-            continue
-        valid = np.load(vp, mmap_mode="r")
-        clip = np.load(f, mmap_mode="r")
-        if len(clip) < need:
-            continue
-        starts = [s for s in range(0, len(clip) - need + 1) if valid[s:s + need].all()]
-        if not starts:
-            continue
-        clips.append({"file": str(f), "start": int(starts[len(starts) // 2]),
-                      "run": f.stem})
-        if len(clips) >= args.limit:
-            break
-    print(f"{len(clips)} clips | span {need} frames ({need / 20:.1f}s)")
 
-    q_rows, mov = [], {"grad_ratio": [], "edge_l1": [], "coverage": []}
-    roll = {"free": [], "repeat": [], "reset": []}
-    hs = [20, 60, 100]
+    def _list_clips(span, limit):
+        out = []
+        for f in ds.files:
+            vp = ds.valid_root / f.name
+            if not vp.exists():
+                continue
+            valid = np.load(vp, mmap_mode="r")
+            clip = np.load(f, mmap_mode="r")
+            if len(clip) < span:
+                continue
+            starts = [s0 for s0 in range(0, len(clip) - span + 1)
+                      if valid[s0:s0 + span].all()]
+            if not starts:
+                continue
+            out.append({"file": str(f), "start": int(starts[len(starts) // 2]),
+                        "run": f.stem})
+            if len(out) >= limit:
+                break
+        return out
+
+    stab_clips = _list_clips(need, args.limit)
+    render_clips = stab_clips
+    if args.render_clips_file:
+        man = json.loads(Path(args.render_clips_file).read_text())
+        render_clips = [{"file": str(c["file"]), "start": int(c["start"]),
+                         "run": c.get("run", Path(c["file"]).stem)}
+                        for c in man["clips"]]
+    print(f"{len(render_clips)} render clips | {len(stab_clips)} stability clips | "
+          f"stability span {need} frames ({need / 20:.1f}s)")
+
+    q_rows = []
+    mov = {"grad_ratio": [], "edge_l1": [], "coverage": []}
+    h_model, h_repeat = {}, {}
+    per_clip_delta = []
     with torch.no_grad():
-        for c in clips:
-            clip = np.load(c["file"], mmap_mode="r")[c["start"]:c["start"] + need]
-            act = np.load(ds.actions_root / Path(c["file"]).name)[c["start"]:c["start"] + need]
+        for c in render_clips:
+            span = C + T
+            clip = np.load(c["file"], mmap_mode="r")[c["start"]:c["start"] + span]
+            act = np.load(ds.actions_root / Path(c["file"]).name)[
+                c["start"]:c["start"] + span]
             x = torch.from_numpy(np.ascontiguousarray(clip)).permute(3, 0, 1, 2).float()
             ctx = x[:, :C][None].to(dev) / 127.5 - 1
             gt = x[:, C:C + T][None].to(dev) / 127.5 - 1
@@ -190,21 +218,41 @@ def main():
             q_rows.append({k: float(np.mean([r[k] for r in rows]))
                            for k in ("mse", "psnr", "ssim", "lpips",
                                      "grad_ratio", "edge_l1")})
-            gt_frames = (gt[0].permute(1, 0, 2, 3))  # (T,3,H,W) normalized
-            pred_frames = (pred[0].permute(1, 0, 2, 3))
+            for r in rows:
+                h_model.setdefault(r["h"], []).append(r["psnr"])
+            last = ctx[:, :, -1:]
+            for h in range(1, T + 1):
+                gn = (gt[:, :, h - 1] + 1) / 2
+                rn = (last + 1) / 2
+                h_repeat.setdefault(h, []).append(
+                    psnr_unit(float(((rn - gn) ** 2).mean())))
+            per_clip_delta.append(float(np.mean(
+                [h_model[h][-1] - h_repeat[h][-1] for h in range(1, T + 1)])))
+            gt_frames = gt[0].permute(1, 0, 2, 3)
+            pred_frames = pred[0].permute(1, 0, 2, 3)
             r, e, cov = moving_edge(pred_frames, gt_frames)
             if r is not None:
                 mov["grad_ratio"].append(r)
                 mov["edge_l1"].append(e)
                 mov["coverage"].append(cov)
-            # longer free-running + GT-reset branches
+
+    roll = {"free": [], "repeat": [], "reset": []}
+    hs = [20, 60, 100]
+    with torch.no_grad():
+        for c in stab_clips:
+            clip = np.load(c["file"], mmap_mode="r")[c["start"]:c["start"] + need]
+            act = np.load(ds.actions_root / Path(c["file"]).name)[
+                c["start"]:c["start"] + need]
+            x = torch.from_numpy(np.ascontiguousarray(clip)).permute(3, 0, 1, 2).float()
+            ctx = x[:, :C][None].to(dev) / 127.5 - 1
             acts_all = torch.from_numpy(
                 target_actions(act[None], C, args.chunks * T)).to(dev)
-            free = rollout(model, ctx, acts_all, args.chunks, T, dev,
-                           eps_seed=4242)
+            free = rollout(model, ctx, acts_all, args.chunks, T, dev, eps_seed=4242)
             gt_all = (x[:, C:C + args.chunks * T][None].to(dev) / 127.5 - 1)
+
             def reset_ctx(k):
                 return (x[:, C + k * T - C:C + k * T][None].to(dev) / 127.5 - 1)
+
             reset = rollout(model, ctx, acts_all, args.chunks, T, dev,
                             reset_gt=reset_ctx, eps_seed=4242)
             last = ctx[:, :, -1:]
@@ -212,18 +260,29 @@ def main():
             for h in hs:
                 if h > args.chunks * T:
                     continue
-                roll["free"].append(float(((free[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
-                roll["repeat"].append(float(((rep[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
-                roll["reset"].append(float(((reset[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
+                roll["free"].append(float(
+                    ((free[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
+                roll["repeat"].append(float(
+                    ((rep[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
+                roll["reset"].append(float(
+                    ((reset[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
 
     agg = {k: float(np.mean([r[k] for r in q_rows]))
            for k in ("mse", "psnr", "ssim", "lpips", "grad_ratio", "edge_l1")}
     motion = {k: (float(np.mean(v)) if v else None) for k, v in mov.items()}
+    repeat_stats = {
+        "model_psnr": float(np.mean([np.mean(v) for v in h_model.values()])),
+        "repeat_psnr": float(np.mean([np.mean(v) for v in h_repeat.values()])),
+        "delta_per_clip": float(np.mean(per_clip_delta)) if per_clip_delta else None,
+        "delta_ci": _bootstrap_ci(per_clip_delta),
+        "per_horizon_delta": {str(h): float(np.mean(
+            [h_model[h][i] - h_repeat[h][i] for i in range(len(h_model[h]))]))
+            for h in sorted(h_model)},
+    }
     stability = {}
-    n = len(roll["free"]) // max(1, len([h for h in hs if h <= args.chunks * T]))
     per_h = len([h for h in hs if h <= args.chunks * T])
     for j, h in enumerate([h for h in hs if h <= args.chunks * T]):
-        vals = {k: [roll[k][j + i * per_h] for i in range(len(clips))]
+        vals = {k: [roll[k][j + i * per_h] for i in range(len(stab_clips))]
                 for k in ("free", "repeat", "reset")}
         stability[f"h{h}"] = {
             "free_mse": float(np.mean(vals["free"])),
@@ -232,19 +291,29 @@ def main():
             "reset_mse": float(np.mean(vals["reset"])),
             "free_over_reset": float(np.mean(vals["free"]) / max(np.mean(vals["reset"]), 1e-9)),
         }
-    res = {"ckpt": args.ckpt, "clips": len(clips), "span_frames": need,
-           "clip_detail": [{"file": c["file"], "start": c["start"],
-                            "run": c["run"]} for c in clips],
-           "one_chunk": agg, "motion": motion, "stability": stability}
+    res = {"ckpt": args.ckpt, "render_clips": len(render_clips),
+           "stability_clips": len(stab_clips), "span_frames": need,
+           "render_clip_detail": [{"file": c["file"], "start": c["start"],
+                                   "run": c["run"]} for c in render_clips],
+           "stability_clip_detail": [{"file": c["file"], "start": c["start"],
+                                      "run": c["run"]} for c in stab_clips],
+           "one_chunk": agg, "one_chunk_vs_repeat": repeat_stats,
+           "motion": motion, "stability": stability}
     op = Path(args.out)
     op.parent.mkdir(parents=True, exist_ok=True)
     op.with_suffix(".json").write_text(json.dumps(res, indent=1))
+    rs = repeat_stats
     lines = ["# Quality evaluation", "",
-             f"- ckpt `{args.ckpt}` | {len(clips)} clips | span {need} frames "
+             f"- ckpt `{args.ckpt}` | {len(render_clips)} render clips | "
+             f"{len(stab_clips)} stability clips | span {need} frames "
              f"({need / 20:.1f}s)",
              f"- h1-h{T} PSNR {agg['psnr']:.2f} | SSIM {agg['ssim']:.3f} | "
              f"LPIPS {agg['lpips']:.3f} | grad-ratio {agg['grad_ratio']:.3f} | "
              f"edge-L1 {agg['edge_l1']:.4f}",
+             f"- paired vs repeat-last: model {rs['model_psnr']:.2f} dB / "
+             f"repeat {rs['repeat_psnr']:.2f} dB / delta "
+             f"{rs['delta_per_clip']:+.2f} dB "
+             f"(95% CI {rs['delta_ci'][0]:+.2f} .. {rs['delta_ci'][1]:+.2f})",
              f"- moving-region grad-ratio {motion['grad_ratio']} | "
              f"edge-L1 {motion['edge_l1']} | coverage {motion['coverage']}", ""]
     for h, v in stability.items():

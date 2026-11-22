@@ -74,6 +74,14 @@ def predict(model, ctx, act_chunk, steps, eps=None):
     return sample_chunk(model, ctx, steps=steps, actions=act_chunk, eps=eps)
 
 
+def repeat_prediction(ctx0):
+    """Repeat-last baseline: last context frame as a (N,3,H,W) prediction."""
+    assert ctx0.dim() == 5, ctx0.shape
+    last = ctx0[:, :, -1]
+    assert last.dim() == 4, last.shape
+    return last
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", default="data/ckpt/l1_act2_pilot/ema.pt")
@@ -113,20 +121,24 @@ def main():
         rows = []
         for f, s, clip, actions in wins:
             ctx0 = to_t(clip[s:s + C], dev)
+            noise = torch.Generator(device="cpu").manual_seed(12345 + len(rows))
             # action branch sensitivity uses shared noise on the first chunk
-            eps0 = torch.randn(1, 3, T, clip.shape[1], clip.shape[2], device=dev)
+            eps0 = torch.randn(1, 3, T, clip.shape[1], clip.shape[2],
+                               generator=noise).to(dev)
             preds = []
             cur = ctx0
             for k in range(args.chunks):
                 a = torch.from_numpy(_target_actions(
                     actions[s + k * T:s + k * T + C + T], C, T).astype(np.int64)
                 ).to(dev)[None]
-                p = predict(model, cur, a, args.steps)
+                eps = torch.randn(1, 3, T, clip.shape[1], clip.shape[2],
+                                  generator=noise).to(dev)
+                p = predict(model, cur, a, args.steps, eps=eps)
                 preds.append(p)
                 cur = torch.cat([cur[:, :, p.shape[2]:], p.detach()], dim=2)
             gen = torch.cat(preds, dim=2)
             gt = to_t(clip[s + C:s + C + args.chunks * T], dev)
-            last = ctx0[:, :, -1:]
+            last = repeat_prediction(ctx0)
             a0 = torch.from_numpy(_target_actions(
                 actions[s:s + C + T], C, T).astype(np.int64)).to(dev)[None]
             perm = torch.randperm(a0.shape[1], device=dev)
@@ -139,6 +151,7 @@ def main():
                 p = gen[:, :, h - 1]
                 g = gt[:, :, h - 1]
                 rep = last
+                assert rep.shape == g.shape, (rep.shape, g.shape)
                 rows.append({
                     "run": Path(f).stem, "h": h,
                     "model_mse": ((p - g) ** 2).mean().item(),
@@ -157,14 +170,15 @@ def main():
     lines = ["# Evaluation", ""]
     for split, rows in results.items():
         lines.append(f"## {split}")
-        lines.append("| h | model PSNR | repeat PSNR | model SSIM | model MSE | shuffled PSNR | zero PSNR |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("| h | model PSNR | repeat PSNR | GT-action PSNR | model SSIM | model MSE | shuffled PSNR | zero PSNR |")
+        lines.append("|---|---|---|---|---|---|---|---|")
         for h in HORIZONS:
             rr = [r for r in rows if r["h"] == h]
             if not rr:
                 continue
             mean = lambda k: float(np.mean([r[k] for r in rr]))
             lines.append(f"| {h} | {mean('model_psnr'):.2f} | {mean('repeat_psnr'):.2f} | "
+                         f"{mean('gt_psnr'):.2f} | "
                          f"{mean('model_ssim'):.3f} | {mean('model_mse'):.1f} | "
                          f"{mean('shuffle_psnr'):.2f} | {mean('zero_psnr'):.2f} |")
         lines.append("")
