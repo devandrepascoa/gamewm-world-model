@@ -1,0 +1,9 @@
+# Quality evaluation
+
+- ckpt `data/ckpt/l1_mirror05/best.pt` | 12 clips | span 116 frames (5.8s)
+- h1-h4 PSNR 34.16 | SSIM 0.956 | LPIPS 0.013 | grad-ratio 0.963 | edge-L1 0.0233
+- moving-region grad-ratio 0.8454736823610647 | edge-L1 0.07083165883604023 | coverage 0.4955471994148361
+
+- 1.0s: free 20.67 dB / repeat 17.98 dB / reset 24.54 dB | free/reset 2.44
+- 3.0s: free 17.08 dB / repeat 17.23 dB / reset 28.09 dB | free/reset 12.62
+- 5.0s: free 15.82 dB / repeat 16.39 dB / reset 21.55 dB | free/reset 3.74

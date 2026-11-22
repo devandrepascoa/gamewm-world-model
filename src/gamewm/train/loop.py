@@ -402,14 +402,14 @@ def train(cfg, resume=False, stop_at=None):
         dn["shards"], context=C, target=T, files_split="train",
         valid_root=dn.get("valid"), valid_split="val",
         actions_root=dn.get("actions"), use_event_weights=False, use_dedup=False,
-        extra=int(dn.get("window_extra", 0)),
+        extra=0,
     )
     print("val dataset:", val.stats())
     test = WindowDataset(
         dn["shards"], context=C, target=T, files_split="test",
         valid_root=dn.get("valid"), valid_split="test",
         actions_root=dn.get("actions"), use_event_weights=False, use_dedup=False,
-        extra=int(dn.get("window_extra", 0)),
+        extra=0,
     )
     print("test dataset:", test.stats())
 
@@ -561,6 +561,17 @@ def train(cfg, resume=False, stop_at=None):
             frames, act = batch
             frames = frames.to(dev, non_blocking=True)
             act = act.to(dev, non_blocking=True)
+            # horizontal mirror augmentation: flip frames and swap LEFT/RIGHT
+            # bits in the raw masks before any conditioning path is built
+            mirror_p = float(tn.get("mirror_p", 0.0))
+            if mirror_p > 0.0:
+                mir = (torch.rand(frames.shape[0], device=dev) < mirror_p)
+                if bool(mir.any()):
+                    frames = torch.where(mir.view(-1, 1, 1, 1, 1), frames.flip(-1), frames)
+                    l = act & 1
+                    r = (act >> 1) & 1
+                    swapped = (act & ~3) | (r << 0) | (l << 1)
+                    act = torch.where(mir.view(-1, 1), swapped, act)
             win = frames.shape[2]
             extra = win - (C + T)
             ctx, gt1 = frames[:, :, :C], frames[:, :, C:C + T]
@@ -574,6 +585,12 @@ def train(cfg, resume=False, stop_at=None):
                 ctx = ctx * (1 - m) + ctx[:, :, -2:-1].expand_as(ctx) * m
 
             t = torch.rand(frames.shape[0], device=dev)
+            # codex: supervise the deployment endpoint t=1 on a fraction of
+            # examples (one-step sampler starts from pure noise at t=1)
+            t1_frac = float(tn.get("t1_frac", 0.0))
+            if t1_frac > 0.0:
+                m1 = (torch.rand(frames.shape[0], device=dev) < t1_frac).float()
+                t = t * (1.0 - m1) + m1
             noisy, x0_target = corrupt(gt1, t)
             n_frames = C + T
             inp = torch.cat([ctx, noisy], dim=2)
@@ -599,29 +616,53 @@ def train(cfg, resume=False, stop_at=None):
             with torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
                 pred = model(inp, t, grad_ckpt=grad_ckpt, act=bits_model)[:, :, -T:]
                 loss = F.mse_loss(pred.float(), x0_target.float())
+                gw = float(tn.get("grad_loss", 0.0))
+                if gw > 0.0:
+                    # edge/anti-blur loss: L1 on horizontal + vertical RGB gradients
+                    pf, tf = pred.float(), x0_target.float()
+                    gx = (pf[..., :, 1:] - pf[..., :, :-1]) - (tf[..., :, 1:] - tf[..., :, :-1])
+                    gy = (pf[..., 1:, :] - pf[..., :-1, :]) - (tf[..., 1:, :] - tf[..., :-1, :])
+                    loss = loss + gw * 0.5 * (gx.abs().mean() + gy.abs().mean())
 
-            # ---- scheduled sampling on a fraction of batches (Self Forcing style)
+            # ---- multi-chunk generated-context stability training
             sched = tn.get("sched_sampling")
             if sched and extra >= T and step >= int(sched.get("start", 0)):
                 p_max = float(sched.get("p_max", 0.25))
                 ramp = max(1, int(sched.get("ramp_steps", 2000)))
                 frac = min(1.0, max(0.0, (step - int(sched.get("start", 0))) / ramp))
                 p_sched = p_max * frac
+                max_prev = min(int(sched.get("max_prev_chunks", 1)),
+                               max(1, extra // T))
+                cap = 1 + int(round(frac * (max_prev - 1)))
+                cap = min(cap, max_prev)
+                # half at the cap, half uniform 1..cap (same in both arms)
+                if torch.rand(1).item() < 0.5:
+                    depth = cap
+                else:
+                    depth = int(torch.randint(1, cap + 1, (1,)).item())
                 if p_sched > 0 and torch.rand(1).item() < p_sched:
-                    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
-                                                         enabled=fp16):
-                        gen1 = sample_chunk(model, ctx.detach(), steps=1, actions=a_t)
-                    if str(sched.get("control", "gen")) == "gt":
-                        ctx2 = frames[:, :, T:C + T].detach()
+                    ctrl = str(sched.get("control", "gen"))
+                    tgt_off = C + depth * T
+                    if ctrl == "gt":
+                        # matched control: GT context of the same depth, no prefix
+                        ctx2 = frames[:, :, tgt_off - C:tgt_off].detach()
                     else:
-                        ctx2 = torch.cat([ctx.detach()[:, :, T:], gen1.detach()], dim=2)
-                    gt2 = frames[:, :, C + T:C + 2 * T]
-                    a2 = target_actions(act, C + T, T)
+                        # clean seed context (primary-loss augmentations are not reused)
+                        cur = frames[:, :, :C].detach()
+                        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                                             enabled=fp16):
+                            for j in range(depth):
+                                a_j = target_actions(act, C + j * T, T)
+                                g_j = sample_chunk(model, cur, steps=1, actions=a_j)
+                                cur = torch.cat([cur[:, :, T:], g_j.detach()], dim=2)
+                        ctx2 = cur
+                    gt2 = frames[:, :, tgt_off:tgt_off + T]
+                    a2 = target_actions(act, tgt_off, T)
                     bits2 = torch.stack([((a2 >> i) & 1).float() for i in range(6)], dim=-1)
                     if keep is not None:
                         bits2 = bits2 * keep
-                    t2 = torch.rand(frames.shape[0], device=dev)
-                    noisy2, x0_2 = corrupt(gt2, t2)
+                    # supervised chunk at deployment endpoint t=1, fresh noise
+                    noisy2 = torch.randn_like(gt2)
                     inp2 = torch.cat([ctx2, noisy2], dim=2)
                     if int(cfg["model"].get("in_ch", 3)) > 3:
                         chan2 = bits2.permute(0, 2, 1)[:, :, :, None, None].expand(
@@ -630,10 +671,15 @@ def train(cfg, resume=False, stop_at=None):
                                             frames.shape[-2], frames.shape[-1], device=dev)
                         cond2[:, :, C:] = chan2
                         inp2 = torch.cat([inp2, cond2], dim=1)
+                    t2 = torch.ones(frames.shape[0], device=dev)
                     with torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
                         pred2 = model(inp2, t2, grad_ckpt=grad_ckpt, act=bits2)[:, :, -T:]
-                        loss = loss + float(sched.get("weight", 0.5)) * \
-                            F.mse_loss(pred2.float(), x0_2.float())
+                        aux = F.mse_loss(pred2.float(), gt2.float())
+                        loss = loss + float(sched.get("weight", 0.5)) * aux
+                    aux_sum = locals().get("aux_sum", 0.0) + float(aux.item())
+                    aux_cnt = locals().get("aux_cnt", 0) + 1
+                    depth_counts = locals().get("depth_counts", {})
+                    depth_counts[depth] = depth_counts.get(depth, 0) + 1
 
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
@@ -653,7 +699,13 @@ def train(cfg, resume=False, stop_at=None):
             if step % tn["log_every"] == 0:
                 dt = step_time_sum / n_run
                 step_dt_ema = 0.9 * step_dt_ema + 0.1 * dt
-                print(f"step {step:7d} | loss {run_loss / n_run:.4f} | lr {lr:.2e} | {dt:.3f}s/step")
+                print(f"step {step:7d} | loss {run_loss / n_run:.4f} | lr {lr:.2e} | {dt:.3f}s/step", end="")
+                if locals().get("aux_cnt", 0):
+                    print(f" | aux {locals().get('aux_sum', 0.0) / locals()['aux_cnt']:.4f}"
+                          f" n={locals()['aux_cnt']} depths={dict(sorted(locals().get('depth_counts', {}).items()))}",
+                          end="")
+                print()
+                aux_sum, aux_cnt, depth_counts = 0.0, 0, {}
                 gpu_mb = torch.cuda.max_memory_allocated() / 1e6 if dev.type == "cuda" else 0.0
                 w.writerow([step, f"{run_loss / n_run:.6f}", f"{lr:.3e}", f"{dt:.4f}",
                             f"{gnorm:.3f}", f"{gpu_mb:.1f}", f"{loss_ema:.6f}"])

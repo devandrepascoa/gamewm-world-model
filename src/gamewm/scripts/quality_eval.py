@@ -1,0 +1,235 @@
+"""Rendering-quality + rollout-stability evaluation.
+
+Reports, on frozen held-out clips:
+  * h1..h4 PSNR/SSIM/LPIPS with clean GT context (single-step sampler)
+  * sharpness: gradient-energy ratio pred/GT and edge L1 error, overall and on
+    moving regions (GT frame-difference mask)
+  * free-running 1 s / 3 s / 5 s MSE+PSNR vs repeat-last and vs a GT-reset branch
+
+    python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_sharp10/best.pt \
+        --chunks 25 --limit 24 --out reports/quality_sharp10.json
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from gamewm.data.dataset import WindowDataset
+from gamewm.diffusion.flow import sample_chunk, target_actions
+from gamewm.eval.metrics import lpips as lpips_fn
+from gamewm.eval.metrics import psnr, ssim
+from gamewm.train.loop import build_model
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def psnr_mse(mse):
+    return 10.0 * np.log10(4.0 / max(mse, 1e-3))
+
+
+def grad_terms(pred, gt):
+    """pred/gt normalized (N,3,H,W) -> (e_ratio, edge_l1, mask) on the full frame."""
+    gx_p = pred[..., :, 1:] - pred[..., :, :-1]
+    gy_p = pred[..., 1:, :] - pred[..., :-1, :]
+    gx_g = gt[..., :, 1:] - gt[..., :, :-1]
+    gy_g = gt[..., 1:, :] - gt[..., :-1, :]
+    ep = gx_p.abs().mean() + gy_p.abs().mean()
+    eg = gx_g.abs().mean() + gy_g.abs().mean()
+    edge = ((gx_p - gx_g).abs().mean() + (gy_p - gy_g).abs().mean()) * 0.5
+    return float(ep / max(eg, 1e-6)), float(edge)
+
+
+def one_chunk_quality(model, ctx, gt, acts, cfg, dev):
+    T = cfg["data"]["target"]
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                         enabled=dev.type == "cuda"):
+        pred = sample_chunk(model, ctx, steps=1, actions=acts)
+    rows = []
+    for h in range(T):
+        p, g = pred[:, :, h].float(), gt[:, :, h].float()
+        pn, gn = (p + 1) / 2, (g + 1) / 2
+        mse = float(((pn - gn) ** 2).mean())
+        ratio, edge = grad_terms(pn, gn)
+        try:
+            lp = float(lpips_fn(pn, gn))
+        except Exception:
+            lp = float("nan")
+        rows.append({"h": h + 1, "mse": mse, "psnr": psnr_mse(mse),
+                     "ssim": float(ssim(pn, gn)), "lpips": lp,
+                     "grad_ratio": ratio, "edge_l1": edge})
+    return rows, pred
+
+
+def moving_edge(pred_frames, gt_frames):
+    """Edge error / gradient ratio on pixels whose GT changed (moving regions)."""
+    ratios, edges, cov = [], [], []
+    for i in range(1, pred_frames.shape[0]):
+        g = gt_frames[i].float()
+        prev = gt_frames[i - 1].float()
+        mask = (g - prev).abs().mean(0) > (2.0 / 127.5)
+        if int(mask.sum()) < 8:
+            continue
+        p = pred_frames[i].float()
+        gxp = p[..., :, 1:] - p[..., :, :-1]
+        gyp = p[..., 1:, :] - p[..., :-1, :]
+        gxg = g[..., :, 1:] - g[..., :, :-1]
+        gyg = g[..., 1:, :] - g[..., :-1, :]
+        mx, my = mask[:, 1:], mask[1:, :]
+        if int(mx.sum()) == 0 or int(my.sum()) == 0:
+            continue
+        ep = float(gxp.abs().mean(0)[mx].mean() + gyp.abs().mean(0)[my].mean())
+        eg = float(gxg.abs().mean(0)[mx].mean() + gyg.abs().mean(0)[my].mean())
+        edge = float(((gxp - gxg).abs().mean(0)[mx].mean() + (gyp - gyg).abs().mean(0)[my].mean()) * 0.5)
+        ratios.append(ep / max(eg, 1e-6))
+        edges.append(edge)
+        cov.append(float(mask.float().mean()))
+    return (float(np.mean(ratios)) if ratios else None,
+            float(np.mean(edges)) if edges else None,
+            float(np.mean(cov)) if cov else None)
+
+
+def rollout(model, ctx, acts, chunks, T, dev, reset_gt=None):
+    parts = []
+    cur = ctx
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                         enabled=dev.type == "cuda"):
+        for k in range(chunks):
+            if k > 0 and reset_gt is not None:
+                cur = reset_gt(k)
+            a = acts[:, k * T:(k + 1) * T]
+            p = sample_chunk(model, cur, steps=1, actions=a)
+            parts.append(p.float())
+            cur = torch.cat([cur[:, :, p.shape[2]:], p.detach()], dim=2)
+    return torch.cat(parts, dim=2)
+
+
+def pooled(res, gts, hs):
+    err = res[:, :, :, :, :]
+    return float(F.mse_loss(err, gts).item())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--split", default="val", choices=["val", "test"])
+    ap.add_argument("--chunks", type=int, default=25)  # 5 s at T=4
+    ap.add_argument("--limit", type=int, default=24)
+    ap.add_argument("--out", default="reports/quality.json")
+    args = ap.parse_args()
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+    cfg = ck["cfg"]
+    model = build_model(cfg).to(dev)
+    model.load_state_dict(ck.get("ema") or ck["model"])
+    model.eval()
+    C, T = cfg["data"]["context"], cfg["data"]["target"]
+    need = C + args.chunks * T
+    root = ROOT / "data" / "supertux_l1_48"
+    split_dir = "train" if args.split == "val" else "test"
+    ds = WindowDataset(str(root / "shards"), context=C, target=T,
+                       files_split=split_dir, valid_root=str(root / "valid"),
+                       valid_split=args.split, actions_root=str(root / "actions"),
+                       use_event_weights=False, use_dedup=False)
+    clips = []
+    for f in ds.files:
+        vp = ds.valid_root / f.name
+        if not vp.exists():
+            continue
+        valid = np.load(vp, mmap_mode="r")
+        clip = np.load(f, mmap_mode="r")
+        if len(clip) < need:
+            continue
+        starts = [s for s in range(0, len(clip) - need + 1) if valid[s:s + need].all()]
+        if not starts:
+            continue
+        clips.append({"file": str(f), "start": int(starts[len(starts) // 2]),
+                      "run": f.stem})
+        if len(clips) >= args.limit:
+            break
+    print(f"{len(clips)} clips | span {need} frames ({need / 20:.1f}s)")
+
+    q_rows, mov = [], {"grad_ratio": [], "edge_l1": [], "coverage": []}
+    roll = {"free": [], "repeat": [], "reset": []}
+    hs = [20, 60, 100]
+    with torch.no_grad():
+        for c in clips:
+            clip = np.load(c["file"], mmap_mode="r")[c["start"]:c["start"] + need]
+            act = np.load(ds.actions_root / Path(c["file"]).name)[c["start"]:c["start"] + need]
+            x = torch.from_numpy(np.ascontiguousarray(clip)).permute(3, 0, 1, 2).float()
+            ctx = x[:, :C][None].to(dev) / 127.5 - 1
+            gt = x[:, C:C + T][None].to(dev) / 127.5 - 1
+            acts = torch.from_numpy(target_actions(act[None], C, T)).to(dev)
+            rows, pred = one_chunk_quality(model, ctx, gt, acts, cfg, dev)
+            q_rows.append({k: float(np.mean([r[k] for r in rows]))
+                           for k in ("mse", "psnr", "ssim", "lpips",
+                                     "grad_ratio", "edge_l1")})
+            gt_frames = (gt[0].permute(1, 0, 2, 3))  # (T,3,H,W) normalized
+            pred_frames = (pred[0].permute(1, 0, 2, 3))
+            r, e, cov = moving_edge(pred_frames, gt_frames)
+            if r is not None:
+                mov["grad_ratio"].append(r)
+                mov["edge_l1"].append(e)
+                mov["coverage"].append(cov)
+            # longer free-running + GT-reset branches
+            acts_all = torch.from_numpy(
+                target_actions(act[None], C, args.chunks * T)).to(dev)
+            free = rollout(model, ctx, acts_all, args.chunks, T, dev)
+            gt_all = (x[:, C:C + args.chunks * T][None].to(dev) / 127.5 - 1)
+            def reset_ctx(k):
+                return (x[:, C + k * T - C:C + k * T][None].to(dev) / 127.5 - 1)
+            reset = rollout(model, ctx, acts_all, args.chunks, T, dev,
+                            reset_gt=reset_ctx)
+            last = ctx[:, :, -1:]
+            rep = last.expand(-1, -1, args.chunks * T, -1, -1)
+            for h in hs:
+                if h > args.chunks * T:
+                    continue
+                roll["free"].append(float(((free[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
+                roll["repeat"].append(float(((rep[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
+                roll["reset"].append(float(((reset[:, :, h - 1] - gt_all[:, :, h - 1]) ** 2).mean()))
+
+    agg = {k: float(np.mean([r[k] for r in q_rows]))
+           for k in ("mse", "psnr", "ssim", "lpips", "grad_ratio", "edge_l1")}
+    motion = {k: (float(np.mean(v)) if v else None) for k, v in mov.items()}
+    stability = {}
+    n = len(roll["free"]) // max(1, len([h for h in hs if h <= args.chunks * T]))
+    per_h = len([h for h in hs if h <= args.chunks * T])
+    for j, h in enumerate([h for h in hs if h <= args.chunks * T]):
+        vals = {k: [roll[k][j + i * per_h] for i in range(len(clips))]
+                for k in ("free", "repeat", "reset")}
+        stability[f"h{h}"] = {
+            "free_mse": float(np.mean(vals["free"])),
+            "free_psnr": psnr_mse(float(np.mean(vals["free"]))),
+            "repeat_mse": float(np.mean(vals["repeat"])),
+            "reset_mse": float(np.mean(vals["reset"])),
+            "free_over_reset": float(np.mean(vals["free"]) / max(np.mean(vals["reset"]), 1e-9)),
+        }
+    res = {"ckpt": args.ckpt, "clips": len(clips), "span_frames": need,
+           "one_chunk": agg, "motion": motion, "stability": stability}
+    op = Path(args.out)
+    op.parent.mkdir(parents=True, exist_ok=True)
+    op.with_suffix(".json").write_text(json.dumps(res, indent=1))
+    lines = ["# Quality evaluation", "",
+             f"- ckpt `{args.ckpt}` | {len(clips)} clips | span {need} frames "
+             f"({need / 20:.1f}s)",
+             f"- h1-h{T} PSNR {agg['psnr']:.2f} | SSIM {agg['ssim']:.3f} | "
+             f"LPIPS {agg['lpips']:.3f} | grad-ratio {agg['grad_ratio']:.3f} | "
+             f"edge-L1 {agg['edge_l1']:.4f}",
+             f"- moving-region grad-ratio {motion['grad_ratio']} | "
+             f"edge-L1 {motion['edge_l1']} | coverage {motion['coverage']}", ""]
+    for h, v in stability.items():
+        lines.append(f"- {int(h[1:]) / 20:.1f}s: free {v['free_psnr']:.2f} dB / "
+                     f"repeat {psnr_mse(v['repeat_mse']):.2f} dB / reset "
+                     f"{psnr_mse(v['reset_mse']):.2f} dB | free/reset {v['free_over_reset']:.2f}")
+    op.write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()

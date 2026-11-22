@@ -38,8 +38,10 @@ MASK = {"left": 1, "right": 2, "jump": 4, "noop": 0}
 def write_script(path, prefix_len, branch_mask, branch_len):
     """Mask per frame: deterministic prefix, then hold branch mask."""
     lines = []
+    right_until = max(1, prefix_len - 20)
     for f in range(1, prefix_len + 1):
-        lines.append(f"{f} {MASK['right']}")
+        mask = MASK["right"] if f <= right_until else MASK["noop"]
+        lines.append(f"{f} {mask}")
     for f in range(prefix_len + 1, prefix_len + branch_len + 1):
         lines.append(f"{f} {branch_mask}")
     path.write_text("\n".join(lines) + "\n")
@@ -107,9 +109,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", default="data/ckpt/l1_x0_pilot2/best.pt")
     ap.add_argument("--probe", default="data/ckpt/state_probe.pt")
-    ap.add_argument("--states", type=int, default=12)
-    ap.add_argument("--prefix-min", type=int, default=130)
-    ap.add_argument("--prefix-max", type=int, default=260)
+    ap.add_argument("--states", type=int, default=60)
+    ap.add_argument("--prefix-min", type=int, default=60)
+    ap.add_argument("--prefix-max", type=int, default=158)
     ap.add_argument("--branch-len", type=int, default=100)
     ap.add_argument("--chunks", type=int, default=0)
     ap.add_argument("--workers", type=int, default=3)
@@ -132,7 +134,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="engine_branch_"))
     plan = []
     for i in range(args.states):
-        prefix = args.prefix_min + (i * 7) % max(1, args.prefix_max - args.prefix_min + 1)
+        prefix = args.prefix_min + (i * 2) % max(1, args.prefix_max - args.prefix_min + 1)
         plan.append({"id": i, "prefix": prefix})
 
     def build(item):
@@ -166,6 +168,7 @@ def main():
             gt_jump = float(st_j[b0, 1] - st_j[b0:min(len(st_j), b0 + 30), 1].min())
             gt_noop = float(st_n[b0, 1] - st_n[b0:min(len(st_n), b0 + 30), 1].min())
             pref_err = float(np.abs(st_l[1:b0, 0] - st_r[1:b0, 0]).max()) if b0 > 2 else 999
+            gt_px = float(-bg_shift(list(vids_l[b0:b0 + K]))[0])  # same metric as model
             ctx = vids_l[branch - C:branch]
             if len(ctx) < C:
                 continue
@@ -194,14 +197,20 @@ def main():
             mjump = float(preds["jump"][1])
             mnoop = float(preds["noop"][1])
 
+            scale_px = 0.15
+            exp_left = abs(gt_dx_left) * scale_px
+            exp_right = abs(gt_dx_right) * scale_px
+            gt_px = gt_dx_left * scale_px
             eligible_lr = (gt_dx_left < -64.0 and gt_dx_right > 64.0)
             eligible_jump = gt_jump > 25.0 and gt_noop < 12.0
-            ok_lr = (mdx_left < 0 and mdx_right > 0) if eligible_lr else None
-            ok_jump = (mjump > 2.0) if eligible_jump else None
+            ok_lr = (mdx_left < 0 and mdx_right > 0
+                     and abs(mdx_left) >= 0.5 * exp_left
+                     and abs(mdx_right) >= 0.5 * exp_right) if eligible_lr else None
+            ok_jump = (mjump > mnoop + 1.5) if eligible_jump else None
             results.append({
                 "id": item["id"], "prefix": P, "prefix_state_err": pref_err,
                 "gt_dx_left": gt_dx_left, "gt_dx_right": gt_dx_right,
-                "gt_jump": gt_jump, "gt_noop": gt_noop,
+                "gt_jump": gt_jump, "gt_noop": gt_noop, "gt_px": gt_px,
                 "model_dx_left": mdx_left, "model_dx_right": mdx_right,
                 "model_jump": mjump, "model_noop": mnoop,
                 "eligible_lr": bool(eligible_lr), "eligible_jump": bool(eligible_jump),
