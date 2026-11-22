@@ -255,14 +255,25 @@ PY
       --eval-every 100000 --ckpt-every 100000 --workers $w
   done
 done
-# compare mean s/step (rows step>100) -> examples/sec = batch / mean_s_per_step
+# rank by synchronized WALL-CLOCK examples/sec including batch retrieval, not s/step alone
 ```
 
-Rules: keep **peak LR 2e-4 for the first batch comparison** (no LR scaling until a batch is
-chosen), keep `preload: false` on macOS, use 4-6 workers only if loader-bound, and verify real
-GPU busyness with `sudo powermetrics --samplers gpu_power -i 1000` (or Activity Monitor GPU
-history) during the actual timed run - not just `s/step`. Report the chosen batch/workers and
-examples/sec with the results.
+Rules (codex-reviewed):
+- keep **peak LR 2e-4 for the first batch comparison**; no LR scaling until a batch is chosen
+- keep **`preload: false`** on macOS; 2 workers baseline, try 4 only if loader-bound
+- `s_per_step` excludes loader wait, so **rank by wall-clock examples/sec after warmup**; use the
+  150-step sweep to shortlist, then rerun the winners long enough to sample the depth-24
+  distribution and complete one full eval + save before deciding
+- at the depth-24 cap the mix averages ~**4.56 extra prefix forwards per update** before aux
+  supervision, so **recompute the 1-3 h step budgets from the winning depth-24 measurement**
+- verify real GPU busyness with `sudo powermetrics --samplers gpu_power -i 1000` (or Activity
+  Monitor GPU history) during the actual timed run
+- keep `train.compile` **off**: the wrapper changes state-dict keys (`_orig_mod.*`) and breaks
+  eager checkpoint/EMA interop; only an in-place `model.compile()` with eager-owned
+  weights/EMA/serialization would be acceptable later
+- patch4 starts at **batch 4** and is benchmarked separately
+
+Report the chosen batch/workers and wall-clock examples/sec with the results.
 
 ## 4. The 1–3 hour training run (primary Mac deliverable; scales to day-long runs)
 
