@@ -5,7 +5,9 @@ import json
 import math
 import os
 import random
+import shutil
 import subprocess
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -22,6 +24,48 @@ from gamewm.diffusion.flow import (action_bits, corrupt, rollout, sample_chunk,
                                     target_actions)
 from gamewm.models.dit import DiT
 from gamewm.platform import describe, get_device, require_accelerator
+
+
+def _auto_commit_results(out, cfg, step):
+    """Commit run results (metrics/log/config/runtime + reports) to the results branch.
+
+    Enabled with train.auto_commit; never raises into the training loop.
+    """
+    try:
+        repo = Path(__file__).resolve().parents[3]
+        git = ["git", "-C", str(repo)]
+        if subprocess.run(git + ["rev-parse", "--git-dir"], capture_output=True).returncode != 0:
+            return
+        out = Path(out)
+        run = out.name
+        branch = subprocess.run(git + ["rev-parse", "--abbrev-ref", "HEAD"],
+                                capture_output=True, text=True).stdout.strip()
+        if branch in ("", "master", "main", "HEAD"):
+            branch = "m5/" + time.strftime("%Y%m%d")
+            subprocess.run(git + ["checkout", "-b", branch], capture_output=True)
+        res = repo / "results" / run
+        res.mkdir(parents=True, exist_ok=True)
+        for name in ("metrics.csv", "log.csv", "config.yaml", "runtime.json"):
+            src = out / name
+            if src.exists():
+                shutil.copy2(src, res / name)
+        sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True,
+                             text=True).stdout.strip()
+        (res / "source_sha.txt").write_text(sha + "\n")
+        (res / "env.txt").write_text(
+            f"python {sys.version.split()[0]}\ntorch {torch.__version__}\n")
+        (res / "checkpoint_step.txt").write_text(f"step {step}\n")
+        subprocess.run(git + ["add", "results", "reports"], capture_output=True)
+        staged = subprocess.run(git + ["diff", "--cached", "--quiet"], capture_output=True)
+        if staged.returncode == 0:
+            return
+        subprocess.run(git + ["commit", "-m",
+                              f"auto: {run} step {step}"], capture_output=True, timeout=120)
+        subprocess.run(git + ["push", "-u", "origin", branch],
+                       capture_output=True, timeout=180)
+        print(f"auto-committed results for {run} step {step} on {branch}")
+    except Exception as exc:
+        print(f"auto-commit skipped: {exc}")
 
 
 class EMA:
@@ -928,6 +972,8 @@ def train(cfg, resume=False, stop_at=None):
                                 "best_psnr": float(vpsnr)}, _bt)
                     os.replace(_bt, out / "best.pt")
                     print(f"  new best val PSNR {best_psnr:.2f} dB")
+                if tn.get("auto_commit", False):
+                    _auto_commit_results(out, cfg, step)
 
             if step % tn["ckpt_every"] == 0 or step >= end_step:
                 path = out / f"ckpt_{step:07d}.pt"
@@ -943,6 +989,8 @@ def train(cfg, resume=False, stop_at=None):
                 break
 
     _save(out / "final.pt", model, ema, opt, scaler, step, cfg)
+    if tn.get("auto_commit", False):
+        _auto_commit_results(out, cfg, step)
     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, out / "ema.pt")
     f.close()
     fm.close()
