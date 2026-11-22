@@ -23,6 +23,7 @@ from gamewm.data.dataset import WindowDataset
 from gamewm.diffusion.flow import (action_bits, corrupt, sample_chunk,
                                    target_actions)
 from gamewm.train.loop import build_model
+from gamewm.platform import get_device
 
 
 def to_t(x, dev):
@@ -52,7 +53,7 @@ def main():
     ap.add_argument("--out", default="reports/gate_pilot.md")
     args = ap.parse_args()
 
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     obj = cfg.get("train", {}).get("objective", "velocity")

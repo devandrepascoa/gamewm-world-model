@@ -22,6 +22,7 @@ import numpy as np
 import torch
 
 from gamewm.diffusion.flow import sample_chunk
+from gamewm.platform import get_device
 
 ROOT = Path(__file__).resolve().parents[3]
 LEVEL = "data/levels/world1/welcome_antarctica.stl"
@@ -207,7 +208,7 @@ def bootstrap(preds, n=1000, seed=0):
 def score(args):
     from gamewm.train.loop import build_model
 
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     model = build_model(cfg).to(dev)

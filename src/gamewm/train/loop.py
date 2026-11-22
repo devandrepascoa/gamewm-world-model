@@ -21,6 +21,7 @@ from gamewm.data.dataset import WindowDataset, WeightedWindowSampler
 from gamewm.diffusion.flow import (action_bits, corrupt, rollout, sample_chunk,
                                     target_actions)
 from gamewm.models.dit import DiT
+from gamewm.platform import get_device
 
 
 class EMA:
@@ -380,7 +381,7 @@ def train(cfg, resume=False, stop_at=None):
     tn = cfg["train"]
     dn = cfg["data"]
     end_step = int(stop_at) if stop_at else int(tn["steps"])
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     out = Path(tn["out"])
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))

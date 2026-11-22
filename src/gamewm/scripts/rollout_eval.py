@@ -34,6 +34,7 @@ import torch.nn.functional as F
 from gamewm.data.dataset import WindowDataset
 from gamewm.diffusion.flow import action_bits, sample_chunk, target_actions
 from gamewm.train.loop import build_model
+from gamewm.platform import get_device
 
 ROOT = Path(__file__).resolve().parents[3]
 PX = 3 * 36 * 48  # pixels per generated frame
@@ -361,6 +362,24 @@ def write_preview(clip, free, out, C):
     return str(path)
 
 
+def resolve_clip(path):
+    """Make frozen clip manifests portable across machines/homes."""
+    p = Path(path)
+    if p.exists():
+        return p
+    parts = p.parts
+    if "data" in parts:
+        i = len(parts) - 1 - parts[::-1].index("data")
+        q = ROOT.joinpath(*parts[i:])
+        if q.exists():
+            return q
+    for sub in ("shards/train", "shards/val", "shards/test"):
+        q = ROOT / "data" / "supertux_l1_48" / sub / p.name
+        if q.exists():
+            return q
+    return p
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", default="data/ckpt/l1_x0_pilot2/best.pt")
@@ -380,7 +399,7 @@ def main():
     if args.limit is not None and args.limit < 1:
         sys.exit("--limit must be >= 1")
 
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = load_cfg(ck)
     if cfg.get("train", {}).get("objective", "x0") != "x0":
@@ -404,7 +423,7 @@ def main():
     preview_done = False
     with torch.no_grad():
         for n, c in enumerate(clips):
-            f = Path(c["file"])
+            f = resolve_clip(c["file"])
             clip = np.load(f, mmap_mode="r")[c["start"]:c["start"] + need]
             act = np.load(ds.actions_root / f.name)[c["start"]:c["start"] + need]
             free, reset, gt = run_rollouts(model, clip, act, C, T, args.chunks,

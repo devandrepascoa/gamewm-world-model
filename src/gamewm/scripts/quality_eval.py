@@ -24,12 +24,19 @@ from gamewm.diffusion.flow import sample_chunk, target_actions
 from gamewm.eval.metrics import lpips as lpips_fn
 from gamewm.eval.metrics import psnr, ssim
 from gamewm.train.loop import build_model
+from gamewm.platform import get_device
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
 def psnr_mse(mse):
+    """PSNR for normalized [-1, 1] tensors (data range 2)."""
     return 10.0 * np.log10(4.0 / max(mse, 1e-3))
+
+
+def psnr_unit(mse):
+    """PSNR for [0, 1] tensors (data range 1)."""
+    return 10.0 * np.log10(1.0 / max(mse, 1e-3))
 
 
 def grad_terms(pred, gt):
@@ -56,10 +63,10 @@ def one_chunk_quality(model, ctx, gt, acts, cfg, dev):
         mse = float(((pn - gn) ** 2).mean())
         ratio, edge = grad_terms(pn, gn)
         try:
-            lp = float(lpips_fn(pn, gn))
+            lp = float(lpips_fn(p, g))  # LPIPS expects [-1, 1]
         except Exception:
             lp = float("nan")
-        rows.append({"h": h + 1, "mse": mse, "psnr": psnr_mse(mse),
+        rows.append({"h": h + 1, "mse": mse, "psnr": psnr_unit(mse),
                      "ssim": float(ssim(pn, gn)), "lpips": lp,
                      "grad_ratio": ratio, "edge_l1": edge})
     return rows, pred
@@ -93,7 +100,7 @@ def moving_edge(pred_frames, gt_frames):
             float(np.mean(cov)) if cov else None)
 
 
-def rollout(model, ctx, acts, chunks, T, dev, reset_gt=None):
+def rollout(model, ctx, acts, chunks, T, dev, reset_gt=None, eps_seed=None):
     parts = []
     cur = ctx
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
@@ -102,7 +109,13 @@ def rollout(model, ctx, acts, chunks, T, dev, reset_gt=None):
             if k > 0 and reset_gt is not None:
                 cur = reset_gt(k)
             a = acts[:, k * T:(k + 1) * T]
-            p = sample_chunk(model, cur, steps=1, actions=a)
+            eps = None
+            if eps_seed is not None:
+                g = torch.Generator(device=dev)
+                g.manual_seed(int(eps_seed) + k)
+                b, c, _, h, w = cur.shape
+                eps = torch.randn(b, c, T, h, w, device=dev, generator=g)
+            p = sample_chunk(model, cur, steps=1, actions=a, eps=eps)
             parts.append(p.float())
             cur = torch.cat([cur[:, :, p.shape[2]:], p.detach()], dim=2)
     return torch.cat(parts, dim=2)
@@ -122,7 +135,7 @@ def main():
     ap.add_argument("--out", default="reports/quality.json")
     args = ap.parse_args()
 
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     model = build_model(cfg).to(dev)
@@ -179,12 +192,13 @@ def main():
             # longer free-running + GT-reset branches
             acts_all = torch.from_numpy(
                 target_actions(act[None], C, args.chunks * T)).to(dev)
-            free = rollout(model, ctx, acts_all, args.chunks, T, dev)
+            free = rollout(model, ctx, acts_all, args.chunks, T, dev,
+                           eps_seed=4242)
             gt_all = (x[:, C:C + args.chunks * T][None].to(dev) / 127.5 - 1)
             def reset_ctx(k):
                 return (x[:, C + k * T - C:C + k * T][None].to(dev) / 127.5 - 1)
             reset = rollout(model, ctx, acts_all, args.chunks, T, dev,
-                            reset_gt=reset_ctx)
+                            reset_gt=reset_ctx, eps_seed=4242)
             last = ctx[:, :, -1:]
             rep = last.expand(-1, -1, args.chunks * T, -1, -1)
             for h in hs:
@@ -211,6 +225,8 @@ def main():
             "free_over_reset": float(np.mean(vals["free"]) / max(np.mean(vals["reset"]), 1e-9)),
         }
     res = {"ckpt": args.ckpt, "clips": len(clips), "span_frames": need,
+           "clip_detail": [{"file": c["file"], "start": c["start"],
+                            "run": c["run"]} for c in clips],
            "one_chunk": agg, "motion": motion, "stability": stability}
     op = Path(args.out)
     op.parent.mkdir(parents=True, exist_ok=True)

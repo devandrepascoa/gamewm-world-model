@@ -15,6 +15,7 @@ import torch
 from gamewm.data.dataset import load_clip
 from gamewm.diffusion.flow import rollout
 from gamewm.train.loop import build_model
+from gamewm.platform import get_device
 
 
 def to_t(x, dev):
@@ -52,7 +53,7 @@ def main():
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     model = build_model(cfg).to(dev)

@@ -9,6 +9,7 @@ import time
 import torch
 
 from gamewm.train.loop import build_model
+from gamewm.platform import get_device
 
 
 def main():
@@ -20,7 +21,7 @@ def main():
     ap.add_argument("--batch", type=int, default=1)
     args = ap.parse_args()
 
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     if args.ckpt:
         ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
         cfg = ck["cfg"]
@@ -41,11 +42,11 @@ def main():
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
         for _ in range(5):
             model(x, t)
-        torch.cuda.synchronize()
+        sync(dev)
         s = time.time()
         for _ in range(30):
             model(x, t)
-        torch.cuda.synchronize()
+        sync(dev)
         fwd = (time.time() - s) / 30 * 1000
 
         from gamewm.diffusion.flow import sample_chunk
@@ -53,11 +54,11 @@ def main():
         act = torch.zeros(args.batch, T, dtype=torch.long, device=dev)
         for steps in (2, 4, 8, 15):
             sample_chunk(model, ctx, steps=steps, actions=act)
-            torch.cuda.synchronize()
+            sync(dev)
             s = time.time()
             for _ in range(5):
                 sample_chunk(model, ctx, steps=steps, actions=act)
-            torch.cuda.synchronize()
+            sync(dev)
             ms = (time.time() - s) / 5 * 1000
             print(f"steps={steps:2d} chunk={ms:6.1f} ms")
         print(f"forward batch{args.batch}: {fwd:.2f} ms | tokens {(C+T)//4 * 6 * 8}")

@@ -16,6 +16,7 @@ from gamewm.diffusion.flow import sample_chunk, target_actions as _target_action
 from gamewm.eval.metrics import lpips as lpips_fn
 from gamewm.eval.metrics import ssim
 from gamewm.train.loop import build_model
+from gamewm.platform import get_device
 
 # Horizons are frames after the last observed context frame, using one sampled
 # chunk per T frames: h=1..T comes from the first sampled chunk, h=T+1..2T from
@@ -84,7 +85,7 @@ def main():
     ap.add_argument("--out", default="reports/eval_metrics")
     args = ap.parse_args()
 
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     obj = cfg.get("train", {}).get("objective", "velocity")

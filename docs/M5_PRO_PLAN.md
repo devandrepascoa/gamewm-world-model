@@ -176,7 +176,72 @@ still < 200 ms per 4-frame chunk (report `bench_infer` timings).
 
 ---
 
-## 7. Time budget
+## 7. Reporting: commit partial + final results (Mac side)
+
+`data/` is git-ignored; **`reports/` and `results/` are tracked**, so this is how the 3060
+side sees your progress.
+
+**One-time git setup on the Mac**
+
+```bash
+cd ~/gamewm
+git config user.name "devandrepascoa"
+git config user.email "devandrepascoa@users.noreply.github.com"
+gh auth login          # or: git remote set-url origin https://<PAT>@github.com/devandrepascoa/gamewm-world-model.git
+```
+
+**After every validation point (partial results)**
+
+```bash
+cd ~/gamewm
+mkdir -p results/l1_m5_capacity
+cp data/ckpt/l1_m5_capacity/metrics.csv results/l1_m5_capacity/metrics.csv
+cp data/ckpt/l1_m5_capacity/log.csv     results/l1_m5_capacity/log.csv
+git add results reports
+git commit -m "m5 partial: l1_m5_capacity step $(tail -1 results/l1_m5_capacity/metrics.csv | cut -d, -f1)"
+git push origin master
+```
+
+Do this **every ~15 min** while the 1-hour run is going (or after each eval). Partial
+commits are expected — they let me compare your curve live with the 3060 clean run.
+
+**At the end of the run (final results)**
+
+```bash
+cd ~/gamewm
+# 1) commit all small artifacts
+python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
+  --chunks 25 --limit 12 --out reports/quality_m5_capacity.json
+python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz \
+  --ckpt data/ckpt/l1_m5_capacity/final.pt --out reports/engine_m5_capacity.md
+python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
+  --split val --chunks 15 --clips-file reports/clips_val_15.json \
+  --out reports/rollout_m5_capacity_val15.json
+cp data/ckpt/l1_m5_capacity/metrics.csv results/l1_m5_capacity/final_metrics.csv
+cp data/ckpt/l1_m5_capacity/log.csv     results/l1_m5_capacity/final_log.csv
+git add results reports
+git commit -m "m5 final: l1_m5_capacity 1h run (validation + quality + engine + drift)"
+git push origin master
+
+# 2) checkpoint is too big for git -> rsync it back to the 3060 laptop
+rsync -av --progress data/ckpt/l1_m5_capacity/final.pt \
+  LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/data/ckpt/l1_m5_capacity/final.pt
+```
+
+If rsync is not possible, install git-lfs and push the checkpoint (optional):
+
+```bash
+brew install git-lfs && git lfs install
+git lfs track "*.pt" && git add .gitattributes
+git add data/ckpt/l1_m5_capacity/final.pt
+git commit -m "m5 final: checkpoint (lfs)" && git push origin master
+```
+
+**What to send:** the pushed commits (`results/` + `reports/`) are enough for me to
+evaluate; the `final.pt` lets me run the full eval suite and compare directly. If a run
+crashes, commit `results/<run>/log.csv` + the traceback — that is still useful data.
+
+## 8. Time budget
 
 | Step | Time |
 |---|---|

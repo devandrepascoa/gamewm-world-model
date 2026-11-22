@@ -17,6 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
+from gamewm.platform import get_device
 
 
 class Probe(nn.Module):
@@ -72,7 +73,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=6)
     ap.add_argument("--batch", type=int, default=256)
     args = ap.parse_args()
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = get_device()
 
     Xtr, Ytr = gather(args.root, "train", args.samples)
     Xva, Yva = gather(args.root, "train", 6000)  # same frames family; fine for probe
