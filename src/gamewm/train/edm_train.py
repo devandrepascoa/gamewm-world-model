@@ -88,7 +88,7 @@ def ordinary_batch(tr_f, tr_a, n, rng):
         T = len(fr)
         t = int(rng.integers(3, T - 1))
         xs.append(np.concatenate([fr[t - 3:t + 1], fr[t + 1][None]], axis=0))
-        acts.append(ac[t - 3:t + 1])
+        acts.append(np.concatenate([ac[t - 3:t + 1], [ac[t]]]))
     return np.stack(xs), np.stack(acts)
 
 
