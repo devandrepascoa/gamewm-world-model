@@ -12,13 +12,15 @@ import cv2
 import numpy as np
 
 
-def state_key(bank, i, x_tol=6.0):
-    """Engine-state key: settled x quantised + grounded flag."""
+def state_key(bank, i, x_tol=6.0, y_tol=6.0, v_tol=2.0):
+    """Engine-state key: settled x/y/grounded/velocity with explicit tolerances."""
     if "state_x" not in bank.files:
         return None
     x = round(float(bank["state_x"][i]) / x_tol)
+    y = round(float(bank["state_y"][i]) / y_tol)
     g = round(float(bank["on_ground"][i]))
-    return (x, g)
+    v = round(float(bank["vel_x"][i]) / v_tol) if "vel_x" in bank.files else 0
+    return (x, y, g, v)
 
 
 def load_state(bank):
@@ -93,6 +95,7 @@ def main():
             v = bank[k]
             payload[k] = v[keep] if getattr(v, "shape", [None])[0] == n else v
         payload["audit_keep"] = np.array(keep, np.int64)
+        payload["audit_eligible"] = np.array([len(keep)], np.int64)
         out = Path(args.write_distinct)
         out.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out, **payload)

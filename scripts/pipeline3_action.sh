@@ -11,6 +11,19 @@ TRAINBANK=data/engine_bank/l1_branch_bank_v10_distinct.npz
 FRESHBANK=data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz
 if [ ! -f "$TRAINBANK" ]; then log "missing $TRAINBANK"; exit 1; fi
 if [ ! -f "$FRESHBANK" ]; then log "missing $FRESHBANK"; exit 1; fi
+log "bank audit eligibility (fresh bank must have >=50 distinct non-overlapping states)"
+.venv/bin/python - <<'PY'
+import numpy as np
+for tag, path in (("train","data/engine_bank/l1_branch_bank_v10_distinct.npz"),
+                  ("fresh","data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz")):
+    z = np.load(path, allow_pickle=True)
+    n = int(z["audit_eligible"][0]) if "audit_eligible" in z.files else int(len(z["ctx"]))
+    print(f"{tag} distinct eligible states: {n}")
+    if tag == "fresh" and n < 50:
+        open("reports/engine_act_fresh_UNEVALUATED.txt","w").write(
+            f"fresh-bank gate UNEVALUATED: only {n} distinct non-overlapping states (<50)\n")
+        print("WARNING: fresh-bank gate will be reported as UNEVALUATED")
+PY
 log "action gen (bank $TRAINBANK)"
 rm -rf data/ckpt/l1_act_gen data/ckpt/l1_act_ctl
 .venv/bin/python -m gamewm.train --config configs/l1_act_gen.yaml --eval-every 1500 --ckpt-every 1000 --workers 8
