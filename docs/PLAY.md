@@ -87,3 +87,44 @@ displacement should have opposite signs; JUMP should differ from NOOP around the
   drives f→f+1".
 
 Sampling: `--steps N` (default 4; 1 is blurriest) and `--interp nearest|linear|cubic|lanczos` (default lanczos) control sharpness vs latency.
+
+# EDM-96 playable demo (native 96×64 @ 16 Hz, vendored DIAMOND five-slot EDM)
+
+`src/gamewm/scripts/edm_play.py` — Pygame demo for the native 96×64 / 16 Hz five-slot EDM
+(`gamewm.models.edm96`, 4 conditioning frames + 5 action slots, history-sigma conditioning).
+One input snapshot per **62.5 ms** slot; keydown/keyup held bits map to the 12-ID space as
+`h*4 + jump*2 + action` (both directions → h=0); `r` resets to the seed context/noise,
+`q`/Esc quit, focus loss clears latches. Next frame is sampled with the vendored upstream
+`DiffusionSampler` (3 steps default, 2 via `--steps`) with a fixed per-tick initial noise,
+uint8-quantised and fed back into the 4-frame history + 5-slot action buffer.
+
+Interactive (laptop graphical session only):
+
+```bash
+cd /tmp/gw-edm96
+export GAMEWM_ROOT=/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm
+export PYTHONPATH=/tmp/gw-edm96/src
+$GAMEWM_ROOT/.venv/bin/python -m gamewm.scripts.edm_play \
+  --ckpt runs/edm96_16hz/last.pt --steps 3 --scale 6
+```
+
+No `--clip-file`: the seed context is an eligible window from the native dataset (reproducible
+via `--seed`). `--clip-file <shard.npy> --start <s>` (with `--actions-file` if the path is not a
+`/shards/` dataset path) seeds from a specific aligned window; a missing predecessor `a[s-1]`
+falls back to a neutral slot and is shown as a warning.
+
+Headless smoke / artifact over ssh:
+
+```bash
+... -m gamewm.scripts.edm_play --headless --seconds 3 --out /tmp/edm96_play.mp4 \
+    --measure --scale 4
+```
+
+- Overlay: action ID + held bits, tick, measured FPS, snapshot-to-present p50/p95 (last 120
+  slots), event-to-present p95, deadline-miss %, checkpoint name/step, GT-seed marker.
+- `--headless` writes an H.264 mp4 (ffmpeg pipe, cv2 mp4v fallback) and `--measure` prints the
+  warmed snapshot-to-present p50/p95/p99 plus the miss budget (plan: ≤48 misses / 960 slots).
+- `--random-init`/`--random-context` are smoke-only flags for CI (no checkpoint/dataset needed).
+- `--report-json <path>` dumps the latency/miss report.
+
+Tests (CPU, random-init model, no checkpoint required): `tests/test_play96.py`.

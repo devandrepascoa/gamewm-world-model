@@ -155,7 +155,8 @@ class Native96:
 
     # ------------------------------------------------------------------ loading / fail-closed
     def _load_annotations(self):
-        used_valid = {self.valid_dir}
+        # both mask dirs are loaded so callers can override the mode per call
+        used_valid = {"valid", "valid_val"}
         for idx, name in enumerate(self.names):
             shard_path = self.data / "shards" / self.split / (name + ".npy")
             act_path = self.data / "actions" / self.split / (name + ".npy")

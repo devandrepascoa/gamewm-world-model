@@ -95,6 +95,7 @@ class TrainConfig:
     amp: str = "auto"                 # auto | bf16 | fp16 | none
     keep_last: int = 0                # 0 = keep every periodic checkpoint
     force_branch: Optional[str] = None  # smoke-only: "ordinary" | "generated"
+    probe: bool = False               # throughput/VRAM probe: no validation, no checkpoints
 
     @property
     def batch_size(self):
@@ -623,7 +624,7 @@ def train(cfg: TrainConfig):
                 log_t0 = time.time()
                 log_count = 0
 
-            if step % int(cfg.val_every) == 0 or step == int(cfg.steps):
+            if not cfg.probe and (step % int(cfg.val_every) == 0 or step == int(cfg.steps)):
                 vs = evaluate(eval_model, ema, val_batch, cfg, dev, amp_dtype)
                 final_val = vs
                 h = vs["val_h"] + [None] * (4 - len(vs["val_h"]))
@@ -634,7 +635,7 @@ def train(cfg: TrainConfig):
                 print("[edm96] val step %d loss %.5f psnr %.2f dB" %
                       (step, vs["val_loss"], vs["val_psnr"]), flush=True)
 
-            if step % int(cfg.ckpt_every) == 0 or step == int(cfg.steps):
+            if not cfg.probe and (step % int(cfg.ckpt_every) == 0 or step == int(cfg.steps)):
                 phase_now = "ordinary" if step <= boundary else "generated"
                 payload_args = dict(step=step, model=model, ema=ema, opt=opt, scaler=scaler,
                                     cfg=cfg, rng=rng, gen_rng=gen_rng, torch_gen=torch_gen,
@@ -739,6 +740,7 @@ def main(argv=None):
     if args.resume is not None:
         cfg.resume = args.resume if args.resume else "last"
     if args.probe:
+        cfg.probe = True
         if args.steps is None and cfg.steps == 120000:
             cfg.steps = 300
         cfg.gen_frac = 0.0            # ordinary-only: isolates the mainstream update cost
