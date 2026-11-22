@@ -29,6 +29,7 @@ Run::
 """
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -98,6 +99,7 @@ class TrainConfig:
     seed: int = 0
     smoke: bool = False
     resume: Optional[str] = None
+    resume_allow_config_change: bool = False
     device: Optional[str] = None
     amp: str = "auto"                 # auto | bf16 | fp16 | none
     keep_last: int = 0                # 0 = keep every periodic checkpoint
@@ -130,6 +132,32 @@ def apply_smoke_defaults(cfg: TrainConfig) -> TrainConfig:
     return cfg
 
 
+def _manifest_sha256(data_root) -> str:
+    """sha256 of the frozen dataset manifest, bound into every checkpoint config."""
+    p = Path(str(data_root)) / "data" / "supertux_l1_96_16" / "manifest.json"
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _resume_config_diff(want: dict, got: dict):
+    """Names of the dataset/schedule fields that changed since the checkpoint was written."""
+    diff = []
+    for sec in ("data", "sigma", "sampler"):
+        if want.get(sec) != got.get(sec):
+            diff.append(sec)
+    if want.get("seed") != got.get("seed"):
+        diff.append("seed")
+    wtrain, gtrain = want.get("train", {}), got.get("train", {})
+    for k in ("steps", "phase_boundary", "batch_size", "micro_batch", "grad_accum",
+              "lr", "weight_decay", "clip", "ema", "gen_frac", "gen_micro_batch",
+              "gen_grad_accum", "feedback_frac"):
+        if wtrain.get(k) != gtrain.get(k):
+            diff.append("train." + k)
+    return diff
+
+
 def config_doc(cfg: TrainConfig) -> dict:
     """Nested config document compatible with ``gamewm.scripts.dashboard``."""
     model = dict(edm96.DEFAULT_MODEL)
@@ -139,6 +167,7 @@ def config_doc(cfg: TrainConfig) -> dict:
         "data": {
             "root": str(data_root),
             "dataset": "supertux_l1_96_16",
+            "manifest_sha256": _manifest_sha256(data_root),
             "context": edm96.SLOTS - 1,
             "target": 1,
             "fps": 16,
@@ -715,10 +744,20 @@ def train(cfg: TrainConfig):
         if not ckpt_path.is_file():
             raise SystemExit("resume checkpoint not found: %s" % ckpt_path)
         ckpt = load_checkpoint(ckpt_path, dev)
-        want_model = config_doc(cfg)["model"]
-        got_model = (ckpt.get("config") or {}).get("model")
+        want_doc = config_doc(cfg)
+        got_doc = ckpt.get("config") or {}
+        want_model = want_doc["model"]
+        got_model = got_doc.get("model")
         if got_model is not None and got_model != want_model:
             raise SystemExit("checkpoint/config mismatch: model config differs from %s" % ckpt_path)
+        if got_doc and not getattr(cfg, "resume_allow_config_change", False):
+            changed = _resume_config_diff(want_doc, got_doc)
+            if changed:
+                raise SystemExit(
+                    "resume refused: %s was trained with a different dataset/schedule (%s); "
+                    "training must continue on the same frozen data + schedule. Pass "
+                    "--allow-config-change only for a deliberate new experiment."
+                    % (ckpt_path, ", ".join(changed)))
         model.load_state_dict(ckpt["model"])
         ema = ({k: v.to(dev) for k, v in ckpt["ema"].items()} if ckpt.get("ema")
                else _ema_on_device(model))
@@ -954,6 +993,9 @@ def main(argv=None):
     ap.add_argument("--amp", default=None, choices=["auto", "bf16", "fp16", "none"])
     ap.add_argument("--resume", nargs="?", const="", default=None,
                     help="resume from <path> (bare flag: <out>/last.pt)")
+    ap.add_argument("--allow-config-change", action="store_true",
+                    help="allow --resume to continue with a changed dataset/schedule "
+                         "(deliberate new experiment only)")
     ap.add_argument("--smoke", action="store_true",
                     help="3-step smoke run (micro 2 x 1) exercising both branches and all writers")
     ap.add_argument("--probe", action="store_true",
@@ -975,6 +1017,8 @@ def main(argv=None):
         cfg.smoke = True
     if args.resume is not None:
         cfg.resume = args.resume if args.resume else "last"
+    if args.allow_config_change:
+        cfg.resume_allow_config_change = True
     if args.probe:
         cfg.probe = True
         if args.steps is None and cfg.steps == 120000:

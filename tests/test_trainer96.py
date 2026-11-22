@@ -3,6 +3,7 @@
 All tests run on CPU (``--device cpu`` / ``GAMEWM_ALLOW_CPU=1``); the smoke + resume tests use the
 real native dataset via ``GAMEWM_ROOT`` and are skipped when it is unavailable.
 """
+import copy
 import csv
 import json
 import os
@@ -182,7 +183,7 @@ def test_resume_continues_from_checkpoint(tmp_path, monkeypatch):
     edm96_train.main(common + ["--steps", "2"])
     ck = torch.load(out / "last.pt", map_location="cpu", weights_only=False)
     assert ck["step"] == 2
-    edm96_train.main(common + ["--steps", "4", "--resume"])
+    edm96_train.main(common + ["--steps", "4", "--resume", "--allow-config-change"])
     ck = torch.load(out / "last.pt", map_location="cpu", weights_only=False)
     assert ck["step"] == 4
     rows = list(csv.DictReader(open(out / "log.csv")))
@@ -347,3 +348,43 @@ def test_write_media_strict_and_random_modes(tmp_path, monkeypatch):
         picks.append((ctx["name"], ctx["s0"]))
         assert ctx["s0"] >= 1
     assert picks[0] == picks[1]
+
+
+def test_resume_config_tuple_binds_dataset_and_schedule():
+    cfg = edm96_train.TrainConfig(steps=100, out="/tmp/enforce")
+    doc = edm96_train.config_doc(cfg)
+    assert edm96_train._resume_config_diff(doc, copy.deepcopy(doc)) == []
+    bad = copy.deepcopy(doc)
+    bad["train"]["steps"] = 200
+    assert "train.steps" in edm96_train._resume_config_diff(doc, bad)
+    bad = copy.deepcopy(doc)
+    bad["data"]["manifest_sha256"] = "0" * 64
+    assert "data" in edm96_train._resume_config_diff(doc, bad)
+    bad = copy.deepcopy(doc)
+    bad["seed"] = 12345
+    assert "seed" in edm96_train._resume_config_diff(doc, bad)
+    bad = copy.deepcopy(doc)
+    bad["train"]["gen_frac"] = 0.0
+    assert "train.gen_frac" in edm96_train._resume_config_diff(doc, bad)
+    ok = copy.deepcopy(doc)
+    ok["train"]["ckpt_every"] = 999
+    ok["train"]["media_horizon"] = 16
+    ok["train"]["out"] = "/tmp/elsewhere"
+    assert edm96_train._resume_config_diff(doc, ok) == []   # operational knobs stay free
+
+
+@needs_data
+def test_resume_refuses_schedule_change_without_flag(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAMEWM_ALLOW_CPU", "1")
+    out = tmp_path / "refuse"
+    common = ["--device", "cpu", "--out", str(out), "--micro-batch", "1",
+              "--grad-accum", "1", "--log-every", "1", "--ckpt-every", "1",
+              "--val-every", "1000"]
+    edm96_train.main(common + ["--steps", "2"])
+    with pytest.raises(SystemExit) as ei:
+        edm96_train.main(common + ["--steps", "4", "--resume"])
+    assert "resume refused" in str(ei.value)
+    assert "train.steps" in str(ei.value)
+    edm96_train.main(common + ["--steps", "4", "--resume", "--allow-config-change"])
+    ck = torch.load(out / "last.pt", map_location="cpu", weights_only=False)
+    assert ck["step"] == 4
