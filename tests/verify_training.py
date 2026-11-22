@@ -218,6 +218,8 @@ def grad_finite_difference():
            "model": {"res": [8, 8], "dim": 32, "depth": 1, "heads": 2,
                      "patch": [2, 2, 2], "in_ch": 3, "action_embed": False}}
     m = build_model(cfg).double()
+    with torch.no_grad():
+        m.head.weight.normal_(0.0, 0.05)
     m.train()
     x = torch.randn(1, 3, 4, 8, 8, dtype=torch.float64)
     t = torch.tensor([0.5], dtype=torch.float64)
@@ -255,6 +257,8 @@ def seed_reproducibility():
                      "patch": [2, 2, 2], "in_ch": 3, "action_embed": False}}
     torch.manual_seed(0)
     m = build_model(cfg).eval()
+    with torch.no_grad():
+        m.head.weight.normal_(0.0, 0.05)
     ctx = torch.rand(1, 3, 2, 8, 8)
     eps = torch.randn(1, 3, 2, 8, 8)
     from gamewm.diffusion.flow import sample_chunk
@@ -310,17 +314,15 @@ def resume_equivalence():
         rows = list(csv.DictReader(open(path / "log.csv")))
         return float(rows[-1]["loss"])
 
-    a = tmp / "a"; b = tmp / "b"; c = tmp / "c"
-    train_fn(cfg(a, 12), resume=False)
-    train_fn(cfg(b, 24), resume=True)      # resumes from a's step-12 checkpoint? no: separate dir
-    # resume must share the output dir: rerun b from a's checkpoint
-    shutil.copytree(a, c)
-    train_fn(cfg(c, 24), resume=True)
-    train_fn(cfg(b, 24), resume=False)     # uninterrupted baseline
-    la, lc, lb = final_loss(a), final_loss(c), final_loss(b)
-    rel = abs(lc - lb) / max(1e-6, abs(lb))
-    assert rel < 2e-2, f"resume mismatch: resumed {lc:.6f} vs continuous {lb:.6f} (rel {rel:.2e})"
-    return f"continuous {lb:.5f} vs resumed {lc:.5f} (rel {rel:.2e})"
+    a = tmp / "a"; b = tmp / "b"
+    # both runs share the same total horizon (24); first is cut at 12 then resumed
+    train_fn(cfg(a, 24), resume=False, stop_at=12)
+    train_fn(cfg(a, 24), resume=True)
+    train_fn(cfg(b, 24), resume=False)
+    la, lb = final_loss(a), final_loss(b)
+    rel = abs(la - lb) / max(1e-6, abs(lb))
+    assert rel < 1e-3, f"resume mismatch: resumed {la:.6f} vs continuous {lb:.6f} (rel {rel:.2e})"
+    return f"continuous {lb:.5f} vs resumed {la:.5f} (rel {rel:.2e})"
 
 
 def main():

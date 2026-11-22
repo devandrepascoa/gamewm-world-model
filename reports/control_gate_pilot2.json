@@ -1,0 +1,524 @@
+{
+ "ckpt": "data/ckpt/l1_x0_pilot2/best.pt",
+ "split": "val",
+ "states": 50,
+ "chunks": 5,
+ "steps": 1,
+ "lr_accuracy": 0.06,
+ "lr_ci": [
+  0.0,
+  0.14
+ ],
+ "jump_accuracy": 0.24,
+ "jump_ci": [
+  0.12,
+  0.36
+ ],
+ "gates": {
+  "left_right_ge_0.8": false,
+  "jump_ge_0.8": false
+ },
+ "note": "model-level same-context branches; engine same-state branch test pending",
+ "rows": [
+  {
+   "run": "runs_l1_back2_jumpleft_6750_1",
+   "start": 282,
+   "dx_left": -1057.9925537109375,
+   "dx_right": -710.0189819335938,
+   "jump_drop": 180.92874145507812,
+   "noop_drop": 93.0526123046875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_back2_jumpleft_7250_1",
+   "start": 529,
+   "dx_left": -364.82159423828125,
+   "dx_right": -305.20660400390625,
+   "jump_drop": 130.9820556640625,
+   "noop_drop": -7.2989501953125,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_back2_jumpleft_8000_1",
+   "start": 254,
+   "dx_left": -758.9728393554688,
+   "dx_right": -546.0118408203125,
+   "jump_drop": 126.70626831054688,
+   "noop_drop": 78.4739990234375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_back2_walkleft_6750_1",
+   "start": 249,
+   "dx_left": -1197.9127197265625,
+   "dx_right": -776.9466552734375,
+   "jump_drop": 165.04891967773438,
+   "noop_drop": 80.977783203125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_back2_walkleft_7250_1",
+   "start": 253,
+   "dx_left": -692.8658447265625,
+   "dx_right": -474.65826416015625,
+   "jump_drop": 47.7486572265625,
+   "noop_drop": 45.45965576171875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_back2_walkleft_8000_1",
+   "start": 524,
+   "dx_left": -346.9997863769531,
+   "dx_right": -130.80430603027344,
+   "jump_drop": 120.06085205078125,
+   "noop_drop": -5.56658935546875,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_bigwalk_growwalk_2250",
+   "start": 11,
+   "dx_left": -60.121826171875,
+   "dx_right": 321.1253662109375,
+   "jump_drop": -16.057525634765625,
+   "noop_drop": -10.9586181640625,
+   "lr_correct": true,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_flyingsnowball_7120_1",
+   "start": 307,
+   "dx_left": -1224.048828125,
+   "dx_right": -1199.5028076171875,
+   "jump_drop": 25.656158447265625,
+   "noop_drop": 10.678558349609375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_flyingsnowball_7120_2",
+   "start": 531,
+   "dx_left": -462.31884765625,
+   "dx_right": -83.948974609375,
+   "jump_drop": -5.163970947265625,
+   "noop_drop": -10.628875732421875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_flyingsnowball_7120_3",
+   "start": 325,
+   "dx_left": -2314.755615234375,
+   "dx_right": -2080.65771484375,
+   "jump_drop": 43.4163818359375,
+   "noop_drop": -16.334625244140625,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_jumpy_8608_1",
+   "start": 399,
+   "dx_left": -1398.207763671875,
+   "dx_right": -1184.095947265625,
+   "jump_drop": 39.905059814453125,
+   "noop_drop": 2.69586181640625,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_jumpy_8608_2",
+   "start": 439,
+   "dx_left": -2990.448486328125,
+   "dx_right": -2858.07568359375,
+   "jump_drop": -13.478790283203125,
+   "noop_drop": -15.187042236328125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_jumpy_8608_3",
+   "start": 401,
+   "dx_left": -1607.050048828125,
+   "dx_right": -1626.53125,
+   "jump_drop": 38.450897216796875,
+   "noop_drop": 6.92059326171875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_mriceblock_2592_1",
+   "start": 757,
+   "dx_left": -1036.2587890625,
+   "dx_right": -747.8397216796875,
+   "jump_drop": 7.1036376953125,
+   "noop_drop": 9.413360595703125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_mriceblock_2592_3",
+   "start": 834,
+   "dx_left": -991.1197509765625,
+   "dx_right": -743.4820556640625,
+   "jump_drop": 63.589141845703125,
+   "noop_drop": 19.65032958984375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_smartball_1632_1",
+   "start": 138,
+   "dx_left": -878.2178955078125,
+   "dx_right": -871.1729125976562,
+   "jump_drop": 149.72430419921875,
+   "noop_drop": 18.20977783203125,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_smartball_1632_2",
+   "start": 137,
+   "dx_left": -545.8203735351562,
+   "dx_right": -420.5665283203125,
+   "jump_drop": 144.37515258789062,
+   "noop_drop": 17.57415771484375,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_smartball_1632_3",
+   "start": 134,
+   "dx_left": -362.38726806640625,
+   "dx_right": -510.1590576171875,
+   "jump_drop": 103.3944091796875,
+   "noop_drop": -2.12054443359375,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_smartball_3008_1",
+   "start": 370,
+   "dx_left": -1629.617919921875,
+   "dx_right": -1152.080322265625,
+   "jump_drop": 23.583160400390625,
+   "noop_drop": -13.181396484375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_smartball_3008_2",
+   "start": 923,
+   "dx_left": -269.11077880859375,
+   "dx_right": -25.280975341796875,
+   "jump_drop": 155.39559936523438,
+   "noop_drop": -31.69073486328125,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_smartball_3008_3",
+   "start": 367,
+   "dx_left": -1639.461669921875,
+   "dx_right": -1264.176025390625,
+   "jump_drop": 107.16748046875,
+   "noop_drop": -35.202850341796875,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_smartball_7552_1",
+   "start": 510,
+   "dx_left": -919.1043090820312,
+   "dx_right": -978.8798828125,
+   "jump_drop": 39.56640625,
+   "noop_drop": -13.28948974609375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_smartball_7552_2",
+   "start": 781,
+   "dx_left": -1300.5106201171875,
+   "dx_right": -1181.0985107421875,
+   "jump_drop": -42.2904052734375,
+   "noop_drop": -54.534515380859375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_smartball_7552_3",
+   "start": 500,
+   "dx_left": -1359.7255859375,
+   "dx_right": -1283.2286376953125,
+   "jump_drop": 42.58428955078125,
+   "noop_drop": 15.05511474609375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_1088_1",
+   "start": 215,
+   "dx_left": -176.9990234375,
+   "dx_right": -241.960205078125,
+   "jump_drop": -23.9786376953125,
+   "noop_drop": -25.121429443359375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_1088_2",
+   "start": 213,
+   "dx_left": -77.89434814453125,
+   "dx_right": -296.26422119140625,
+   "jump_drop": -14.084503173828125,
+   "noop_drop": -22.07806396484375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_1088_3",
+   "start": 210,
+   "dx_left": -673.8695068359375,
+   "dx_right": -689.05712890625,
+   "jump_drop": 101.30178833007812,
+   "noop_drop": 35.53900146484375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_1984_1",
+   "start": 38,
+   "dx_left": -1294.3568115234375,
+   "dx_right": -835.7725219726562,
+   "jump_drop": -26.01885986328125,
+   "noop_drop": -21.88421630859375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_1984_2",
+   "start": 567,
+   "dx_left": -813.0406494140625,
+   "dx_right": -783.633544921875,
+   "jump_drop": 174.94305419921875,
+   "noop_drop": 8.78662109375,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_snowball_1984_3",
+   "start": 613,
+   "dx_left": -716.4602661132812,
+   "dx_right": -415.3665771484375,
+   "jump_drop": 200.11782836914062,
+   "noop_drop": 33.2003173828125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_2912_1",
+   "start": 733,
+   "dx_left": -1197.3341064453125,
+   "dx_right": -514.4640502929688,
+   "jump_drop": 32.99957275390625,
+   "noop_drop": 9.2725830078125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_2912_2",
+   "start": 865,
+   "dx_left": -1123.43798828125,
+   "dx_right": -1179.1094970703125,
+   "jump_drop": 97.61697387695312,
+   "noop_drop": 7.1182861328125,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_snowball_4800_1",
+   "start": 871,
+   "dx_left": -2035.375244140625,
+   "dx_right": -1485.2799072265625,
+   "jump_drop": 2.94305419921875,
+   "noop_drop": 1.57379150390625,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_4800_2",
+   "start": 354,
+   "dx_left": -2280.42041015625,
+   "dx_right": -1942.4132080078125,
+   "jump_drop": -37.394683837890625,
+   "noop_drop": -37.957061767578125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_4800_3",
+   "start": 305,
+   "dx_left": -1318.384521484375,
+   "dx_right": -1012.7681884765625,
+   "jump_drop": 36.8843994140625,
+   "noop_drop": 16.318328857421875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_7648_1",
+   "start": 851,
+   "dx_left": -557.067138671875,
+   "dx_right": -606.0770263671875,
+   "jump_drop": 181.1466064453125,
+   "noop_drop": 7.713409423828125,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_enemies_snowball_7648_2",
+   "start": 316,
+   "dx_left": -1220.979248046875,
+   "dx_right": -1032.32861328125,
+   "jump_drop": 50.67626953125,
+   "noop_drop": -15.85382080078125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_enemies_snowball_7648_3",
+   "start": 304,
+   "dx_left": -2219.330322265625,
+   "dx_right": -2429.703857421875,
+   "jump_drop": -5.07452392578125,
+   "noop_drop": -9.5526123046875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_fixed_airupdown_4250_1",
+   "start": 768,
+   "dx_left": -2381.764404296875,
+   "dx_right": -1659.09423828125,
+   "jump_drop": -12.7159423828125,
+   "noop_drop": -17.301483154296875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_fixed_airupdown_4250_2",
+   "start": 756,
+   "dx_left": -1229.9332275390625,
+   "dx_right": -887.8570556640625,
+   "jump_drop": 50.166259765625,
+   "noop_drop": -37.43719482421875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_fixed_walkjump_4250_1",
+   "start": 772,
+   "dx_left": -2038.2537841796875,
+   "dx_right": -1082.5687255859375,
+   "jump_drop": -33.430267333984375,
+   "noop_drop": -32.128021240234375,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_fixed_walkjump_4250_2",
+   "start": 772,
+   "dx_left": -1930.4322509765625,
+   "dx_right": -1288.6544189453125,
+   "jump_drop": -39.85870361328125,
+   "noop_drop": -34.92437744140625,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_fixed_walkjump_7250_1",
+   "start": 314,
+   "dx_left": -1359.51220703125,
+   "dx_right": -1252.0430908203125,
+   "jump_drop": 51.684112548828125,
+   "noop_drop": -25.78912353515625,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_fixed_walkjump_7250_2",
+   "start": 584,
+   "dx_left": -1571.72265625,
+   "dx_right": -1029.1517333984375,
+   "jump_drop": 79.4295654296875,
+   "noop_drop": -39.97637939453125,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_goals_run_000",
+   "start": 1021,
+   "dx_left": -9.025447845458984,
+   "dx_right": 336.8262634277344,
+   "jump_drop": 100.24102783203125,
+   "noop_drop": 81.27056884765625,
+   "lr_correct": true,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_goals_run_001",
+   "start": 869,
+   "dx_left": -1954.531494140625,
+   "dx_right": -1955.4478759765625,
+   "jump_drop": 30.2880859375,
+   "noop_drop": -6.73077392578125,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_goals_run_002",
+   "start": 816,
+   "dx_left": -978.869873046875,
+   "dx_right": -756.3238525390625,
+   "jump_drop": 247.70431518554688,
+   "noop_drop": 94.0994873046875,
+   "lr_correct": false,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_goals_run_003",
+   "start": 399,
+   "dx_left": -314.657958984375,
+   "dx_right": 35.47412109375,
+   "jump_drop": -11.17230224609375,
+   "noop_drop": -17.21685791015625,
+   "lr_correct": true,
+   "jump_correct": false
+  },
+  {
+   "run": "runs_l1_goals_run_004",
+   "start": 218,
+   "dx_left": -735.8980712890625,
+   "dx_right": -276.4518737792969,
+   "jump_drop": 123.32675170898438,
+   "noop_drop": -14.397308349609375,
+   "lr_correct": false,
+   "jump_correct": true
+  },
+  {
+   "run": "runs_l1_goals_run_005",
+   "start": 335,
+   "dx_left": -1770.5654296875,
+   "dx_right": -1230.20703125,
+   "jump_drop": 47.234527587890625,
+   "noop_drop": 16.46685791015625,
+   "lr_correct": false,
+   "jump_correct": false
+  }
+ ]
+}

@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from gamewm.data.dataset import load_clip
-from gamewm.diffusion.flow import sample_chunk
+from gamewm.diffusion.flow import sample_chunk, target_actions as _target_actions
 from gamewm.eval.metrics import lpips as lpips_fn
 from gamewm.eval.metrics import ssim
 from gamewm.train.loop import build_model
@@ -69,8 +69,8 @@ def collect_windows(files, valid_dir, actions_dir, C, chunks, per_run):
 
 
 @torch.no_grad()
-def predict(model, ctx, act_chunk, steps):
-    return sample_chunk(model, ctx, steps=steps, actions=act_chunk)
+def predict(model, ctx, act_chunk, steps, eps=None):
+    return sample_chunk(model, ctx, steps=steps, actions=act_chunk, eps=eps)
 
 
 def main():
@@ -111,35 +111,43 @@ def main():
         print(f"{split}: {len(wins)} windows")
         rows = []
         for f, s, clip, actions in wins:
-            ctx = to_t(clip[s:s + C], dev)
-            from gamewm.diffusion.flow import target_actions as _ta
-            a0 = torch.from_numpy(
-                _ta(actions[s:s + C + T], C, T).astype(np.int64)).to(dev)[None]
-            a1 = torch.from_numpy(
-                _ta(actions[s + T:s + C + 2 * T], C, T).astype(np.int64)).to(dev)[None]
-            p1 = predict(model, ctx, a0, args.steps)
-            ctx2 = torch.cat([ctx[:, :, T:], p1], dim=2)
-            p2 = predict(model, ctx2, a1, args.steps)
-            g1 = to_t(clip[s + C:s + C + T], dev)
-            g2 = to_t(clip[s + C + T:s + C + 2 * T], dev)
-            last = ctx[:, :, -1:]
-            # action sensitivity at h=4 (one chunk)
+            ctx0 = to_t(clip[s:s + C], dev)
+            # action branch sensitivity uses shared noise on the first chunk
+            eps0 = torch.randn(1, 3, T, clip.shape[1], clip.shape[2], device=dev)
+            preds = []
+            cur = ctx0
+            for k in range(args.chunks):
+                a = torch.from_numpy(_target_actions(
+                    actions[s + k * T:s + k * T + C + T], C, T).astype(np.int64)
+                ).to(dev)[None]
+                p = predict(model, cur, a, args.steps)
+                preds.append(p)
+                cur = torch.cat([cur[:, :, p.shape[2]:], p.detach()], dim=2)
+            gen = torch.cat(preds, dim=2)
+            gt = to_t(clip[s + C:s + C + args.chunks * T], dev)
+            last = ctx0[:, :, -1:]
+            a0 = torch.from_numpy(_target_actions(
+                actions[s:s + C + T], C, T).astype(np.int64)).to(dev)[None]
             perm = torch.randperm(a0.shape[1], device=dev)
-            ps = predict(model, ctx, a0[:, perm], args.steps)
-            pz = predict(model, ctx, torch.zeros_like(a0), args.steps)
+            ps = predict(model, ctx0, a0[:, perm], args.steps, eps=eps0)
+            pz = predict(model, ctx0, torch.zeros_like(a0), args.steps, eps=eps0)
+            pg = predict(model, ctx0, a0, args.steps, eps=eps0)
             for h in HORIZONS:
-                # frame index h-1 after the context; second chunk starts at T
-                p = p1[:, :, h - 1] if h <= T else p2[:, :, h - T - 1]
-                g = g1[:, :, h - 1] if h <= T else g2[:, :, h - T - 1]
+                if h > args.chunks * T:
+                    continue
+                p = gen[:, :, h - 1]
+                g = gt[:, :, h - 1]
+                rep = last
                 rows.append({
                     "run": Path(f).stem, "h": h,
                     "model_mse": ((p - g) ** 2).mean().item(),
                     "model_psnr": psnr(p, g),
                     "model_ssim": ssim(p, g),
-                    "repeat_mse": ((last - g) ** 2).mean().item(),
-                    "repeat_psnr": psnr(last, g),
+                    "repeat_mse": ((rep - g) ** 2).mean().item(),
+                    "repeat_psnr": psnr(rep, g),
                     "shuffle_psnr": psnr(ps[:, :, h - 1], g) if h <= T else float("nan"),
                     "zero_psnr": psnr(pz[:, :, h - 1], g) if h <= T else float("nan"),
+                    "gt_psnr": psnr(pg[:, :, h - 1], g) if h <= T else float("nan"),
                 })
         results[split] = rows
 

@@ -1,13 +1,16 @@
 """Training loop for the next-chunk flow-matching world model."""
 
 import csv
+import json
 import math
 import os
+import random
 import subprocess
 import time
 from collections import deque
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 import yaml
@@ -58,6 +61,14 @@ def build_model(cfg):
     )
 
 
+def _rng_state():
+    st = {"torch": torch.get_rng_state(), "numpy": np.random.get_state(),
+          "random": random.getstate()}
+    if torch.cuda.is_available():
+        st["cuda"] = torch.cuda.get_rng_state_all()
+    return st
+
+
 def _save(path, model, ema, opt, scaler, step, cfg):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,6 +81,7 @@ def _save(path, model, ema, opt, scaler, step, cfg):
             "scaler": scaler.state_dict() if scaler else None,
             "step": step,
             "cfg": cfg,
+            "rng": _rng_state(),
         },
         tmp,
     )
@@ -157,43 +169,45 @@ def _build_roll5_clips(val_ds, cfg, dev, chunks=5, n=16):
     return _build_sample_clips(val_ds, cfg, dev, chunks=chunks, n=n)
 
 
-def _evaluate_roll5(model, clips, cfg, dev, chunks=5):
-    """Routine 5-chunk free-running rollout metrics on a fixed small subset."""
+def _evaluate_roll5(model, clips, cfg, dev, chunks=5, steps=1):
+    """5-chunk free-running rollout on a fixed subset.
+
+    Uses a fixed deterministic noise sequence per clip/chunk so checkpoint
+    comparisons are paired; scores the named frames h4,h8,...,h20 (single
+    frame each, not pooled bands) against the repeat-last baseline.
+    """
     import numpy as np
     T = cfg["data"]["target"]
     n = chunks * T
-    free_err = np.zeros(n)
-    rep_err = np.zeros(n)
+    hs = [4, 8, 12, 16, 20]
+    err = {h: [0.0, 0.0] for h in hs}  # [free, repeat]
     count = 0
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
                                          enabled=dev.type == "cuda"):
-        for ctx, gt, acts in clips:
-            frames = rollout(model, ctx, chunks=chunks,
-                             steps=cfg["train"].get("eval_steps", 1), actions=acts)
-            pred = frames[:, :, ctx.shape[2]:].float()[0].permute(1, 0, 2, 3)
+        for ci, (ctx, gt, acts) in enumerate(clips):
+            cur = ctx
+            parts = []
+            for k in range(chunks):
+                g = torch.Generator(device="cpu").manual_seed(10091 + ci * 100 + k)
+                eps = torch.randn(1, 3, T, ctx.shape[-2], ctx.shape[-1],
+                                  generator=g).to(dev)
+                a = acts[:, k * T:(k + 1) * T].to(dev)
+                p = sample_chunk(model, cur, steps=steps, actions=a, eps=eps)
+                parts.append(p.float())
+                cur = torch.cat([cur[:, :, p.shape[2]:], p.detach().to(cur.dtype)], dim=2)
+            pred = torch.cat(parts, dim=2)[0].permute(1, 0, 2, 3)
             g = gt[0].permute(1, 0, 2, 3)
             rep = ctx[:, :, -1:].expand(-1, -1, n, -1, -1)[0].permute(1, 0, 2, 3)
-            for h in range(n):
-                free_err[h] += float(((pred[h] - g[h]) ** 2).mean())
-                rep_err[h] += float(((rep[h] - g[h]) ** 2).mean())
+            for h in hs:
+                err[h][0] += float(((pred[h - 1] - g[h - 1]) ** 2).mean())
+                err[h][1] += float(((rep[h - 1] - g[h - 1]) ** 2).mean())
             count += 1
-    if not count:
-        return {}
-    free_err /= count
-    rep_err /= count
-
-    def band(hs):
-        mse = float(free_err[[h - 1 for h in hs]].mean())
-        rmse = float(rep_err[[h - 1 for h in hs]].mean())
-        return _psnr_mse(mse), _psnr_mse(rmse)
-
     out = {}
-    for name, hs in (("h4", [4]), ("h8", [5, 6, 7, 8]),
-                     ("h12", [9, 10, 11, 12]), ("h16", [13, 14, 15, 16]),
-                     ("h20", [17, 18, 19, 20])):
-        p, r = band(hs)
-        out[f"roll5_{name}"] = p
-        out[f"roll5_{name}_repeat"] = r
+    if not count:
+        return out
+    for h in hs:
+        out[f"roll5_h{h}"] = _psnr_mse(err[h][0] / count)
+        out[f"roll5_h{h}_repeat"] = _psnr_mse(err[h][1] / count)
     return out
 
 
@@ -359,10 +373,11 @@ def evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev):
     return loss, psnr
 
 
-def train(cfg, resume=False):
+def train(cfg, resume=False, stop_at=None):
     torch.manual_seed(cfg.get("seed", 0))
     tn = cfg["train"]
     dn = cfg["data"]
+    end_step = int(stop_at) if stop_at else int(tn["steps"])
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out = Path(tn["out"])
     out.mkdir(parents=True, exist_ok=True)
@@ -440,6 +455,16 @@ def train(cfg, resume=False):
             opt.load_state_dict(ck["opt"])
         if ck.get("scaler"):
             scaler.load_state_dict(ck["scaler"])
+        rng = ck.get("rng")
+        if rng:
+            try:
+                torch.set_rng_state(rng["torch"])
+                np.random.set_state(rng["numpy"])
+                random.setstate(rng["random"])
+                if torch.cuda.is_available() and rng.get("cuda"):
+                    torch.cuda.set_rng_state_all(rng["cuda"])
+            except Exception as e:
+                print(f"  rng restore skipped: {e}")
         bp = out / "best.pt"
         if bp.exists():
             try:
@@ -462,6 +487,7 @@ def train(cfg, resume=False):
     roll5_clips = _build_roll5_clips(val, cfg, dev, chunks=5, n=16)
     sample_every = int(tn.get("sample_every_steps", 2500))
     sample_time = 0.0
+    next_sample = 0
 
     log_path = out / "log.csv"
     metrics_path = out / "metrics.csv"
@@ -470,18 +496,13 @@ def train(cfg, resume=False):
     w = csv.writer(f)
     if not exists:
         w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema"])
-    fm = open(metrics_path, "a" if resume else "w", newline="")
-    wm = csv.writer(fm)
     base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"]
     roll_cols = ["roll5_h4", "roll5_h4_repeat", "roll5_h8", "roll5_h8_repeat",
                  "roll5_h12", "roll5_h12_repeat", "roll5_h16", "roll5_h16_repeat",
                  "roll5_h20", "roll5_h20_repeat"]
     all_cols = base_cols + roll_cols
-    if not resume:
-        wm.writerow(all_cols)
-    else:
-        # upgrade an older header in place, padding missing values
-        rows = list(csv.reader(metrics_path.open())) if metrics_path.exists() else []
+    if resume and metrics_path.exists() and metrics_path.stat().st_size > 0:
+        rows = list(csv.reader(metrics_path.open()))
         if rows and rows[0] != all_cols:
             idx = {c: i for i, c in enumerate(all_cols)}
             new_rows = [all_cols]
@@ -493,7 +514,11 @@ def train(cfg, resume=False):
                 new_rows.append(row)
             with metrics_path.open("w", newline="") as fh:
                 csv.writer(fh).writerows(new_rows)
-        wm = csv.writer(metrics_path.open("a", newline=""))
+    fm = open(metrics_path, "a" if (resume and metrics_path.exists()) else "w", newline="")
+    wm = csv.writer(fm)
+    if metrics_path.stat().st_size == 0:
+        wm.writerow(all_cols)
+        fm.flush()
 
     model.train()
     t0 = time.time()
@@ -594,7 +619,7 @@ def train(cfg, resume=False):
                 vloss, vpsnr = evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
                 tloss, tpsnr = evaluate_val(model, test_x, test_act_t, test_ctx, test_gt, cfg, dev)
                 ts = 0.0
-                if sample_clips and (step % sample_every == 0 or step >= tn["steps"]):
+                if sample_clips and (step >= next_sample or step >= end_step):
                     ts = _save_sample_video(model, sample_clips, cfg, out, step, dev)
                     if long_sample is not None:
                         ts += _save_long_rollout(model, long_sample, cfg, out, step, dev)
@@ -603,11 +628,12 @@ def train(cfg, resume=False):
                     budget = float(tn.get("sample_budget", 0.05))
                     need = int(ts / (budget * max(1e-3, step_dt_ema))) + 1
                     sample_every = max(int(tn.get("sample_every_steps", 1500)), need, 250)
+                    next_sample = step + sample_every
                     print(f"  sample video {ts:.2f}s | overhead {100*sample_time/t_elapsed:.2f}%"
-                          f" | next every {sample_every} steps")
-                model.load_state_dict(cur)
+                          f" | next at {next_sample}")
                 model.train()
                 r5 = _evaluate_roll5(model, roll5_clips, cfg, dev) if roll5_clips else {}
+                model.load_state_dict(cur)
                 print(f"  val loss {vloss:.4f} | val PSNR@h{T} {vpsnr:.2f} dB"
                       f" | test loss {tloss:.4f} | test PSNR@h{T} {tpsnr:.2f} dB")
                 if r5:
@@ -620,15 +646,16 @@ def train(cfg, resume=False):
                 fm.flush()
                 # kill-safety: overwrite (not rotate) last/ema each eval
                 _save(out / "last.pt", model, ema, opt, scaler, step, cfg)
-                torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
-                           out / "ema.pt")
+                tmp = out / "ema.pt.tmp"
+                torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, tmp)
+                os.replace(tmp, out / "ema.pt")
                 if vpsnr > best_psnr:
                     best_psnr = vpsnr
                     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg,
                                 "best_psnr": float(vpsnr)}, out / "best.pt")
                     print(f"  new best val PSNR {best_psnr:.2f} dB")
 
-            if step % tn["ckpt_every"] == 0 or step >= tn["steps"]:
+            if step % tn["ckpt_every"] == 0 or step >= end_step:
                 path = out / f"ckpt_{step:07d}.pt"
                 _save(path, model, ema, opt, scaler, step, cfg)
                 recent.append(path)
@@ -640,7 +667,7 @@ def train(cfg, resume=False):
                 torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
                            out / "ema.pt")
 
-            if step >= tn["steps"]:
+            if step >= end_step:
                 done = True
                 break
 

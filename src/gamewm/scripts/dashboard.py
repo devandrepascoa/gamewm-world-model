@@ -105,11 +105,15 @@ def discover():
         samples = []
         videos = []
         longs = []
+        media_sig = ""
         sd = d / "samples"
         if sd.exists():
             samples = sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")])
             longs = sorted([f.name for f in sd.glob("long_*.mp4")])
             videos = sorted([f.name for f in sd.glob("*.mp4") if not f.name.startswith("long_")])
+            media_sig = "|".join(f"{n}:{int(f.stat().st_mtime)}"
+                                 for n in samples + longs + videos
+                                 for f in [sd / n])
         step = int(float(last.get("step", 0) or 0))
         eta = None
         if total and step and speed_series:
@@ -139,6 +143,7 @@ def discover():
             "samples": samples,
             "videos": videos,
             "longs": longs,
+            "media_sig": media_sig,
             "roll_series": roll_series,
             "cfg": {
                 "context": cfg.get("data", {}).get("context"),
@@ -276,23 +281,30 @@ function drawAll(){
         (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR pooled (dB)');
   draw(document.getElementById('trainChart'), r.loss_series.map(p=>[p[0],Math.log(p[1]+1e-6)]), '#bc8cff', 'log(loss)');
   if(window.__gpuHist&&window.__gpuHist.length) draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', 'GPU util % (history)', 0, 100);
-  if(r.roll_series&&r.roll_series.length) draw2(document.getElementById('rollChart'),
+  const rc=document.getElementById('rollChart').getContext('2d');
+  if(r.roll_series&&r.roll_series.length){
+    draw2(document.getElementById('rollChart'),
       r.roll_series.map(v=>[v[0],v[1]]), '#3fb950', 'rollout h4 PSNR (dB)',
       r.roll_series.map(v=>[v[0],v[3]]), '#f0883e', 'rollout h20 PSNR (dB)');
+  } else {
+    rc.clearRect(0,0,900,220); rc.fillStyle='#161b22'; rc.fillRect(0,0,900,220);
+    rc.fillStyle='#8b949e'; rc.font='11px monospace';
+    rc.fillText('no rollout metrics for this run',12,22);
+  }
   const s=document.getElementById('samples');
-  const sigS=r.name+'|'+r.samples.join(',');
+  const sigS=r.name+'|'+(r.media_sig||r.samples.join(','));
   if(window.__sigS!==sigS){
     window.__sigS=sigS;
     s.innerHTML=r.samples.map(f=>`<a href="/sample/${r.name}/${f}?t=${Date.now()}" target="_blank" rel="noopener"><img src="/sample/${r.name}/${f}?t=${Date.now()}" alt="sample ${f}"></a>`).join('');
   }
   const lng=document.getElementById('longs');
-  const sigL=r.name+'|'+(r.longs||[]).join(',');
+  const sigL='L|'+r.name+'|'+(r.media_sig||(r.longs||[]).join(','));
   if(window.__sigL!==sigL){
     window.__sigL=sigL;
     lng.innerHTML=(r.longs||[]).map(f=>`<video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video>`).join('');
   }
   const vids=document.getElementById('videos');
-  const sigV=r.name+'|'+r.videos.join(',');
+  const sigV='V|'+r.name+'|'+(r.media_sig||r.videos.join(','));
   if(window.__sigV!==sigV){
     window.__sigV=sigV;
     vids.innerHTML=r.videos.map(f=>`<video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video>`).join('');
