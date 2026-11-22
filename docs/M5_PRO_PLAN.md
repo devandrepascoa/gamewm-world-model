@@ -111,17 +111,20 @@ gate. Do not judge a run on train loss alone.
 
 ## 3. Benchmark first (10 min) — never guess the step budget
 
+Measured M5 Pro (MPS) inference on 2026-11-22 with the 256/8 config, batch 1:
+**forward 2.35 ms, steps=1 chunk 3.1 ms** (steps=15: 27.7 ms); batch 8: forward 8.31 ms,
+steps=1 chunk 10.1 ms. That is ~60× under the 200 ms/chunk realtime budget — the Mac can serve
+a playable demo comfortably, and the one-hour pilot is limited by *training* throughput, not
+inference.
+
 ```bash
 cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
-# 1) inference latency (verifies MPS execution): batch 1 (interactive target is
-#    < 200 ms per 4-frame chunk) and the production batch 8/4 — random-init model is fine
+# 1) inference latency (verifies MPS execution) — random-init model is fine
 python -m gamewm.scripts.bench_infer --batch 1
 python -m gamewm.scripts.bench_infer --batch 8
-# bench_infer timings include the deployed one-step sampler (steps=1) and the
-# multi-step variants; report both the 1-step chunk latency and the model forward
 
-# 2) steady-state train bench: production batch + SHORT aux ramp so the generated-context
-#    path is actually exercised; measure s/step from log.csv AFTER the ramp
+# 2) steady-state TRAINING bench: production batch + short aux ramp so the depth-11
+#    generated-context path is actually exercised; read s/step AFTER the ramp
 python - <<'PY'
 import yaml
 c = yaml.safe_load(open("configs/m5_capacity_384.yaml"))
@@ -133,30 +136,23 @@ yaml.safe_dump(c, open("/tmp/m5_bench.yaml", "w"), sort_keys=False)
 PY
 python -m gamewm.train --config /tmp/m5_bench.yaml --steps 400 \
   --eval-every 100000 --ckpt-every 100000 --workers 2
-# steady-state = mean s_per_step for /tmp/m5_bench/log.csv rows with step > 250
-# (the short aux ramp guarantees the generated-context path is included)
-# then subtract LATER the measured cost of one routine eval (metrics.csv lines timed
-# via the log timestamps) and the checkpoint saves before computing the 1-hour budget
+# steady-state = mean s_per_step over /tmp/m5_bench/log.csv rows with step > 250
 ```
 
-Take `s_per_step` from `data/ckpt/l1_m5_capacity/metrics.csv` (or the printed
-`xxx s/step`). Then pick the step count for the 1-hour run:
+Then choose the step budget (assume ~2 min of eval/save overhead per 4 evals plus a small
+buffer):
 
 ```
-steps ≈ (3600 − 600 eval/overhead) / s_per_step
+steps = round_down((3600 - 600) / s_per_step) to a multiple of 4
+eval_every = steps // 4      # four validation points, final step included
 ```
 
-Example: `s/step = 0.18` → ~16,000 steps; `0.30` → ~10,000; `0.45` → ~6,600.
-Set `train.steps` in the config to the computed value (round down), and keep
-Round the step count **down to a multiple of four** and set
-`eval_every = steps // 4` so you get exactly four validation points **and the final step
-(eval at step == steps) is always evaluated**.
-
----
+Expected range on MPS: `s/step ≈ 0.05` → ~60k steps; `0.10` → ~30k; `0.20` → ~15k.
+If the measured value is much lower, the one-hour run simply trains longer — that is the point.
 
 ## 3.5 Smoke-test the validation path on the Mac before going offline
 
-Do this **once** on the copied pin, on the Mac, before starting the timed run:
+Do this **once** on the extracted kit, on the Mac, before starting the timed run:
 
 ```bash
 cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
@@ -205,10 +201,13 @@ now use the correct value ranges. If the smoke test passes, the Mac can run offl
 Command (after setting `train.steps` and `eval_every = steps // 4`):
 
 ```bash
-cd ~/gamewm && source .venv/bin/activate
+cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
 python -m gamewm.train \
   --config configs/m5_capacity_384.yaml --eval-every <computed> --ckpt-every 1000 --workers 2
 ```
+
+Because MPS inference is ~3 ms/chunk, this pilot is also the first real check that a playable
+realtime demo will fit the 200 ms/chunk budget on the Mac.
 
 ### Deliverable checklist
 
@@ -228,7 +227,7 @@ python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
   --out reports/rollout_m5_capacity_val15.json
 ```
 
-Send back `data/ckpt/l1_m5_capacity/{final.pt,metrics.csv}` and `reports/*m5*` (rsync to
+Send back `reports/*m5*` and `results/` via git; optionally upload the final weights to R2 (`rclone copy data/ckpt/l1_m5_capacity/final.pt r2:gamewm-mac/mac_results/`) and note it in the commit (no rsync to
 the 3060 laptop under the same paths).
 
 ### Success looks like
@@ -358,8 +357,8 @@ crashes, commit `results/<run>/log.csv` + the traceback — that is still useful
 | Step | Time |
 |---|---|
 | install + env | ~15 min |
-| data/checkpoint rsync | ~10–20 min (LAN) |
-| benchmark | ~10 min |
+| download kit (109 MB, R2) | ~1–2 min |
+| benchmark | ~5–10 min |
 | 1-hour training run | ~60 min |
-| evals + rsync back | ~15 min |
+| evals + commit/R2 upload | ~10–15 min |
 | **total** | **~1 h 50 min** |

@@ -10,7 +10,7 @@ data:
   test_limit: 32
   val_limit: 64
   valid: data/supertux_l1_48/valid
-  window_extra: 44
+  window_extra: 96
   workers: 8
 init_from: data/ckpt/l1_clean60k_keep30k/ema_030000.pt
 model:
@@ -55,7 +55,7 @@ train:
   sample_every_steps: 1500
   sched_sampling:
     control: gen
-    max_prev_chunks: 11
+    max_prev_chunks: 24
     p_max: 0.25
     ramp_steps: 2000
     start: 2500

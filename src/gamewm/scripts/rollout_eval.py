@@ -254,6 +254,7 @@ def aggregate(per_run, chunks, T):
     # a gate needs its *complete* band: h4..h20 and h40..h60
     band1 = list(range(4, 21)) if n >= 20 else []
     band2 = list(range(40, 61)) if n >= 60 else []
+    band3 = list(range(80, 101)) if n >= 100 else []  # late 5 s (chunks=25)
     agg = {"h": {}, "bands": {}}
     for h in range(1, n + 1):
         f = [r["h"][str(h)]["free"] for r in per_run]
@@ -261,7 +262,7 @@ def aggregate(per_run, chunks, T):
         rp = [r["h"][str(h)]["repeat"] for r in per_run]
         agg["h"][str(h)] = {"free": float(np.mean(f)), "reset": float(np.mean(rs)),
                             "repeat": float(np.mean(rp))}
-    for name, band in (("h4_h20", band1), ("h40_h60", band2)):
+    for name, band in (("h4_h20", band1), ("h40_h60", band2), ("h80_h100", band3)):
         if not band:
             continue
         gains = run_band_gain(band)
@@ -282,6 +283,16 @@ def aggregate(per_run, chunks, T):
                                  "free_over_reset": float(sf / max(sr, 1e-9)),
                                  "free_mse": float(sf / (len(per_run) * len(band2) * PX)),
                                  "reset_mse": float(sr / (len(per_run) * len(band2) * PX))}
+    if band3:
+        sf = sr = 0.0
+        for r in per_run:
+            for h in band3:
+                sf += r["h"][str(h)]["free"] * PX
+                sr += r["h"][str(h)]["reset"] * PX
+        agg["bands"]["drift_5s"] = {"evaluated": True, "horizons": band3,
+                                    "free_over_reset": float(sf / max(sr, 1e-9)),
+                                    "free_mse": float(sf / (len(per_run) * len(band3) * PX)),
+                                    "reset_mse": float(sr / (len(per_run) * len(band3) * PX))}
     # motion aggregates
     mot = [r["h"] for r in per_run]
     fracs = [hh[str(h)]["motion_frac"] for hh in mot for h in range(1, n + 1)]
@@ -302,12 +313,18 @@ def aggregate(per_run, chunks, T):
                               "pass": bool(b1 and b1["gain_ci"][0] > 0)}
     g["prediction_h40_h60"] = {"evaluated": b2 is not None,
                                "pass": bool(b2 and b2["gain_ci"][0] > 0)}
+    if band3:
+        dl = agg["bands"].get("drift_5s")
+        g["drift_h80_h100_le_1.5"] = {"evaluated": dl is not None,
+                                      "pass": bool(dl is not None and dl["free_over_reset"] <= 1.5)}
     g["drift_h40_h60_le_1.5"] = {"evaluated": d is not None,
                                  "pass": bool(d and d["free_over_reset"] <= 1.5)}
     g["control"] = {"evaluated": False, "pass": False,
                     "note": "needs same-state engine branches; not measured here"}
     required = [g["prediction_h4_h20"], g["prediction_h40_h60"],
                 g["drift_h40_h60_le_1.5"], g["control"]]
+    if band3:
+        required.append(g["drift_h80_h100_le_1.5"])
     g["all_evaluated"] = all(x["evaluated"] for x in required)
     g["pass"] = bool(g["all_evaluated"] and all(x["pass"] for x in required))
     agg["gates"] = g

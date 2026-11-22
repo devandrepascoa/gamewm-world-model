@@ -10,7 +10,7 @@ data:
   test_limit: 32
   val_limit: 64
   valid: data/supertux_l1_48/valid
-  window_extra: 80
+  window_extra: 96
   workers: 8
 model:
   action_embed: true
@@ -52,12 +52,12 @@ train:
   sample_chunks: 2
   sample_every_steps: 1500
   sched_sampling:
-    p_max: 0.5
+    p_max: 0.25
     ramp_steps: 2000
-    weight: 1.0
+    weight: 0.5
     control: gen
     start: 0
-    max_prev_chunks: 20
+    max_prev_chunks: 24
   seed: 0
   steps: 15000
   t1_frac: 0.25
