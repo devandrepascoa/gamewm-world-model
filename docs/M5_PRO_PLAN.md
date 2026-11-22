@@ -235,6 +235,35 @@ local `data/` root or matched by shard filename), noise for quality/rollout comp
 CPU-generated and moved to the device so CUDA and MPS see identical draws, and LPIPS/SSIM
 now use the correct value ranges. If the smoke test passes, the Mac can run offline.
 
+## 3.7 Throughput sweep before the timed run (batch x workers)
+
+The m5 configs are now **116-frame / depth-24 (5 s objective)**, so throughput differs from
+the earlier 64-frame measurement. Find the best **examples/sec** first (~10 min):
+
+```bash
+for b in 8 16 24; do
+  for w in 2 4; do
+    python - <<PY
+import yaml
+c = yaml.safe_load(open("configs/m5_capacity_384.yaml"))
+c["train"].update(steps=150, batch_size=$b, out="/tmp/sweep_${b}_${w}")
+c["train"]["sched_sampling"].update(start=20, ramp_steps=20)
+c["data"].update(workers=$w, preload=False)
+yaml.safe_dump(c, open("/tmp/sweep_${b}_${w}.yaml", "w"), sort_keys=False)
+PY
+    python -m gamewm.train --config /tmp/sweep_${b}_${w}.yaml --steps 150 \
+      --eval-every 100000 --ckpt-every 100000 --workers $w
+  done
+done
+# compare mean s/step (rows step>100) -> examples/sec = batch / mean_s_per_step
+```
+
+Rules: keep **peak LR 2e-4 for the first batch comparison** (no LR scaling until a batch is
+chosen), keep `preload: false` on macOS, use 4-6 workers only if loader-bound, and verify real
+GPU busyness with `sudo powermetrics --samplers gpu_power -i 1000` (or Activity Monitor GPU
+history) during the actual timed run - not just `s/step`. Report the chosen batch/workers and
+examples/sec with the results.
+
 ## 4. The 1–3 hour training run (primary Mac deliverable; scales to day-long runs)
 
 **Experiment name:** `l1_m5_capacity` (config `configs/m5_capacity_384.yaml`).
