@@ -320,7 +320,7 @@ def strip_imgs(imgs, gap=3):
 
 
 def write_preview(clip, free, out, C):
-    """PNG contact sheet + progressive-reveal MP4 with a seed|generated boundary."""
+    """PNG contact sheet + a real 3 s rollout video ([GT | prediction] frames)."""
     import cv2
     seed = np.ascontiguousarray(clip[:C])
     gt = np.ascontiguousarray(clip[C:C + free.shape[0]])
@@ -329,58 +329,35 @@ def write_preview(clip, free, out, C):
     n = pred.shape[0]
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    # contact sheet: seed | generated timeline, GT above prediction
     bcol = np.full((gt.shape[1], 2, 3), 220, np.uint8)
-    # contact sheet
     top = np.concatenate([strip_imgs(list(seed)), bcol, strip_imgs(list(gt))], axis=1)
     bot = np.concatenate([strip_imgs(list(seed)), bcol, strip_imgs(list(pred))], axis=1)
     sheet = np.concatenate([top, np.full((3, top.shape[1], 3), 30, np.uint8), bot], axis=0)
     cv2.imwrite(str(out.with_suffix(".png")), cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR))
 
-    # fixed-size reveal canvas: allocate the full timeline once
-    fh, fw = seed.shape[1], seed.shape[2]
-    gap = 3
-    seed_strip = strip_imgs(list(seed), gap)
-    seed_w = seed_strip.shape[1]
-    frame_w = fw
-    gen_span = n * (frame_w + gap)  # trailing margin avoids edge slicing
-    W = seed_w + 2 + gen_span
-    H = 2 * fh + 3 + 3  # top row, row gap, bottom row
-    top_canvas = np.full((fh, W, 3), 25, np.uint8)
-    bot_canvas = np.full((fh, W, 3), 25, np.uint8)
-    top_canvas[:, :seed_w] = seed_strip
-    bot_canvas[:, :seed_w] = seed_strip
-    top_canvas[:, seed_w:seed_w + 2] = bcol
-    bot_canvas[:, seed_w:seed_w + 2] = bcol
-    full = np.full((H, W, 3), 25, np.uint8)
-    full[:fh] = top_canvas
-    full[fh + 3:fh + 3 + fh] = bot_canvas
+    # real videos: prediction-only (what the model generates) + GT reference
+    h, w = gt.shape[1:3]
+    scale = 8
+    def write_video(frames_np, path):
+        fh, fw = frames_np[0].shape[:2]
+        ff = subprocess.Popen(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo",
+             "-pix_fmt", "rgb24", "-s", f"{fw * scale}x{fh * scale}", "-r", "20",
+             "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
+            stdin=subprocess.PIPE)
+        for fr in frames_np:
+            big = np.repeat(np.repeat(fr, scale, axis=0), scale, axis=1)
+            ff.stdin.write(big.tobytes())
+        ff.stdin.close()
+        rc = ff.wait()
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg preview failed with code {rc}")
 
     path = out.with_suffix(".mp4")
-    scale = 2
-    gw, gh = W * scale, H * scale
-    ff = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
-         "-s", f"{gw + (gw % 2)}x{gh + (gh % 2)}", "-r", "20", "-i", "-",
-         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
-        stdin=subprocess.PIPE)
-    base = full.copy()
-    gc = (W * scale, H * scale)
-    for i in range(n):
-        img = base.copy()
-        for j in range(i + 1):
-            x = seed_w + 2 + j * (frame_w + gap)
-            img[:fh, x:x + frame_w] = gt[j]
-            img[fh + 3:fh + 3 + fh, x:x + frame_w] = pred[j]
-        big = np.repeat(np.repeat(img, scale, axis=0), scale, axis=1)
-        if big.shape[0] % 2 or big.shape[1] % 2:
-            big = np.pad(big, ((0, big.shape[0] % 2), (0, big.shape[1] % 2), (0, 0)),
-                         mode="edge")
-        ff.stdin.write(big.tobytes())
-    ff.stdin.close()
-    rc = ff.wait()
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg preview failed with code {rc}")
+    write_video(list(pred), path)
+    write_video(list(gt), out.with_name(out.stem + "_gt.mp4"))
     return str(path)
 
 

@@ -174,7 +174,7 @@ canvas{background:#161b22;border:1px solid #30363d;border-radius:8px;width:100%;
 #samples img{height:84px;max-width:100%;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated}
 #samples a:hover img{border-color:#58a6ff}
 #longs{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;max-width:100%;align-items:flex-start}
-#longs video{height:300px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
+#longs video{height:220px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 #videos{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;max-width:100%;align-items:flex-start}
 #videos video{height:260px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 small{color:#8b949e}
