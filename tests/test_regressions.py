@@ -225,3 +225,103 @@ def test_chunk_zero_reuses_shared_eps():
     gen2 = torch.Generator(device="cpu").manual_seed(3)
     b = _chunk_eps(gen2, 1, eps0, (1, 3, 4, 2, 2))
     assert torch.equal(a, b) and a.shape == (1, 3, 4, 2, 2)
+
+
+def _mini_root(tmp_path):
+    import numpy as np
+    from pathlib import Path
+    root = Path(tmp_path) / "data"
+    for sub in ("shards/train", "valid/train", "valid/val", "actions/train"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    frames = np.random.randint(0, 255, (60, 36, 48, 3), np.uint8)
+    np.save(root / "shards/train/run_idle.npy", frames)
+    np.save(root / "valid/train/run_idle.npy", np.ones(60, np.int8))
+    np.save(root / "valid/val/run_idle.npy", np.ones(60, np.int8))
+    np.save(root / "actions/train/run_idle.npy", np.zeros(60, np.int8))
+    frames2 = np.random.randint(0, 255, (60, 36, 48, 3), np.uint8)
+    np.save(root / "shards/train/run_active.npy", frames2)
+    np.save(root / "valid/train/run_active.npy", np.ones(60, np.int8))
+    np.save(root / "actions/train/run_active.npy", np.ones(60, np.int8))
+    return root
+
+
+def _mini_dataset(root):
+    from gamewm.data.dataset import WindowDataset
+    return WindowDataset(str(root / "shards"), context=16, target=4,
+                         files_split="train", valid_root=str(root / "valid"),
+                         valid_split="train", actions_root=str(root / "actions"),
+                         use_event_weights=False, use_dedup=False)
+
+
+def test_periodic_test_schedule_is_independent_of_eval_grid():
+    from gamewm.train.loop import _periodic_test_due, _should_eval
+    end, ev, te = 6000, 2500, 1000
+    due = {s: _periodic_test_due(s, end, te, _should_eval(s, end, ev))
+           for s in range(1000, 7001, 1000)}
+    assert due[1000] and due[2000] and due[3000] and due[4000]
+    assert not due[5000]   # eval grid step handles the test
+    assert not due[6000]   # final step handled by the eval branch
+
+
+def test_manifest_action_offbyone_and_same_action_file(tmp_path):
+    import json
+    import numpy as np
+    from pathlib import Path
+    from gamewm.scripts.quality_eval import _load_render_clips
+    root = _mini_root(tmp_path)
+    clip = root / "shards/train/run_idle.npy"
+    act = root / "actions/train/run_idle.npy"
+    man = Path(tmp_path) / "man.json"
+    man.write_text(json.dumps({"need": 20, "split": "val",
+                               "clips": [{"file": str(clip), "start": 0,
+                                          "run": "run_idle"}]}))
+    np.save(act, np.zeros(19, np.int8))  # start0, C16,T4 -> exactly 19 rows needed
+    clips = _load_render_clips(str(man), split="val", need=20, span=20)
+    assert len(clips) == 1
+    assert Path(clips[0]["actions"]) == act
+    np.save(act, np.zeros(18, np.int8))
+    with pytest.raises(SystemExit):
+        _load_render_clips(str(man), split="val", need=20, span=20)
+
+
+def test_idle_sampler_deterministic_and_resume_skip(tmp_path):
+    from gamewm.data.dataset import WeightedWindowSampler
+    ds = _mini_dataset(_mini_root(tmp_path))
+    assert len(ds.idle_shard) > 0
+    s1 = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25)
+    b1 = list(s1)
+    s2 = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25)
+    assert list(s2) == b1
+    n = len(ds.weights)
+    assert any(i >= n for batch in b1 for i in batch)
+    long = WeightedWindowSampler(ds, 8, 15, seed=0, idle_frac=0.25)
+    b_long = list(long)
+    s3 = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25, skip=5)
+    assert list(s3) == b_long[5:15]  # resume replays the skipped batch/idle draws
+
+
+def test_idle_sampler_survives_workers(tmp_path):
+    from torch.utils.data import DataLoader
+    from gamewm.data.dataset import WeightedWindowSampler
+    ds = _mini_dataset(_mini_root(tmp_path))
+    def collect():
+        s = WeightedWindowSampler(ds, 8, 10, seed=0, idle_frac=0.25)
+        dl = DataLoader(ds, batch_sampler=s, num_workers=2)
+        out = []
+        for x, a in dl:
+            out.append((x.clone(), a.clone()))
+            if len(out) == 3:
+                break
+        return out
+    a = collect()
+    b = collect()
+    assert len(a) == len(b) == 3
+    for (xa, aa), (xb, ab) in zip(a, b):
+        assert torch.equal(xa, xb) and torch.equal(aa, ab)
+
+
+def test_pipelines_pass_render_manifest():
+    from pathlib import Path
+    for name in ("scripts/pipeline_after_60k.sh", "scripts/pipeline_long5s.sh"):
+        text = Path(name).read_text()
+        assert "--render-clips-file reports/clips_short_12.json" in text, name

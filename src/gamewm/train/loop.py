@@ -79,6 +79,13 @@ def _should_test(step, end_step, test_every):
     return int(test_every) > 0 and step % int(test_every) == 0
 
 
+def _periodic_test_due(step, end_step, test_every, will_eval):
+    """Periodic test evaluations run on test_every multiples even off the eval grid."""
+    if step >= end_step or will_eval:
+        return False
+    return int(test_every) > 0 and step % int(test_every) == 0
+
+
 def _require_resume_ckpt(resume, ckpt):
     """Raise when --resume was requested but the checkpoint does not exist."""
     if resume and not Path(ckpt).exists():
@@ -498,7 +505,8 @@ def train(cfg, resume=False, stop_at=None):
         start_step = int(ck["step"])
         print(f"resume at step {start_step}")
         # drop rows written after the checkpoint so charts/metrics stay monotone
-        for pth in (out / "log.csv", out / "metrics.csv"):
+        for pth in (out / "log.csv", out / "metrics.csv",
+                    out / "test_metrics.csv"):
             if pth.exists():
                 rows = list(csv.reader(pth.open()))
                 if rows:
@@ -628,6 +636,20 @@ def train(cfg, resume=False, stop_at=None):
     if metrics_path.stat().st_size == 0:
         wm.writerow(all_cols)
         fm.flush()
+    test_metrics_path = out / "test_metrics.csv"
+    ftm = open(test_metrics_path,
+               "a" if (resume and test_metrics_path.exists()) else "w", newline="")
+    wtm = csv.writer(ftm)
+    test_cols = ["step", "test_loss", "test_psnr"] + \
+        [f"test_h{h}" for h in range(1, T + 1)]
+    if test_metrics_path.stat().st_size == 0:
+        wtm.writerow(test_cols)
+        ftm.flush()
+
+    def _write_test_row(step_i, loss_i, psnr_i, per_h_i):
+        wtm.writerow([step_i, f"{loss_i:.6f}", f"{psnr_i:.3f}"] +
+                     [f"{per_h_i[h]:.3f}" for h in range(1, T + 1)])
+        ftm.flush()
 
     model.train()
     t0 = time.time()
@@ -641,6 +663,7 @@ def train(cfg, resume=False, stop_at=None):
     if "best_psnr" not in locals():
         best_psnr = -1e9
     keep_ckpts = int(tn.get("keep_ckpts", 3))
+    test_every = int(tn.get("test_every", 0))
     recent = deque()
     if resume:
 
@@ -872,7 +895,6 @@ def train(cfg, resume=False, stop_at=None):
                 model.load_state_dict(ema.shadow)
                 vloss, vpsnr, vh = _rng_isolate(
                     evaluate_val, model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
-                test_every = int(tn.get("test_every", 0))
                 do_test = _should_test(step, end_step, test_every)
                 if do_test:
                     tloss, tpsnr, th = _rng_isolate(
@@ -881,6 +903,8 @@ def train(cfg, resume=False, stop_at=None):
                 else:
                     tloss = tpsnr = float("nan")
                     th = {h: float("nan") for h in range(1, T + 1)}
+                if do_test:
+                    _write_test_row(step, tloss, tpsnr, th)
                 ts = 0.0
                 if sample_clips and (step >= next_sample or step >= end_step):
                     ts = _rng_isolate(_save_sample_video, model, sample_clips,
@@ -938,6 +962,20 @@ def train(cfg, resume=False, stop_at=None):
                 torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg},
                            out / "ema.pt")
 
+            will_eval = _should_eval(step, end_step,
+                                     tn.get("eval_every", 10000))
+            if _periodic_test_due(step, end_step, test_every, will_eval):
+                cur_t = {k: v.detach().clone()
+                         for k, v in model.state_dict().items()}
+                model.load_state_dict(ema.shadow)
+                tl, tp, thh = _rng_isolate(
+                    evaluate_val, model, test_x, test_act_t, test_ctx,
+                    test_gt, cfg, dev)
+                model.load_state_dict(cur_t)
+                _write_test_row(step, tl, tp, thh)
+                print(f"  periodic test (off eval grid) step {step}: "
+                      f"test PSNR@h{T} {tp:.2f} dB")
+
             if step >= end_step:
                 done = True
                 break
@@ -946,4 +984,5 @@ def train(cfg, resume=False, stop_at=None):
     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, out / "ema.pt")
     f.close()
     fm.close()
+    ftm.close()
     print(f"done at step {step}; weights in {out}")
