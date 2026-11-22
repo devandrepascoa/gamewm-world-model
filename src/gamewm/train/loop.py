@@ -766,6 +766,19 @@ def train(cfg, resume=False, stop_at=None):
                             f"{gnorm:.3f}", f"{gpu_mb:.1f}", f"{loss_ema:.6f}",
                             f"{_al:.6f}" if _al != "" else "", _an, _dm])
                 f.flush()
+                try:
+                    stats = {"step": step, "ts": time.time(), "s_per_step": round(dt, 4)}
+                    if dev.type == "mps":
+                        stats["mem_used_mb"] = round(torch.mps.current_allocated_memory() / 1e6, 1)
+                        stats["mem_driver_mb"] = round(torch.mps.driver_allocated_memory() / 1e6, 1)
+                    elif dev.type == "cuda":
+                        stats["mem_used_mb"] = round(torch.cuda.memory_allocated() / 1e6, 1)
+                        stats["mem_reserved_mb"] = round(torch.cuda.memory_reserved() / 1e6, 1)
+                    tmp_s = out / "runtime.json.tmp"
+                    tmp_s.write_text(json.dumps(stats))
+                    os.replace(tmp_s, out / "runtime.json")
+                except Exception:
+                    pass
                 t0, run_loss, n_run = time.time(), 0.0, 0
                 step_time_sum = 0.0
 

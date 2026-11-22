@@ -93,6 +93,10 @@ free-running stays ~0.095. This is the gap the long-horizon (116-frame/depth-24)
 
 ## Dashboard & repo hygiene
 
+- macOS GPU telemetry: **utilization** from the sudo `powermetrics` probe; **memory** from the
+  trainer's `data/ckpt/<run>/runtime.json` (MPS allocator MB vs unified RAM); **GPU power (mW)**
+  and **thermal pressure** from the probe (Apple Silicon does not expose a public GPU temperature,
+  so temp shows thermal pressure instead of °C); extra history charts for mem/power.
 - dashboard galleries capped and uniformly sampled (first/middle/last included):
   **10 long-rollout videos, 10 step-preview videos, 20 timeline photos**; helper moved above `main()`.
   macOS GPU util comes from a sudo `powermetrics` probe (root-owned `/var/run/gamewm/gpu.json`,

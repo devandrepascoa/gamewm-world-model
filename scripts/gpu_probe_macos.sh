@@ -47,7 +47,10 @@ while true; do
   if [ "$OWNER_PID" != "0" ] && ! kill -0 "$OWNER_PID" 2>/dev/null; then
     cleanup; exit 0
   fi
-  line="$(powermetrics --samplers gpu_power -i 1000 -n 1 2>/dev/null | grep -m1 'GPU HW active residency')"
+  sample="$(powermetrics --samplers gpu_power,thermal -i 1000 -n 1 2>/dev/null)"
+  line="$(printf '%s' "$sample" | grep -m1 'GPU HW active residency')"
+  power="$(printf '%s' "$sample" | grep -m1 -E 'GPU Power:' | sed -n -E 's/.*GPU Power:[[:space:]]*([0-9]+).*/\1/p')"
+  thermal="$(printf '%s' "$sample" | grep -m1 -E 'pressure level' | sed -n -E 's/.*pressure level:[[:space:]]*([A-Za-z]+).*/\1/p')"
   util=""
   if [ -n "$line" ]; then
     util="$(printf '%s' "$line" | sed -n -E 's/.*residency:[[:space:]]*([0-9]+([.][0-9]+)?)%.*/\1/p')"
@@ -60,7 +63,7 @@ while true; do
   esac
   if [ "$ok" = "1" ]; then
     util_int="${util%.*}"
-    publish "{\"util\": ${util_int:-0}, \"ts\": $now, \"fails\": $FAILS}"
+    publish "{\"util\": ${util_int:-0}, \"gpu_mw\": ${power:-null}, \"thermal\": \"${thermal:-unknown}\", \"ts\": $now, \"fails\": $FAILS}"
     FAILS=0
   else
     FAILS=$((FAILS + 1))

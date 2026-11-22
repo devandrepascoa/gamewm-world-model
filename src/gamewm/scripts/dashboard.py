@@ -110,7 +110,39 @@ def _macos_gpu_info():
         out["status"] = "live"
     else:
         out["status"] = "stale"
+    out["gpu_mw"] = data.get("gpu_mw")
+    out["thermal"] = data.get("thermal")
+    rt = _runtime_stats()
+    if rt is not None:
+        out["mem_used"] = rt.get("mem_driver_mb") or rt.get("mem_used_mb")
+        try:
+            out["mem_total"] = round(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e6)
+        except Exception:
+            out["mem_total"] = None
     return out
+
+
+def _runtime_stats():
+    """Newest data/ckpt/*/runtime.json written by the trainer (memory/step stats)."""
+    import os
+    best = None
+    try:
+        for f in CKPT.glob("*/runtime.json"):
+            m = f.stat().st_mtime
+            if best is None or m > best[0]:
+                best = (m, f)
+    except Exception:
+        return None
+    if best is None:
+        return None
+    age = time.time() - best[0]
+    try:
+        d = json.loads(best[1].read_text())
+    except Exception:
+        return None
+    d["age"] = round(age, 1)
+    d["run"] = best[1].parent.name
+    return d if age < 60 else None
 
 
 def gpu_info():
@@ -120,7 +152,8 @@ def gpu_info():
              "--format=csv,noheader,nounits"], timeout=2).decode().strip()
         util, used, total, temp = [x.strip() for x in out.split(",")]
         return {"util": int(util), "mem_used": int(used), "mem_total": int(total),
-                "temp": int(temp), "source": "nvidia-smi", "status": "live", "age": 0.0}
+                "temp": int(temp), "gpu_mw": None, "thermal": None,
+                "source": "nvidia-smi", "status": "live", "age": 0.0}
     except Exception:
         return _macos_gpu_info()
 
@@ -261,7 +294,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <div class="card"><div class="k">s/step · eta</div><div class="v" id="speed">–</div></div>
 <div class="card"><div class="k" id="utilk">GPU utilization</div><div class="v" id="util">–</div></div>
 <div class="card"><div class="k">gpu mem</div><div class="v" id="mem">–</div></div>
-<div class="card"><div class="k">gpu temp</div><div class="v" id="temp">–</div></div>
+<div class="card"><div class="k" id="tempk">gpu temp</div><div class="v" id="temp">–</div></div>
 <div class="card"><div class="k">gpu probe</div><div class="v" id="probe">–</div></div>
 <div class="card"><div class="k">lr</div><div class="v" id="lr">–</div></div>
 </div>
@@ -271,6 +304,8 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <canvas id="speedChart" width="900" height="220"></canvas>
 <canvas id="trainChart" width="900" height="220"></canvas>
 <canvas id="gpuChart" width="900" height="220"></canvas>
+<canvas id="gpuMemChart" width="900" height="220"></canvas>
+<canvas id="gpuPwrChart" width="900" height="220"></canvas>
 <canvas id="rollChart" width="900" height="220"></canvas>
 </div>
 <div id="longs"></div>
@@ -309,13 +344,26 @@ function refresh(){
     if(cur && RUNS.find(r=>r.name===cur)) sel.value=cur;
     if(!SEL && RUNS.length) SEL=RUNS.findIndex(r=>r.name===sel.value);
     window.__gpuHist=(d.gpu_history||[]).map(p=>[p[0],p[1]]);
+    window.__gpuMemHist=(d.gpu_history||[]).map(p=>[p[0],p[2]||0]);
+    window.__gpuPwrHist=(d.gpu_history||[]).map(p=>[p[0],p[3]||0]);
     drawAll();
     const g=d.gpu;
     window.__gpuSource=g?g.source:null;
     document.getElementById('utilk').textContent=(g&&g.source==='macos-probe')?'GPU active residency':'GPU utilization';
     document.getElementById('util').textContent=(g&&g.util!=null)?g.util+'%':'–';
-    document.getElementById('mem').textContent=(g&&g.mem_used!=null&&g.mem_total!=null)?g.mem_used+'/'+g.mem_total+' MB':'–';
-    document.getElementById('temp').textContent=(g&&g.temp!=null)?g.temp+'°C':'–';
+    const memEl=document.getElementById('mem');
+    if(g&&g.mem_used!=null){
+      memEl.textContent=(g.mem_total!=null)?Math.round(g.mem_used)+'/'+Math.round(g.mem_total)+' MB':Math.round(g.mem_used)+' MB';
+    } else { memEl.textContent='–'; }
+    const tempEl=document.getElementById('temp');
+    const tempK=document.getElementById('tempk');
+    if(g&&g.source==='macos-probe'){
+      tempK.textContent='thermal pressure';
+      tempEl.textContent=(g.thermal&&g.thermal!=='unknown')?g.thermal:'–';
+    } else {
+      tempK.textContent='gpu temp';
+      tempEl.textContent=(g&&g.temp!=null)?g.temp+'°C':'–';
+    }
     document.getElementById('probe').textContent=g?(g.status+(g.age!=null?' · '+g.age+'s':'')):'–';
   }).catch(e=>{document.getElementById('status').textContent='error: '+e;});
   setTimeout(refresh, 3000);
@@ -359,6 +407,12 @@ function drawAll(){
   if(window.__gpuHist&&window.__gpuHist.length){
     const gl=(window.__gpuSource==='macos-probe')?'GPU active residency % (history)':'GPU utilization % (history)';
     draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', gl, 0, 100);
+  }
+  if(window.__gpuMemHist&&window.__gpuMemHist.length){
+    draw(document.getElementById('gpuMemChart'), window.__gpuMemHist, '#58a6ff', 'GPU mem MB (history)');
+  }
+  if(window.__gpuPwrHist&&window.__gpuPwrHist.length){
+    draw(document.getElementById('gpuPwrChart'), window.__gpuPwrHist, '#d29922', 'GPU power mW (history)');
   }
   const rc=document.getElementById('rollChart').getContext('2d');
   if(r.roll_series&&r.roll_series.length){
@@ -444,7 +498,8 @@ def gpu_sampler():
             g = gpu_info()
             if g is not None and g.get("util") is not None:
                 with GPU_LOCK:
-                    GPU_HIST.append([time.time(), g["util"], g.get("mem_used") or 0])
+                    GPU_HIST.append([time.time(), g["util"], g.get("mem_used") or 0,
+                                     g.get("gpu_mw") or 0])
         except Exception:
             pass
         time.sleep(5)
