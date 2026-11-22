@@ -124,13 +124,13 @@ def _save_sample(model, val_x, val_act, cfg, out, step, dev):
                 cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
 
 
-def _build_sample_clip(val_ds, cfg, dev, chunks=2):
-    """Pick a fixed held-out clip for periodic GT-vs-prediction videos."""
+def _build_sample_clips(val_ds, cfg, dev, chunks=2, n=3):
+    """Pick n fixed held-out clips (different runs) for GT-vs-prediction videos."""
     import numpy as np
     C, T = cfg["data"]["context"], cfg["data"]["target"]
     need = C + chunks * T
-    for f in val_ds.files[:20]:
-        split = Path(f).parent.name
+    clips = []
+    for f in val_ds.files:
         try:
             clip = np.load(f, mmap_mode="r")
             valid = np.load(val_ds.valid_root / f.name) if val_ds.valid_root else None
@@ -144,59 +144,69 @@ def _build_sample_clip(val_ds, cfg, dev, chunks=2):
             starts = [s for s in starts if valid[s:s + need].all()]
         if not starts:
             continue
-        s = starts[0]
-        ctx = torch.from_numpy(np.asarray(clip[s:s + C])).permute(3, 0, 1, 2).float()
-        gt = torch.from_numpy(np.asarray(clip[s + C:s + need])).permute(3, 0, 1, 2).float()
-        # action logged at frame f drives the transition f -> f+1, so the
-        # action for target frame (s+C) is act[s+C-1]
-        acts = torch.from_numpy(np.asarray(act[s + C - 1:s + need - 1]).astype(np.int64))
-        return (ctx.unsqueeze(0).to(dev) / 127.5 - 1.0,
-                gt.unsqueeze(0).to(dev) / 127.5 - 1.0,
-                acts.unsqueeze(0).to(dev))
-    return None
+        # middle valid start: more varied motion than the first frames
+        s0 = starts[len(starts) // 2]
+        ctx = torch.from_numpy(np.asarray(clip[s0:s0 + C])).permute(3, 0, 1, 2).float()
+        gt = torch.from_numpy(np.asarray(clip[s0 + C:s0 + need])).permute(3, 0, 1, 2).float()
+        # action logged at frame f drives the transition f -> f+1
+        acts = torch.from_numpy(np.asarray(act[s0 + C - 1:s0 + need - 1]).astype(np.int64))
+        clips.append((ctx.unsqueeze(0).to(dev) / 127.5 - 1.0,
+                      gt.unsqueeze(0).to(dev) / 127.5 - 1.0,
+                      acts.unsqueeze(0).to(dev)))
+        if len(clips) >= n:
+            break
+    return clips
 
 
-def _save_sample_video(model, sample, cfg, out, step, dev):
-    """Write out/samples/step_XXXXXX.{mp4,png}: [GT | prediction] frames."""
+def _save_sample_video(model, samples, cfg, out, step, dev):
+    """Write out/samples/step_XXXXXX.mp4 + per-segment timeline PNGs.
+
+    The video concatenates 3 independent rollout segments (different held-out
+    runs); each segment shows one [GT | prediction] frame per generated step,
+    looped 3x so the clip is long enough to read.
+    """
     try:
         import cv2
         import numpy as np
     except ImportError:
         return 0.0
     t0 = time.time()
-    ctx, gt, acts = sample
     T = cfg["data"]["target"]
     chunks = cfg["train"].get("sample_chunks", 2)
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
-                                         enabled=dev.type == "cuda"):
-        frames = rollout(model, ctx, chunks=chunks,
-                         steps=cfg["train"].get("eval_steps", 8), actions=acts)
-
-    def to_u8(t):
-        t = ((t.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
-        return t.permute(0, 2, 3, 4, 1).cpu().numpy()[0]
-
-    pred = to_u8(frames[:, :, ctx.shape[2]:].float())
-    truth = to_u8(gt.float())
-    # horizontal timeline layout: GT frames on top row, predictions on bottom row
-    fgap = np.full((truth.shape[1], 3, 3), 30, np.uint8)
-
-    def strip(imgs):
-        parts = []
-        for i, im in enumerate(imgs):
-            if i:
-                parts.append(fgap)
-            parts.append(im)
-        return np.concatenate(parts, axis=1)
-
-    top = strip(list(truth))
-    bot = strip(list(pred))
-    rowgap = np.full((3, top.shape[1], 3), 30, np.uint8)
-    canvas = np.concatenate([top, rowgap, bot], axis=0)
     d = Path(out) / "samples"
     d.mkdir(parents=True, exist_ok=True)
     scale = 6
-    h, w = canvas.shape[:2]
+    fgap = np.full((36, 3, 3), 30, np.uint8)
+    seg_canvases = []
+    rows_all = []
+    for k, (ctx, gt, acts) in enumerate(samples):
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                             enabled=dev.type == "cuda"):
+            frames = rollout(model, ctx, chunks=chunks,
+                             steps=cfg["train"].get("eval_steps", 8), actions=acts)
+
+        def to_u8(t):
+            t = ((t.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
+            return t.permute(0, 2, 3, 4, 1).cpu().numpy()[0]
+
+        pred = to_u8(frames[:, :, ctx.shape[2]:].float())
+        truth = to_u8(gt.float())
+        rows = [np.concatenate([truth[i], fgap, pred[i]], axis=1) for i in range(len(truth))]
+        rows_all.append(rows)
+        # horizontal timeline canvas for this segment
+        def strip(imgs):
+            parts = []
+            for i, im in enumerate(imgs):
+                if i:
+                    parts.append(fgap)
+                parts.append(im)
+            return np.concatenate(parts, axis=1)
+        top, bot = strip(list(truth)), strip(list(pred))
+        rowgap = np.full((3, top.shape[1], 3), 30, np.uint8)
+        seg_canvases.append(np.concatenate([top, rowgap, bot], axis=0))
+        png = np.repeat(np.repeat(seg_canvases[-1], 4, axis=0), 4, axis=1)
+        cv2.imwrite(str(d / f"step_{step:07d}_s{k}.png"), cv2.cvtColor(png, cv2.COLOR_RGB2BGR))
+    h, w = rows_all[0][0].shape[:2]
     path = d / f"step_{step:07d}.mp4"
     ff = subprocess.Popen(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -205,16 +215,13 @@ def _save_sample_video(model, sample, cfg, out, step, dev):
          "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
         stdin=subprocess.PIPE,
     )
-    # video: one distinct frame per generated step ([GT | pred]), repeated 3x
-    rows = [np.concatenate([truth[i], fgap, pred[i]], axis=1) for i in range(len(truth))]
-    for _ in range(3):
-        for r in rows:
-            big = np.repeat(np.repeat(r, scale, axis=0), scale, axis=1)
-            ff.stdin.write(big.tobytes())
+    for rows in rows_all:
+        for _ in range(3):
+            for r in rows:
+                big = np.repeat(np.repeat(r, scale, axis=0), scale, axis=1)
+                ff.stdin.write(big.tobytes())
     ff.stdin.close()
     ff.wait()
-    png = np.repeat(np.repeat(canvas, 4, axis=0), 4, axis=1)
-    cv2.imwrite(str(d / f"step_{step:07d}.png"), cv2.cvtColor(png, cv2.COLOR_RGB2BGR))
     return time.time() - t0
 
 
@@ -342,7 +349,7 @@ def train(cfg, resume=False):
     test_ctx = test_x[:, :, :C]
     test_gt = test_x[:, :, C:]
     test_act_t = test_act[:, C:]
-    sample_clip = _build_sample_clip(val, cfg, dev, tn.get("sample_chunks", 2))
+    sample_clips = _build_sample_clips(val, cfg, dev, tn.get("sample_chunks", 2), n=3)
     sample_every = int(tn.get("sample_every_steps", 2500))
     sample_time = 0.0
 
@@ -456,8 +463,8 @@ def train(cfg, resume=False):
                 vloss, vpsnr = evaluate_val(model, val_x, val_act_t, val_ctx, val_gt, cfg, dev)
                 tloss, tpsnr = evaluate_val(model, test_x, test_act_t, test_ctx, test_gt, cfg, dev)
                 ts = 0.0
-                if sample_clip is not None and (step % sample_every == 0 or step >= tn["steps"]):
-                    ts = _save_sample_video(model, sample_clip, cfg, out, step, dev)
+                if sample_clips and (step % sample_every == 0 or step >= tn["steps"]):
+                    ts = _save_sample_video(model, sample_clips, cfg, out, step, dev)
                     sample_time += ts
                     t_elapsed = max(1e-6, time.time() - t_start)
                     budget = float(tn.get("sample_budget", 0.05))
