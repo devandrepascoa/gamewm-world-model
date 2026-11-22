@@ -506,7 +506,8 @@ def train(cfg, resume=False, stop_at=None):
     f = open(log_path, "a" if exists else "w", newline="")
     w = csv.writer(f)
     if not exists:
-        w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema"])
+        w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
+                    "loss_ema", "aux_loss", "aux_n", "depth_max"])
     base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"]
     roll_cols = ["roll5_h4", "roll5_h4_repeat", "roll5_h8", "roll5_h8_repeat",
                  "roll5_h12", "roll5_h12_repeat", "roll5_h16", "roll5_h16_repeat",
@@ -707,8 +708,13 @@ def train(cfg, resume=False, stop_at=None):
                 print()
                 aux_sum, aux_cnt, depth_counts = 0.0, 0, {}
                 gpu_mb = torch.cuda.max_memory_allocated() / 1e6 if dev.type == "cuda" else 0.0
+                _an = locals().get("aux_cnt", 0)
+                _al = locals().get("aux_sum", 0.0) / _an if _an else ""
+                _dc = locals().get("depth_counts", {})
+                _dm = max(_dc) if _dc else ""
                 w.writerow([step, f"{run_loss / n_run:.6f}", f"{lr:.3e}", f"{dt:.4f}",
-                            f"{gnorm:.3f}", f"{gpu_mb:.1f}", f"{loss_ema:.6f}"])
+                            f"{gnorm:.3f}", f"{gpu_mb:.1f}", f"{loss_ema:.6f}",
+                            f"{_al:.6f}" if _al != "" else "", _an, _dm])
                 f.flush()
                 t0, run_loss, n_run = time.time(), 0.0, 0
                 step_time_sum = 0.0
@@ -752,8 +758,10 @@ def train(cfg, resume=False, stop_at=None):
                 os.replace(tmp, out / "ema.pt")
                 if vpsnr > best_psnr:
                     best_psnr = vpsnr
+                    _bt = out / "best.pt.tmp"
                     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg,
-                                "best_psnr": float(vpsnr)}, out / "best.pt")
+                                "best_psnr": float(vpsnr)}, _bt)
+                    os.replace(_bt, out / "best.pt")
                     print(f"  new best val PSNR {best_psnr:.2f} dB")
 
             if step % tn["ckpt_every"] == 0 or step >= end_step:
