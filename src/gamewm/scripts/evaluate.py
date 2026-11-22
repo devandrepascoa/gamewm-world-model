@@ -17,6 +17,9 @@ from gamewm.eval.metrics import lpips as lpips_fn
 from gamewm.eval.metrics import ssim
 from gamewm.train.loop import build_model
 
+# Horizons are frames after the last observed context frame, using one sampled
+# chunk per T frames: h=1..T comes from the first sampled chunk, h=T+1..2T from
+# the second chunk conditioned on the first chunk's predictions (free-running).
 HORIZONS = [1, 2, 4, 8]
 
 
@@ -125,8 +128,9 @@ def main():
             ps = predict(model, ctx, a0[:, perm], args.steps)
             pz = predict(model, ctx, torch.zeros_like(a0), args.steps)
             for h in HORIZONS:
-                p = p1[:, :, h - 1] if h <= T else p2[:, :, T - 1]
-                g = g1[:, :, h - 1] if h <= T else g2[:, :, T - 1]
+                # frame index h-1 after the context; second chunk starts at T
+                p = p1[:, :, h - 1] if h <= T else p2[:, :, h - T - 1]
+                g = g1[:, :, h - 1] if h <= T else g2[:, :, h - T - 1]
                 rows.append({
                     "run": Path(f).stem, "h": h,
                     "model_mse": ((p - g) ** 2).mean().item(),

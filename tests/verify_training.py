@@ -16,6 +16,8 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import shutil
+import csv
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -208,6 +210,119 @@ def overfit_gate_x0(gpu):
     return f"train {loss.item():.4f} sampled mse8 {mse8:.4f} mse2 {mse2:.4f}"
 
 
+# --------------------------------------------------- gradient correctness
+def grad_finite_difference():
+    """Autograd gradient of a DiT parameter must match a numeric difference."""
+    torch.manual_seed(0)
+    cfg = {"data": {"context": 2, "target": 2},
+           "model": {"res": [8, 8], "dim": 32, "depth": 1, "heads": 2,
+                     "patch": [2, 2, 2], "in_ch": 3, "action_embed": False}}
+    m = build_model(cfg).double()
+    m.train()
+    x = torch.randn(1, 3, 4, 8, 8, dtype=torch.float64)
+    t = torch.tensor([0.5], dtype=torch.float64)
+    out = m(x, t)
+    loss = out.square().mean()
+    loss.backward()
+    param = m.head.weight
+    idx = (0, 0)
+    analytic = float(param.grad[idx])
+    with torch.no_grad():
+        orig = float(param[idx])
+        eps = 1e-6
+        param[idx] = orig + eps
+        lp = m(x, t).square().mean().item()
+        param[idx] = orig - eps
+        lm = m(x, t).square().mean().item()
+        param[idx] = orig
+    numeric = (lp - lm) / (2 * eps)
+    rel = abs(numeric - analytic) / max(1e-8, abs(numeric))
+    assert rel < 5e-3, f"grad mismatch analytic={analytic:.6e} numeric={numeric:.6e} rel={rel:.2e}"
+    return f"rel err {rel:.2e}"
+
+
+# ------------------------------------------------------ reproducibility
+def seed_reproducibility():
+    import random
+    torch.manual_seed(42); np.random.seed(42); random.seed(42)
+    a = (torch.randn(4), np.random.rand(4), random.random())
+    torch.manual_seed(42); np.random.seed(42); random.seed(42)
+    b = (torch.randn(4), np.random.rand(4), random.random())
+    assert torch.equal(a[0], b[0]) and np.allclose(a[1], b[1]) and a[2] == b[2]
+    # sampler determinism given identical eps
+    cfg = {"data": {"context": 2, "target": 2},
+           "model": {"res": [8, 8], "dim": 32, "depth": 1, "heads": 2,
+                     "patch": [2, 2, 2], "in_ch": 3, "action_embed": False}}
+    torch.manual_seed(0)
+    m = build_model(cfg).eval()
+    ctx = torch.rand(1, 3, 2, 8, 8)
+    eps = torch.randn(1, 3, 2, 8, 8)
+    from gamewm.diffusion.flow import sample_chunk
+    with torch.no_grad():
+        p1 = sample_chunk(m, ctx, steps=2, eps=eps)
+        p2 = sample_chunk(m, ctx, steps=2, eps=eps)
+    assert torch.allclose(p1, p2), "sampler not deterministic for fixed eps"
+    return "seeded RNG + fixed-eps sampler deterministic"
+
+
+# --------------------------------------------------- resume equivalence
+def resume_equivalence():
+    """train(k)+resume(k->2k) must match an uninterrupted 2k run."""
+    import tempfile
+    import yaml
+    from gamewm.train.loop import train as train_fn
+    tmp = Path(tempfile.mkdtemp(prefix="resume_"))
+    root = tmp / "d"
+    for sub in ("shards/train", "shards/test", "actions/train", "actions/test",
+                "states/train", "states/test", "valid/train", "valid/test",
+                "valid/val"):
+        (root / sub).mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    for split in ("train", "test"):
+        fr = rng.integers(0, 256, size=(60, 36, 48, 3), dtype=np.uint8)
+        np.save(root / "shards" / split / "run_a.npy", fr)
+        np.save(root / "actions" / split / "run_a.npy",
+                rng.integers(0, 4, size=60).astype(np.int64))
+        np.save(root / "states" / split / "run_a.npy",
+                rng.normal(size=(60, 5)).astype(np.float32))
+        np.save(root / "valid" / split / "run_a.npy", np.ones(60, bool))
+    np.save(root / "valid" / "val" / "run_a.npy", np.ones(60, bool))
+
+    def cfg(out, steps):
+        return {
+            "seed": 0,
+            "data": {"shards": str(root / "shards"), "valid": str(root / "valid"),
+                     "actions": str(root / "actions"), "context": 4, "target": 4,
+                     "workers": 0, "preload": False, "val_limit": 4, "test_limit": 4},
+            "model": {"res": [36, 48], "dim": 32, "depth": 1, "heads": 2,
+                      "patch": [4, 6, 6], "in_ch": 9, "action_embed": True},
+            "train": {"out": str(out), "batch_size": 2, "lr": 1e-3,
+                      "weight_decay": 0.0, "warmup": 2, "steps": steps,
+                      "fp16": False, "grad_ckpt": False, "ema": 0.9,
+                      "ckpt_every": 12, "log_every": 1, "eval_every": 10000,
+                      "sample_every_steps": 10000, "eval_steps": 1,
+                      "action_dropout": 0.0, "context_noise": 0.0,
+                      "context_noise_sigma": 0.0, "idle_frac": 0.0,
+                      "dedup_threshold": 1e9, "dedup_factor": 1.0},
+        }
+
+    def final_loss(path):
+        rows = list(csv.DictReader(open(path / "log.csv")))
+        return float(rows[-1]["loss"])
+
+    a = tmp / "a"; b = tmp / "b"; c = tmp / "c"
+    train_fn(cfg(a, 12), resume=False)
+    train_fn(cfg(b, 24), resume=True)      # resumes from a's step-12 checkpoint? no: separate dir
+    # resume must share the output dir: rerun b from a's checkpoint
+    shutil.copytree(a, c)
+    train_fn(cfg(c, 24), resume=True)
+    train_fn(cfg(b, 24), resume=False)     # uninterrupted baseline
+    la, lc, lb = final_loss(a), final_loss(c), final_loss(b)
+    rel = abs(lc - lb) / max(1e-6, abs(lb))
+    assert rel < 2e-2, f"resume mismatch: resumed {lc:.6f} vs continuous {lb:.6f} (rel {rel:.2e})"
+    return f"continuous {lb:.5f} vs resumed {lc:.5f} (rel {rel:.2e})"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpu", action="store_true")
@@ -219,6 +334,9 @@ def main():
     check("data.invariants", dataset_invariants)
     check("overfit.x0_gate", lambda: overfit_gate_x0(args.gpu))
     check("action.path_sensitivity", lambda: action_path_sensitivity(args.gpu))
+    check("grad.finite_difference", grad_finite_difference)
+    check("rng.seed_reproducibility", seed_reproducibility)
+    check("resume.equivalence", resume_equivalence)
     width = max(len(n) for n, _, _ in RESULTS)
     for name, status, detail in RESULTS:
         print(f"{name:<{width}}  {status:4s}  {detail}")

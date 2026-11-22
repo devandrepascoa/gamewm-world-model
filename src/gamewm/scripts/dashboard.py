@@ -104,16 +104,25 @@ def discover():
         last = logs[-1] if logs else {}
         samples = []
         videos = []
+        longs = []
         sd = d / "samples"
         if sd.exists():
-            samples = sorted([f.name for f in sd.glob("*.png")])
-            videos = sorted([f.name for f in sd.glob("*.mp4")])
+            samples = sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")])
+            longs = sorted([f.name for f in sd.glob("long_*.mp4")])
+            videos = sorted([f.name for f in sd.glob("*.mp4") if not f.name.startswith("long_")])
         step = int(float(last.get("step", 0) or 0))
         eta = None
         if total and step and speed_series:
             sp = speed_series[-1][1] or 0
             if sp > 0:
                 eta = (total - step) * sp / 60.0
+        roll_map = {}
+        for r in vals:
+            st = _f(r.get("step"))
+            h4 = _f(r.get("roll5_h4")); h8 = _f(r.get("roll5_h8")); h20 = _f(r.get("roll5_h20"))
+            if st is not None and h4 is not None and h20 is not None:
+                roll_map[int(st)] = [int(st), h4, h8 if h8 is not None else h4, h20]
+        roll_series = [roll_map[k] for k in sorted(roll_map)]
         runs.append({
             "name": d.name,
             "step": step,
@@ -129,6 +138,8 @@ def discover():
             "test_series": test_series,
             "samples": samples,
             "videos": videos,
+            "longs": longs,
+            "roll_series": roll_series,
             "cfg": {
                 "context": cfg.get("data", {}).get("context"),
                 "target": cfg.get("data", {}).get("target"),
@@ -157,6 +168,8 @@ canvas{background:#161b22;border:1px solid #30363d;border-radius:8px;width:100%;
 #samples a{display:inline-block;cursor:zoom-in}
 #samples img{height:84px;max-width:100%;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated}
 #samples a:hover img{border-color:#58a6ff}
+#longs{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;max-width:100%;align-items:flex-start}
+#longs video{height:300px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 #videos{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;max-width:100%;align-items:flex-start}
 #videos video{height:260px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 small{color:#8b949e}
@@ -180,7 +193,9 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <canvas id="speedChart" width="900" height="220"></canvas>
 <canvas id="trainChart" width="900" height="220"></canvas>
 <canvas id="gpuChart" width="900" height="220"></canvas>
+<canvas id="rollChart" width="900" height="220"></canvas>
 </div>
+<div id="longs"></div>
 <div id="videos"></div>
 <div id="samples"></div>
 <script>
@@ -261,10 +276,27 @@ function drawAll(){
         (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR pooled (dB)');
   draw(document.getElementById('trainChart'), r.loss_series.map(p=>[p[0],Math.log(p[1]+1e-6)]), '#bc8cff', 'log(loss)');
   if(window.__gpuHist&&window.__gpuHist.length) draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', 'GPU util % (history)', 0, 100);
+  if(r.roll_series&&r.roll_series.length) draw2(document.getElementById('rollChart'),
+      r.roll_series.map(v=>[v[0],v[1]]), '#3fb950', 'rollout h4 PSNR (dB)',
+      r.roll_series.map(v=>[v[0],v[3]]), '#f0883e', 'rollout h20 PSNR (dB)');
   const s=document.getElementById('samples');
-  s.innerHTML=r.samples.map(f=>`<a href="/sample/${r.name}/${f}?t=${Date.now()}" target="_blank" rel="noopener"><img src="/sample/${r.name}/${f}?t=${Date.now()}" alt="sample ${f}"></a>`).join('');
+  const sigS=r.name+'|'+r.samples.join(',');
+  if(window.__sigS!==sigS){
+    window.__sigS=sigS;
+    s.innerHTML=r.samples.map(f=>`<a href="/sample/${r.name}/${f}?t=${Date.now()}" target="_blank" rel="noopener"><img src="/sample/${r.name}/${f}?t=${Date.now()}" alt="sample ${f}"></a>`).join('');
+  }
+  const lng=document.getElementById('longs');
+  const sigL=r.name+'|'+(r.longs||[]).join(',');
+  if(window.__sigL!==sigL){
+    window.__sigL=sigL;
+    lng.innerHTML=(r.longs||[]).map(f=>`<video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video>`).join('');
+  }
   const vids=document.getElementById('videos');
-  vids.innerHTML=r.videos.map(f=>`<video src="/sample/${r.name}/${f}?t=${Date.now()}" autoplay muted loop playsinline controls></video>`).join('');
+  const sigV=r.name+'|'+r.videos.join(',');
+  if(window.__sigV!==sigV){
+    window.__sigV=sigV;
+    vids.innerHTML=r.videos.map(f=>`<video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video>`).join('');
+  }
 }
 document.getElementById('runsel').addEventListener('change', drawAll);
 refresh();

@@ -1,0 +1,1176 @@
+{
+ "need": 76,
+ "split": "val",
+ "clips": [
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_flyingsnowball_7120_3.npy",
+   "run": "runs_l1_enemies_flyingsnowball_7120_3",
+   "start": 305
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_jumpy_8608_2.npy",
+   "run": "runs_l1_enemies_jumpy_8608_2",
+   "start": 406
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_1632_1.npy",
+   "run": "runs_l1_enemies_smartball_1632_1",
+   "start": 118
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_1632_2.npy",
+   "run": "runs_l1_enemies_smartball_1632_2",
+   "start": 117
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_1632_3.npy",
+   "run": "runs_l1_enemies_smartball_1632_3",
+   "start": 114
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_3008_1.npy",
+   "run": "runs_l1_enemies_smartball_3008_1",
+   "start": 337
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_3008_3.npy",
+   "run": "runs_l1_enemies_smartball_3008_3",
+   "start": 338
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_7552_2.npy",
+   "run": "runs_l1_enemies_smartball_7552_2",
+   "start": 774
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1088_1.npy",
+   "run": "runs_l1_enemies_snowball_1088_1",
+   "start": 181
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1088_2.npy",
+   "run": "runs_l1_enemies_snowball_1088_2",
+   "start": 179
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1088_3.npy",
+   "run": "runs_l1_enemies_snowball_1088_3",
+   "start": 177
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1984_1.npy",
+   "run": "runs_l1_enemies_snowball_1984_1",
+   "start": 18
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1984_2.npy",
+   "run": "runs_l1_enemies_snowball_1984_2",
+   "start": 567
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_1984_3.npy",
+   "run": "runs_l1_enemies_snowball_1984_3",
+   "start": 613
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_4800_1.npy",
+   "run": "runs_l1_enemies_snowball_4800_1",
+   "start": 864
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_4800_2.npy",
+   "run": "runs_l1_enemies_snowball_4800_2",
+   "start": 308
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_snowball_7648_3.npy",
+   "run": "runs_l1_enemies_snowball_7648_3",
+   "start": 284
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_fixed_airupdown_4250_1.npy",
+   "run": "runs_l1_fixed_airupdown_4250_1",
+   "start": 749
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_000.npy",
+   "run": "runs_l1_goals_run_000",
+   "start": 1236
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_001.npy",
+   "run": "runs_l1_goals_run_001",
+   "start": 1459
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_002.npy",
+   "run": "runs_l1_goals_run_002",
+   "start": 196
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_003.npy",
+   "run": "runs_l1_goals_run_003",
+   "start": 351
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_004.npy",
+   "run": "runs_l1_goals_run_004",
+   "start": 198
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_005.npy",
+   "run": "runs_l1_goals_run_005",
+   "start": 281
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_007.npy",
+   "run": "runs_l1_goals_run_007",
+   "start": 185
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_008.npy",
+   "run": "runs_l1_goals_run_008",
+   "start": 402
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_009.npy",
+   "run": "runs_l1_goals_run_009",
+   "start": 1231
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_010.npy",
+   "run": "runs_l1_goals_run_010",
+   "start": 256
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_011.npy",
+   "run": "runs_l1_goals_run_011",
+   "start": 674
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_012.npy",
+   "run": "runs_l1_goals_run_012",
+   "start": 175
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_013.npy",
+   "run": "runs_l1_goals_run_013",
+   "start": 877
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_014.npy",
+   "run": "runs_l1_goals_run_014",
+   "start": 160
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_015.npy",
+   "run": "runs_l1_goals_run_015",
+   "start": 1221
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_016.npy",
+   "run": "runs_l1_goals_run_016",
+   "start": 694
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_017.npy",
+   "run": "runs_l1_goals_run_017",
+   "start": 460
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_018.npy",
+   "run": "runs_l1_goals_run_018",
+   "start": 231
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_020.npy",
+   "run": "runs_l1_goals_run_020",
+   "start": 501
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_021.npy",
+   "run": "runs_l1_goals_run_021",
+   "start": 195
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_022.npy",
+   "run": "runs_l1_goals_run_022",
+   "start": 160
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_023.npy",
+   "run": "runs_l1_goals_run_023",
+   "start": 432
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_024.npy",
+   "run": "runs_l1_goals_run_024",
+   "start": 304
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_026.npy",
+   "run": "runs_l1_goals_run_026",
+   "start": 202
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_027.npy",
+   "run": "runs_l1_goals_run_027",
+   "start": 479
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_028.npy",
+   "run": "runs_l1_goals_run_028",
+   "start": 221
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_029.npy",
+   "run": "runs_l1_goals_run_029",
+   "start": 471
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_031.npy",
+   "run": "runs_l1_goals_run_031",
+   "start": 212
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_032.npy",
+   "run": "runs_l1_goals_run_032",
+   "start": 821
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_033.npy",
+   "run": "runs_l1_goals_run_033",
+   "start": 191
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_034.npy",
+   "run": "runs_l1_goals_run_034",
+   "start": 789
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_035.npy",
+   "run": "runs_l1_goals_run_035",
+   "start": 579
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_036.npy",
+   "run": "runs_l1_goals_run_036",
+   "start": 496
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_037.npy",
+   "run": "runs_l1_goals_run_037",
+   "start": 840
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_038.npy",
+   "run": "runs_l1_goals_run_038",
+   "start": 164
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_039.npy",
+   "run": "runs_l1_goals_run_039",
+   "start": 1078
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_055.npy",
+   "run": "runs_l1_goals_run_055",
+   "start": 1249
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_057.npy",
+   "run": "runs_l1_goals_run_057",
+   "start": 1191
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_058.npy",
+   "run": "runs_l1_goals_run_058",
+   "start": 1927
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_060.npy",
+   "run": "runs_l1_goals_run_060",
+   "start": 1329
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_073.npy",
+   "run": "runs_l1_goals_run_073",
+   "start": 1641
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_080.npy",
+   "run": "runs_l1_goals_run_080",
+   "start": 1000
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_081.npy",
+   "run": "runs_l1_goals_run_081",
+   "start": 405
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_082.npy",
+   "run": "runs_l1_goals_run_082",
+   "start": 1359
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_083.npy",
+   "run": "runs_l1_goals_run_083",
+   "start": 1572
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_084.npy",
+   "run": "runs_l1_goals_run_084",
+   "start": 407
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_085.npy",
+   "run": "runs_l1_goals_run_085",
+   "start": 1258
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_086.npy",
+   "run": "runs_l1_goals_run_086",
+   "start": 1173
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_087.npy",
+   "run": "runs_l1_goals_run_087",
+   "start": 918
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_088.npy",
+   "run": "runs_l1_goals_run_088",
+   "start": 1627
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_089.npy",
+   "run": "runs_l1_goals_run_089",
+   "start": 1623
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_090.npy",
+   "run": "runs_l1_goals_run_090",
+   "start": 710
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_091.npy",
+   "run": "runs_l1_goals_run_091",
+   "start": 1183
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_092.npy",
+   "run": "runs_l1_goals_run_092",
+   "start": 1146
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_093.npy",
+   "run": "runs_l1_goals_run_093",
+   "start": 448
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_094.npy",
+   "run": "runs_l1_goals_run_094",
+   "start": 1085
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_095.npy",
+   "run": "runs_l1_goals_run_095",
+   "start": 314
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_096.npy",
+   "run": "runs_l1_goals_run_096",
+   "start": 1079
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_097.npy",
+   "run": "runs_l1_goals_run_097",
+   "start": 419
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_098.npy",
+   "run": "runs_l1_goals_run_098",
+   "start": 357
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_100.npy",
+   "run": "runs_l1_goals_run_100",
+   "start": 610
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_101.npy",
+   "run": "runs_l1_goals_run_101",
+   "start": 470
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_102.npy",
+   "run": "runs_l1_goals_run_102",
+   "start": 811
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_103.npy",
+   "run": "runs_l1_goals_run_103",
+   "start": 1394
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_104.npy",
+   "run": "runs_l1_goals_run_104",
+   "start": 991
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_105.npy",
+   "run": "runs_l1_goals_run_105",
+   "start": 518
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_106.npy",
+   "run": "runs_l1_goals_run_106",
+   "start": 677
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_107.npy",
+   "run": "runs_l1_goals_run_107",
+   "start": 1492
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_108.npy",
+   "run": "runs_l1_goals_run_108",
+   "start": 790
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_109.npy",
+   "run": "runs_l1_goals_run_109",
+   "start": 1676
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_110.npy",
+   "run": "runs_l1_goals_run_110",
+   "start": 1221
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_111.npy",
+   "run": "runs_l1_goals_run_111",
+   "start": 1198
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_112.npy",
+   "run": "runs_l1_goals_run_112",
+   "start": 210
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_113.npy",
+   "run": "runs_l1_goals_run_113",
+   "start": 1435
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_114.npy",
+   "run": "runs_l1_goals_run_114",
+   "start": 708
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_115.npy",
+   "run": "runs_l1_goals_run_115",
+   "start": 444
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_116.npy",
+   "run": "runs_l1_goals_run_116",
+   "start": 988
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_117.npy",
+   "run": "runs_l1_goals_run_117",
+   "start": 951
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_118.npy",
+   "run": "runs_l1_goals_run_118",
+   "start": 1415
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_119.npy",
+   "run": "runs_l1_goals_run_119",
+   "start": 388
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_120.npy",
+   "run": "runs_l1_goals_run_120",
+   "start": 529
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_121.npy",
+   "run": "runs_l1_goals_run_121",
+   "start": 188
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_124.npy",
+   "run": "runs_l1_goals_run_124",
+   "start": 353
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_125.npy",
+   "run": "runs_l1_goals_run_125",
+   "start": 150
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_126.npy",
+   "run": "runs_l1_goals_run_126",
+   "start": 866
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_127.npy",
+   "run": "runs_l1_goals_run_127",
+   "start": 136
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_128.npy",
+   "run": "runs_l1_goals_run_128",
+   "start": 526
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_129.npy",
+   "run": "runs_l1_goals_run_129",
+   "start": 152
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_131.npy",
+   "run": "runs_l1_goals_run_131",
+   "start": 750
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_132.npy",
+   "run": "runs_l1_goals_run_132",
+   "start": 153
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_133.npy",
+   "run": "runs_l1_goals_run_133",
+   "start": 158
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_135.npy",
+   "run": "runs_l1_goals_run_135",
+   "start": 225
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_136.npy",
+   "run": "runs_l1_goals_run_136",
+   "start": 740
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_139.npy",
+   "run": "runs_l1_goals_run_139",
+   "start": 137
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_140.npy",
+   "run": "runs_l1_goals_run_140",
+   "start": 870
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_142.npy",
+   "run": "runs_l1_goals_run_142",
+   "start": 306
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_143.npy",
+   "run": "runs_l1_goals_run_143",
+   "start": 932
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_145.npy",
+   "run": "runs_l1_goals_run_145",
+   "start": 626
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_146.npy",
+   "run": "runs_l1_goals_run_146",
+   "start": 651
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_148.npy",
+   "run": "runs_l1_goals_run_148",
+   "start": 143
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_149.npy",
+   "run": "runs_l1_goals_run_149",
+   "start": 145
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_150.npy",
+   "run": "runs_l1_goals_run_150",
+   "start": 146
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_152.npy",
+   "run": "runs_l1_goals_run_152",
+   "start": 178
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_153.npy",
+   "run": "runs_l1_goals_run_153",
+   "start": 154
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_156.npy",
+   "run": "runs_l1_goals_run_156",
+   "start": 140
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_157.npy",
+   "run": "runs_l1_goals_run_157",
+   "start": 1008
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_159.npy",
+   "run": "runs_l1_goals_run_159",
+   "start": 1337
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_160.npy",
+   "run": "runs_l1_goals_run_160",
+   "start": 1002
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_161.npy",
+   "run": "runs_l1_goals_run_161",
+   "start": 1008
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_162.npy",
+   "run": "runs_l1_goals_run_162",
+   "start": 886
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_163.npy",
+   "run": "runs_l1_goals_run_163",
+   "start": 914
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_164.npy",
+   "run": "runs_l1_goals_run_164",
+   "start": 666
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_166.npy",
+   "run": "runs_l1_goals_run_166",
+   "start": 2028
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_168.npy",
+   "run": "runs_l1_goals_run_168",
+   "start": 321
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_169.npy",
+   "run": "runs_l1_goals_run_169",
+   "start": 258
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_170.npy",
+   "run": "runs_l1_goals_run_170",
+   "start": 394
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_172.npy",
+   "run": "runs_l1_goals_run_172",
+   "start": 1751
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_173.npy",
+   "run": "runs_l1_goals_run_173",
+   "start": 543
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_174.npy",
+   "run": "runs_l1_goals_run_174",
+   "start": 264
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_176.npy",
+   "run": "runs_l1_goals_run_176",
+   "start": 293
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_177.npy",
+   "run": "runs_l1_goals_run_177",
+   "start": 741
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_180.npy",
+   "run": "runs_l1_goals_run_180",
+   "start": 1033
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_181.npy",
+   "run": "runs_l1_goals_run_181",
+   "start": 365
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_182.npy",
+   "run": "runs_l1_goals_run_182",
+   "start": 1057
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_184.npy",
+   "run": "runs_l1_goals_run_184",
+   "start": 1492
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_186.npy",
+   "run": "runs_l1_goals_run_186",
+   "start": 1242
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_187.npy",
+   "run": "runs_l1_goals_run_187",
+   "start": 188
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_190.npy",
+   "run": "runs_l1_goals_run_190",
+   "start": 353
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_191.npy",
+   "run": "runs_l1_goals_run_191",
+   "start": 398
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_192.npy",
+   "run": "runs_l1_goals_run_192",
+   "start": 1081
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_195.npy",
+   "run": "runs_l1_goals_run_195",
+   "start": 429
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_196.npy",
+   "run": "runs_l1_goals_run_196",
+   "start": 1754
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_197.npy",
+   "run": "runs_l1_goals_run_197",
+   "start": 708
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_goals_run_198.npy",
+   "run": "runs_l1_goals_run_198",
+   "start": 314
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_1250_1.npy",
+   "run": "runs_l1_patterns_stopgo_1250_1",
+   "start": 393
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_1250_2.npy",
+   "run": "runs_l1_patterns_stopgo_1250_2",
+   "start": 98
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_1750_1.npy",
+   "run": "runs_l1_patterns_stopgo_1750_1",
+   "start": 290
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_1750_2.npy",
+   "run": "runs_l1_patterns_stopgo_1750_2",
+   "start": 290
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_2250_1.npy",
+   "run": "runs_l1_patterns_stopgo_2250_1",
+   "start": 300
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_2250_2.npy",
+   "run": "runs_l1_patterns_stopgo_2250_2",
+   "start": 300
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_250_1.npy",
+   "run": "runs_l1_patterns_stopgo_250_1",
+   "start": 271
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_250_2.npy",
+   "run": "runs_l1_patterns_stopgo_250_2",
+   "start": 271
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_2750_1.npy",
+   "run": "runs_l1_patterns_stopgo_2750_1",
+   "start": 377
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_2750_2.npy",
+   "run": "runs_l1_patterns_stopgo_2750_2",
+   "start": 999
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_3750_1.npy",
+   "run": "runs_l1_patterns_stopgo_3750_1",
+   "start": 378
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_4250_1.npy",
+   "run": "runs_l1_patterns_stopgo_4250_1",
+   "start": 300
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_4250_2.npy",
+   "run": "runs_l1_patterns_stopgo_4250_2",
+   "start": 290
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_750_1.npy",
+   "run": "runs_l1_patterns_stopgo_750_1",
+   "start": 171
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_patterns_stopgo_750_2.npy",
+   "run": "runs_l1_patterns_stopgo_750_2",
+   "start": 176
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_jump_6.npy",
+   "run": "runs_l1_probes_jump_6",
+   "start": 790
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_jump_8.npy",
+   "run": "runs_l1_probes_jump_8",
+   "start": 1215
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_left_1.npy",
+   "run": "runs_l1_probes_left_1",
+   "start": 503
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_left_3.npy",
+   "run": "runs_l1_probes_left_3",
+   "start": 480
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_left_5.npy",
+   "run": "runs_l1_probes_left_5",
+   "start": 494
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_1.npy",
+   "run": "runs_l1_probes_right_1",
+   "start": 703
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_2.npy",
+   "run": "runs_l1_probes_right_2",
+   "start": 693
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_3.npy",
+   "run": "runs_l1_probes_right_3",
+   "start": 693
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_4.npy",
+   "run": "runs_l1_probes_right_4",
+   "start": 693
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_5.npy",
+   "run": "runs_l1_probes_right_5",
+   "start": 693
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_6.npy",
+   "run": "runs_l1_probes_right_6",
+   "start": 703
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_7.npy",
+   "run": "runs_l1_probes_right_7",
+   "start": 703
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_probes_right_8.npy",
+   "run": "runs_l1_probes_right_8",
+   "start": 703
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_040.npy",
+   "run": "runs_l1_run_040",
+   "start": 272
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_041.npy",
+   "run": "runs_l1_run_041",
+   "start": 1263
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_042.npy",
+   "run": "runs_l1_run_042",
+   "start": 1966
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_043.npy",
+   "run": "runs_l1_run_043",
+   "start": 363
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_045.npy",
+   "run": "runs_l1_run_045",
+   "start": 699
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_046.npy",
+   "run": "runs_l1_run_046",
+   "start": 643
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_047.npy",
+   "run": "runs_l1_run_047",
+   "start": 1122
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_048.npy",
+   "run": "runs_l1_run_048",
+   "start": 450
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_049.npy",
+   "run": "runs_l1_run_049",
+   "start": 823
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_050.npy",
+   "run": "runs_l1_run_050",
+   "start": 172
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_051.npy",
+   "run": "runs_l1_run_051",
+   "start": 942
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_052.npy",
+   "run": "runs_l1_run_052",
+   "start": 597
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_053.npy",
+   "run": "runs_l1_run_053",
+   "start": 195
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_054.npy",
+   "run": "runs_l1_run_054",
+   "start": 577
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_055.npy",
+   "run": "runs_l1_run_055",
+   "start": 714
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_056.npy",
+   "run": "runs_l1_run_056",
+   "start": 1552
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_057.npy",
+   "run": "runs_l1_run_057",
+   "start": 1231
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_058.npy",
+   "run": "runs_l1_run_058",
+   "start": 1300
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_059.npy",
+   "run": "runs_l1_run_059",
+   "start": 1568
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_060.npy",
+   "run": "runs_l1_run_060",
+   "start": 1216
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_061.npy",
+   "run": "runs_l1_run_061",
+   "start": 480
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_062.npy",
+   "run": "runs_l1_run_062",
+   "start": 1348
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_063.npy",
+   "run": "runs_l1_run_063",
+   "start": 743
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_064.npy",
+   "run": "runs_l1_run_064",
+   "start": 1270
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_065.npy",
+   "run": "runs_l1_run_065",
+   "start": 763
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_066.npy",
+   "run": "runs_l1_run_066",
+   "start": 499
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_067.npy",
+   "run": "runs_l1_run_067",
+   "start": 850
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_068.npy",
+   "run": "runs_l1_run_068",
+   "start": 636
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_069.npy",
+   "run": "runs_l1_run_069",
+   "start": 941
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_070.npy",
+   "run": "runs_l1_run_070",
+   "start": 1277
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_071.npy",
+   "run": "runs_l1_run_071",
+   "start": 219
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_072.npy",
+   "run": "runs_l1_run_072",
+   "start": 1367
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_073.npy",
+   "run": "runs_l1_run_073",
+   "start": 228
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_run_074.npy",
+   "run": "runs_l1_run_074",
+   "start": 194
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_duckmove_750_2.npy",
+   "run": "runs_l1_sparse_duckmove_750_2",
+   "start": 69
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_1750_1.npy",
+   "run": "runs_l1_sparse_walkonly_1750_1",
+   "start": 590
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_1750_2.npy",
+   "run": "runs_l1_sparse_walkonly_1750_2",
+   "start": 589
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_2250_1.npy",
+   "run": "runs_l1_sparse_walkonly_2250_1",
+   "start": 586
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_2250_2.npy",
+   "run": "runs_l1_sparse_walkonly_2250_2",
+   "start": 115
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_2750_2.npy",
+   "run": "runs_l1_sparse_walkonly_2750_2",
+   "start": 431
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_4250_1.npy",
+   "run": "runs_l1_sparse_walkonly_4250_1",
+   "start": 590
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_4250_2.npy",
+   "run": "runs_l1_sparse_walkonly_4250_2",
+   "start": 114
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_6750_1.npy",
+   "run": "runs_l1_sparse_walkonly_6750_1",
+   "start": 548
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_6750_2.npy",
+   "run": "runs_l1_sparse_walkonly_6750_2",
+   "start": 837
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_7250_1.npy",
+   "run": "runs_l1_sparse_walkonly_7250_1",
+   "start": 778
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_sparse_walkonly_7250_2.npy",
+   "run": "runs_l1_sparse_walkonly_7250_2",
+   "start": 511
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_flyingsnowball_1.npy",
+   "run": "runs_l1_topup_rare_flyingsnowball_1",
+   "start": 1070
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_flyingsnowball_2.npy",
+   "run": "runs_l1_topup_rare_flyingsnowball_2",
+   "start": 945
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_flyingsnowball_4.npy",
+   "run": "runs_l1_topup_rare_flyingsnowball_4",
+   "start": 1075
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_jumpy_3.npy",
+   "run": "runs_l1_topup_rare_jumpy_3",
+   "start": 1045
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_mrbomb_1.npy",
+   "run": "runs_l1_topup_rare_mrbomb_1",
+   "start": 1120
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_mrbomb_2.npy",
+   "run": "runs_l1_topup_rare_mrbomb_2",
+   "start": 445
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_stalactite_2.npy",
+   "run": "runs_l1_topup_rare_stalactite_2",
+   "start": 1068
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_topup_rare_stalactite_4.npy",
+   "run": "runs_l1_topup_rare_stalactite_4",
+   "start": 1400
+  }
+ ]
+}

@@ -98,6 +98,110 @@ def _val_batch(ds, n, dev):
     return torch.stack(xs).to(dev), torch.stack(acts).to(dev)
 
 
+def _build_long_sample(val_ds, cfg, dev, chunks=15):
+    """Fixed 16-frame seed + GT actions for a 3 s continuous rollout preview."""
+    import numpy as np
+    C, T = cfg["data"]["context"], cfg["data"]["target"]
+    need = C + chunks * T
+    for f in val_ds.files:
+        try:
+            clip = np.load(f, mmap_mode="r")
+            valid = np.load(val_ds.valid_root / f.name) if val_ds.valid_root else None
+            act = np.load(val_ds.actions_root / f.name) if val_ds.actions_root else None
+        except Exception:
+            continue
+        if len(clip) < need or act is None:
+            continue
+        starts = range(0, len(clip) - need + 1)
+        if valid is not None:
+            starts = [s0 for s0 in starts if valid[s0:s0 + need].all()]
+        if not starts:
+            continue
+        s0 = starts[len(starts) // 2]
+        seed_u8 = np.ascontiguousarray(clip[s0:s0 + C])
+        gt_u8 = np.ascontiguousarray(clip[s0 + C:s0 + need])
+        ctx = torch.from_numpy(seed_u8).permute(3, 0, 1, 2).float() / 127.5 - 1
+        gt = torch.from_numpy(gt_u8).permute(3, 0, 1, 2).float() / 127.5 - 1
+        acts = torch.from_numpy(np.asarray(
+            act[s0 + C - 1:s0 + C - 1 + chunks * T]).astype(np.int64))
+        return (ctx.unsqueeze(0).to(dev), gt.unsqueeze(0).to(dev),
+                acts.unsqueeze(0).to(dev), seed_u8, gt_u8)
+    return None
+
+
+def _save_long_rollout(model, sample, cfg, out, step, dev, chunks=15):
+    """3 s free-running rollout from the 16-frame seed; seed|generated boundary."""
+    import time as _t
+    t0 = _t.time()
+    ctx, gt, acts, seed_u8, gt_u8 = sample
+    T = cfg["data"]["target"]
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                         enabled=dev.type == "cuda"):
+        frames = rollout(model, ctx, chunks=chunks,
+                         steps=cfg["train"].get("eval_steps", 1), actions=acts)
+    pred = frames[:, :, ctx.shape[2]:].float()[0].permute(1, 0, 2, 3).cpu()
+    # reuse the evaluator preview writer (seed | generated, progressive reveal)
+    try:
+        import numpy as np
+        from gamewm.scripts.rollout_eval import write_preview
+        full_clip = np.concatenate([seed_u8, gt_u8], axis=0)
+        d = Path(out) / "samples"
+        d.mkdir(parents=True, exist_ok=True)
+        write_preview(full_clip, pred, d / f"long_{step:07d}.mp4", ctx.shape[2])
+    except Exception as e:
+        print(f"  long rollout preview failed: {e}")
+    return _t.time() - t0
+
+
+def _build_roll5_clips(val_ds, cfg, dev, chunks=5, n=16):
+    return _build_sample_clips(val_ds, cfg, dev, chunks=chunks, n=n)
+
+
+def _evaluate_roll5(model, clips, cfg, dev, chunks=5):
+    """Routine 5-chunk free-running rollout metrics on a fixed small subset."""
+    import numpy as np
+    T = cfg["data"]["target"]
+    n = chunks * T
+    free_err = np.zeros(n)
+    rep_err = np.zeros(n)
+    count = 0
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                         enabled=dev.type == "cuda"):
+        for ctx, gt, acts in clips:
+            frames = rollout(model, ctx, chunks=chunks,
+                             steps=cfg["train"].get("eval_steps", 1), actions=acts)
+            pred = frames[:, :, ctx.shape[2]:].float()[0].permute(1, 0, 2, 3)
+            g = gt[0].permute(1, 0, 2, 3)
+            rep = ctx[:, :, -1:].expand(-1, -1, n, -1, -1)[0].permute(1, 0, 2, 3)
+            for h in range(n):
+                free_err[h] += float(((pred[h] - g[h]) ** 2).mean())
+                rep_err[h] += float(((rep[h] - g[h]) ** 2).mean())
+            count += 1
+    if not count:
+        return {}
+    free_err /= count
+    rep_err /= count
+
+    def band(hs):
+        mse = float(free_err[[h - 1 for h in hs]].mean())
+        rmse = float(rep_err[[h - 1 for h in hs]].mean())
+        return _psnr_mse(mse), _psnr_mse(rmse)
+
+    out = {}
+    for name, hs in (("h4", [4]), ("h8", [5, 6, 7, 8]),
+                     ("h12", [9, 10, 11, 12]), ("h16", [13, 14, 15, 16]),
+                     ("h20", [17, 18, 19, 20])):
+        p, r = band(hs)
+        out[f"roll5_{name}"] = p
+        out[f"roll5_{name}_repeat"] = r
+    return out
+
+
+def _psnr_mse(mse):
+    import math
+    return 10.0 * math.log10(4.0 / max(mse, 1e-3))
+
+
 def _save_sample(model, val_x, val_act, cfg, out, step, dev):
     """Save GT vs predicted target-frame grid for the dashboard."""
     try:
@@ -354,6 +458,8 @@ def train(cfg, resume=False):
     test_gt = test_x[:, :, C:]
     test_act_t = target_actions(test_act, C, T)
     sample_clips = _build_sample_clips(val, cfg, dev, tn.get("sample_chunks", 2), n=3)
+    long_sample = _build_long_sample(val, cfg, dev, chunks=15)
+    roll5_clips = _build_roll5_clips(val, cfg, dev, chunks=5, n=16)
     sample_every = int(tn.get("sample_every_steps", 2500))
     sample_time = 0.0
 
@@ -366,8 +472,28 @@ def train(cfg, resume=False):
         w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema"])
     fm = open(metrics_path, "a" if resume else "w", newline="")
     wm = csv.writer(fm)
+    base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"]
+    roll_cols = ["roll5_h4", "roll5_h4_repeat", "roll5_h8", "roll5_h8_repeat",
+                 "roll5_h12", "roll5_h12_repeat", "roll5_h16", "roll5_h16_repeat",
+                 "roll5_h20", "roll5_h20_repeat"]
+    all_cols = base_cols + roll_cols
     if not resume:
-        wm.writerow(["step", "val_loss", "val_psnr", "test_loss", "test_psnr"])
+        wm.writerow(all_cols)
+    else:
+        # upgrade an older header in place, padding missing values
+        rows = list(csv.reader(metrics_path.open())) if metrics_path.exists() else []
+        if rows and rows[0] != all_cols:
+            idx = {c: i for i, c in enumerate(all_cols)}
+            new_rows = [all_cols]
+            for r in rows[1:]:
+                row = [""] * len(all_cols)
+                for j, col in enumerate(rows[0]):
+                    if col in idx and j < len(r):
+                        row[idx[col]] = r[j]
+                new_rows.append(row)
+            with metrics_path.open("w", newline="") as fh:
+                csv.writer(fh).writerows(new_rows)
+        wm = csv.writer(metrics_path.open("a", newline=""))
 
     model.train()
     t0 = time.time()
@@ -470,6 +596,8 @@ def train(cfg, resume=False):
                 ts = 0.0
                 if sample_clips and (step % sample_every == 0 or step >= tn["steps"]):
                     ts = _save_sample_video(model, sample_clips, cfg, out, step, dev)
+                    if long_sample is not None:
+                        ts += _save_long_rollout(model, long_sample, cfg, out, step, dev)
                     sample_time += ts
                     t_elapsed = max(1e-6, time.time() - t_start)
                     budget = float(tn.get("sample_budget", 0.05))
@@ -479,10 +607,16 @@ def train(cfg, resume=False):
                           f" | next every {sample_every} steps")
                 model.load_state_dict(cur)
                 model.train()
+                r5 = _evaluate_roll5(model, roll5_clips, cfg, dev) if roll5_clips else {}
                 print(f"  val loss {vloss:.4f} | val PSNR@h{T} {vpsnr:.2f} dB"
                       f" | test loss {tloss:.4f} | test PSNR@h{T} {tpsnr:.2f} dB")
-                wm.writerow([step, f"{vloss:.6f}", f"{vpsnr:.3f}",
-                             f"{tloss:.6f}", f"{tpsnr:.3f}"])
+                if r5:
+                    print("  roll5 PSNR " + " ".join(
+                        f"{k}={v:.2f}" for k, v in r5.items() if not k.endswith("_repeat")))
+                row = [step, f"{vloss:.6f}", f"{vpsnr:.3f}", f"{tloss:.6f}", f"{tpsnr:.3f}"]
+                row += [f"{r5.get(c, ''):.3f}" if isinstance(r5.get(c), float) else ""
+                        for c in roll_cols]
+                wm.writerow(row)
                 fm.flush()
                 # kill-safety: overwrite (not rotate) last/ema each eval
                 _save(out / "last.pt", model, ema, opt, scaler, step, cfg)
