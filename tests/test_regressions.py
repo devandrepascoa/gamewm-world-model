@@ -365,3 +365,79 @@ def test_periodic_test_row_written_before_checkpoint_save():
     i_eval_write = src.index("_write_test_row(step, tloss, tpsnr, th)")
     i_eval_save = src.index('_save(out / "last.pt"')
     assert i_eval_write < i_eval_save
+
+
+def test_failed_fsync_propagates_and_blocks_checkpoint(monkeypatch, tmp_path):
+    import errno
+    from gamewm.train import loop as lp
+    pth = tmp_path / "test_metrics.csv"
+    f = open(pth, "w", newline="")
+    f.write("step,test_psnr\n")
+    def boom(fd):
+        raise OSError(errno.EIO, "injected fsync failure")
+    monkeypatch.setattr(lp.os, "fsync", boom)
+    saved = []
+    def checkpoint():
+        saved.append(True)
+    with pytest.raises(OSError):
+        lp._flush_csv_row(f, [1000, "9.5"])
+        checkpoint()
+    assert saved == []
+    f.close()
+
+
+def test_failed_flush_propagates():
+    import errno
+    from gamewm.train.loop import _flush_csv_row
+    class BadFile:
+        def write(self, s):
+            return len(s)
+        def flush(self):
+            raise OSError(errno.EIO, "injected flush failure")
+        def fileno(self):
+            return 1
+    with pytest.raises(OSError):
+        _flush_csv_row(BadFile(), [1, "x"])
+
+
+def test_atomic_trim_preserves_original_on_crash(monkeypatch, tmp_path):
+    import errno
+    import csv
+    from gamewm.train import loop as lp
+    path = tmp_path / "metrics.csv"
+    with path.open("w", newline="") as fh:
+        cw = csv.writer(fh)
+        cw.writerow(["step", "v"])
+        for i in range(1, 11):
+            cw.writerow([i, i * 2])
+    original = path.read_text()
+    def boom(src, dst):
+        raise OSError(errno.EIO, "injected replace failure")
+    monkeypatch.setattr(lp.os, "replace", boom)
+    with pytest.raises(OSError):
+        lp._trim_csv_to_step(path, 5)
+    assert path.read_text() == original
+    assert not path.with_name(path.name + ".tmp").exists()
+
+
+def test_atomic_trim_normal(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "metrics.csv"
+    with path.open("w", newline="") as fh:
+        cw = csv.writer(fh)
+        cw.writerow(["step", "v"])
+        for i in range(1, 11):
+            cw.writerow([i, i * 2])
+    _trim_csv_to_step(path, 5)
+    rows = list(csv.reader(path.open()))
+    assert rows[0] == ["step", "v"]
+    assert [int(r[0]) for r in rows[1:]] == [1, 2, 3, 4, 5]
+
+
+def test_no_dead_duplicate_dataset_len():
+    from pathlib import Path
+    import re
+    src = Path("src/gamewm/data/dataset.py").read_text()
+    class_block = src[src.index("class WindowDataset"):src.index("class WeightedWindowSampler")]
+    assert len(re.findall(r"def __len__", class_block)) == 1

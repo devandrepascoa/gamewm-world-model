@@ -80,13 +80,49 @@ def _should_test(step, end_step, test_every):
 
 
 def _flush_csv_row(ftm, row):
-    """Write one CSV row and make it durable (flush + fsync) immediately."""
+    """Write one CSV row and make it durable (flush + fsync) immediately.
+
+    Any I/O error (flush or fsync) is propagated so the caller aborts BEFORE
+    saving/advancing last.pt; a failed sync must never be silently ignored.
+    """
     csv.writer(ftm).writerow(row)
     ftm.flush()
+    os.fsync(ftm.fileno())
+
+
+def _atomic_write_csv_rows(path, rows):
+    """Atomically replace a CSV: write temp + flush/fsync + os.replace.
+
+    On any failure the original file is left untouched and the temp file removed.
+    """
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
     try:
-        os.fsync(ftm.fileno())
-    except OSError:
-        pass
+        with open(tmp, "w", newline="") as fh:
+            cw = csv.writer(fh)
+            cw.writerows(rows)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _trim_csv_to_step(path, max_step):
+    """Drop rows with step > max_step using an atomic rewrite (never truncate)."""
+    path = Path(path)
+    if not path.exists():
+        return
+    with path.open() as fh:
+        rows = list(csv.reader(fh))
+    if not rows:
+        return
+    keep = [r for r in rows[1:] if r and int(float(r[0])) <= max_step]
+    _atomic_write_csv_rows(path, [rows[0]] + keep)
 
 
 def _periodic_test_due(step, end_step, test_every, will_eval):
@@ -517,14 +553,7 @@ def train(cfg, resume=False, stop_at=None):
         # drop rows written after the checkpoint so charts/metrics stay monotone
         for pth in (out / "log.csv", out / "metrics.csv",
                     out / "test_metrics.csv"):
-            if pth.exists():
-                rows = list(csv.reader(pth.open()))
-                if rows:
-                    keep = [r for r in rows[1:] if r and int(float(r[0])) <= start_step]
-                    with pth.open("w", newline="") as fh:
-                        cw = csv.writer(fh)
-                        cw.writerow(rows[0])
-                        cw.writerows(keep)
+            _trim_csv_to_step(pth, start_step)
 
     sampler = WeightedWindowSampler(
         ds, tn["batch_size"], tn["steps"], seed=cfg.get("seed", 0),
@@ -639,8 +668,7 @@ def train(cfg, resume=False, stop_at=None):
                     if col in idx and j < len(r):
                         row[idx[col]] = r[j]
                 new_rows.append(row)
-            with metrics_path.open("w", newline="") as fh:
-                csv.writer(fh).writerows(new_rows)
+            _atomic_write_csv_rows(metrics_path, new_rows)
     fm = open(metrics_path, "a" if (resume and metrics_path.exists()) else "w", newline="")
     wm = csv.writer(fm)
     if metrics_path.stat().st_size == 0:
@@ -976,6 +1004,7 @@ def train(cfg, resume=False, stop_at=None):
                     test_gt, cfg, dev)
                 model.load_state_dict(cur_t)
                 _write_test_row(step, tl, tp, thh)
+                model.train()
                 print(f"  periodic test (off eval grid) step {step}: "
                       f"test PSNR@h{T} {tp:.2f} dB")
 

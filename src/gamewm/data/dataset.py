@@ -211,9 +211,6 @@ class WindowDataset(Dataset):
         self.idle_start = np.asarray(local_start, dtype=np.int32)
 
     # --------------------------------------------------------------- dataset
-    def __len__(self):
-        return len(self.shard_of)
-
     def _shard(self, i):
         f = self.files[i]
         if self._preload:
