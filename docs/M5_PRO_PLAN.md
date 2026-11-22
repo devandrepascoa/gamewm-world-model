@@ -315,6 +315,17 @@ python -m gamewm.train \
 Because MPS inference is ~3 ms/chunk, this pilot is also the first real check that a playable
 realtime demo will fit the 200 ms/chunk budget on the Mac.
 
+### Results branch (do this before launching / committing)
+
+Create the experiment branch first so every partial commit lands on it, never on `master`:
+
+```bash
+cd ~/IdeaProjects/gamewm-world-model
+git checkout -b "m5/$(date +%Y%m%d)"
+```
+
+Push it once with the first commit (`git push -u origin "$(git branch --show-current)"`).
+
 ### Deliverable checklist
 
 ```bash
@@ -392,7 +403,7 @@ Use a dedicated experiment branch so main history stays clean:
 
 ```bash
 cd ~/gamewm
-git switch -c m5/$(date +%Y%m%d)
+git checkout -b "m5/$(date +%Y%m%d)"
 ```
 
 Every partial commit should include the **effective config**, the **source commit sha**
