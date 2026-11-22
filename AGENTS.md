@@ -49,6 +49,14 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
 - M5 Pro plan: `gamewm/docs/M5_PRO_PLAN.md`; status: `gamewm/docs/STATUS.md`
 - Codex review session (same session for all reviews): `01a200a8-009d-7280-a9ed-dbb5baf3858b`
 
+## Copy-paste command blocks
+
+The user's interactive shell is **zsh with comments disabled** — inline `#` comments in a
+copy-paste block are passed as arguments (e.g. `wc: #: open: No such file`) and break commands.
+Therefore: **never put `#` comments inside copy-paste command blocks** given to the user. Put all
+explanations in prose around the block, keep blocks clean and directly runnable, and prefer one
+command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
+
 ## Standing rules
 
 0. **Detached jobs survive the conversation.** Stopping/interrupting a turn only kills the
