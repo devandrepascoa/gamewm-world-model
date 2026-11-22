@@ -25,13 +25,28 @@ GPU_HIST = deque(maxlen=720)  # ~1h at one sample / 5s
 GPU_LOCK = threading.Lock()
 
 
+def dedupe_by_step(rows):
+    """Keep the LAST row per step (crash after row write, before checkpoint)."""
+    by_step = {}
+    for r in rows:
+        key = r.get("step")
+        if key in (None, ""):
+            continue
+        by_step[key] = r
+    try:
+        return sorted(by_step.values(), key=lambda r: float(r["step"]))
+    except (TypeError, ValueError):
+        return list(by_step.values())
+
+
 def read_csv(path):
     if not path.exists():
         return []
     try:
-        return list(csv.DictReader(path.open()))
+        rows = list(csv.DictReader(path.open()))
     except Exception:
         return []
+    return dedupe_by_step(rows)
 
 
 def _f(x):

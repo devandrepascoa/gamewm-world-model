@@ -400,41 +400,6 @@ def test_failed_flush_propagates():
         _flush_csv_row(BadFile(), [1, "x"])
 
 
-def test_atomic_trim_preserves_original_on_crash(monkeypatch, tmp_path):
-    import errno
-    import csv
-    from gamewm.train import loop as lp
-    path = tmp_path / "metrics.csv"
-    with path.open("w", newline="") as fh:
-        cw = csv.writer(fh)
-        cw.writerow(["step", "v"])
-        for i in range(1, 11):
-            cw.writerow([i, i * 2])
-    original = path.read_text()
-    def boom(src, dst):
-        raise OSError(errno.EIO, "injected replace failure")
-    monkeypatch.setattr(lp.os, "replace", boom)
-    with pytest.raises(OSError):
-        lp._trim_csv_to_step(path, 5)
-    assert path.read_text() == original
-    assert not path.with_name(path.name + ".tmp").exists()
-
-
-def test_atomic_trim_normal(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "metrics.csv"
-    with path.open("w", newline="") as fh:
-        cw = csv.writer(fh)
-        cw.writerow(["step", "v"])
-        for i in range(1, 11):
-            cw.writerow([i, i * 2])
-    _trim_csv_to_step(path, 5)
-    rows = list(csv.reader(path.open()))
-    assert rows[0] == ["step", "v"]
-    assert [int(r[0]) for r in rows[1:]] == [1, 2, 3, 4, 5]
-
-
 def test_no_dead_duplicate_dataset_len():
     from pathlib import Path
     import re
@@ -449,155 +414,166 @@ def _write_rows(path, rows, final_newline=True):
     path.write_text(text)
 
 
-def test_trim_drops_interrupted_trailing_fragment(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "metrics.csv"
-    header = ["step", "val_psnr", "test_psnr"]
-    rows = [header] + [[s, 1.0, 2.0] for s in range(1000, 10000, 1000)]
-    _write_rows(path, rows)
-    with path.open("a") as fh:
-        fh.write("10000")  # half-written next row, no newline
-    _trim_csv_to_step(path, 9000)
-    out = list(csv.reader(path.open()))
-    assert out[0] == header
-    assert [int(r[0]) for r in out[1:]] == [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
-    assert all(len(r) == 3 for r in out)
+def _write_lines(path, lines):
+    path.write_text("\n".join(lines) + "\n")
 
-
-def test_trim_handles_final_line_without_newline(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "test_metrics.csv"
-    header = ["step", "test_psnr", "test_h1"]
-    _write_rows(path, [header, [1000, 9.0, 9.1]], final_newline=False)
-    _trim_csv_to_step(path, 2000)
-    out = list(csv.reader(path.open()))
-    assert out[0] == header and out[1][0] == "1000"
-
-
-def test_trim_keeps_complete_boundary_row_and_drops_after(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "log.csv"
-    header = ["step", "loss", "lr"]
-    rows = [header] + [[s, 0.5, 1e-4] for s in range(1000, 11000, 1000)]
-    _write_rows(path, rows)
-    _trim_csv_to_step(path, 9000)
-    out = list(csv.reader(path.open()))
-    assert [int(r[0]) for r in out[1:]] == [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
-    assert out[-1][0] == "9000"  # boundary row kept
-
-
-def test_trim_is_idempotent(tmp_path):
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "metrics.csv"
-    header = ["step", "v"]
-    rows = [header] + [[s, s] for s in range(1000, 6000, 1000)]
-    _write_rows(path, rows)
-    _trim_csv_to_step(path, 3000)
-    first = path.read_bytes()
-    _trim_csv_to_step(path, 3000)
-    assert path.read_bytes() == first
-
-
-LEGACY_LOG_HEADER = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
-                     "loss_ema"]
-NEW_LOG_HEADER = LEGACY_LOG_HEADER + ["aux_loss", "aux_n", "depth_max"]
 
 
 def _write_lines(path, lines):
     path.write_text("\n".join(lines) + "\n")
 
 
-def test_trim_keeps_mixed_legacy_and_upgraded_rows(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
+def _read_lines(path):
+    return path.read_text().splitlines()
+
+
+def _expected_log():
+    return ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
+            "loss_ema", "aux_loss", "aux_n", "depth_max"]
+
+
+def _legacy_log_header():
+    return ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema"]
+
+
+def test_prepare_creates_missing_with_header(tmp_path):
+    from gamewm.train.loop import _prepare_csv
     path = tmp_path / "log.csv"
-    lines = [",".join(LEGACY_LOG_HEADER)]
-    for s0 in range(1000, 6000, 1000):
-        lines.append(",".join(str(x) for x in [s0] + [0.5] * 6))
-    for s0 in range(6000, 10000, 1000):
-        lines.append(",".join(str(x) for x in [s0] + [0.5] * 9))
-    _write_lines(path, lines)
-    _trim_csv_to_step(path, 9000)
-    rows = list(csv.reader(path.open()))
-    assert rows[0] == LEGACY_LOG_HEADER
-    assert [int(r[0]) for r in rows[1:]] == list(range(1000, 10000, 1000))
-    widths = {len(r) for r in rows[1:]}
-    assert widths == {7, 10}
-    assert rows[-1][0] == "9000"
+    assert _prepare_csv(path, _expected_log()) == "created"
+    assert _read_lines(path) == [",".join(_expected_log())]
 
 
-def test_trim_mixed_schema_boundary(tmp_path):
+def test_prepare_truncates_torn_trailing_line(tmp_path):
     import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "log.csv"
-    lines = [",".join(LEGACY_LOG_HEADER)]
-    for s0 in range(1000, 6000, 1000):
-        lines.append(",".join(str(x) for x in [s0] + [0.5] * 6))
-    for s0 in range(6000, 10000, 1000):
-        lines.append(",".join(str(x) for x in [s0] + [0.5] * 9))
-    _write_lines(path, lines)
-    _trim_csv_to_step(path, 7000)
-    rows = list(csv.reader(path.open()))
-    assert [int(r[0]) for r in rows[1:]] == [1000, 2000, 3000, 4000, 5000, 6000, 7000]
-
-
-def test_trim_pure_new_schema(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "log.csv"
-    lines = [",".join(NEW_LOG_HEADER)]
-    for s0 in range(1000, 6000, 1000):
-        lines.append(",".join(str(x) for x in [s0] + [0.5] * 9))
-    _write_lines(path, lines)
-    _trim_csv_to_step(path, 5000)
-    rows = list(csv.reader(path.open()))
-    assert rows[0] == NEW_LOG_HEADER
-    assert [int(r[0]) for r in rows[1:]] == [1000, 2000, 3000, 4000, 5000]
-
-
-def test_trim_survives_unparseable_steps(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "log.csv"
-    lines = [",".join(LEGACY_LOG_HEADER),
-             ",".join(str(x) for x in [1000] + [0.5] * 6),
-             ",".join(str(x) for x in ["1e999"] + [0.5] * 6),
-             ",".join(str(x) for x in ["nan"] + [0.5] * 6),
-             ",".join([""] + ["0.5"] * 6),
-             ",".join(str(x) for x in ["abc"] + [0.5] * 6),
-             ",".join(str(x) for x in [2000] + [0.5] * 6)]
-    _write_lines(path, lines)
-    _trim_csv_to_step(path, 9000)  # must not raise
-    rows = list(csv.reader(path.open()))
-    assert [r[0] for r in rows[1:]] == ["1000", "2000"]
-
-
-def test_trim_drops_unterminated_quoted_tail(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
-    path = tmp_path / "log.csv"
-    lines = [",".join(LEGACY_LOG_HEADER)]
-    for s0 in range(1000, 3000, 1000):
-        lines.append(",".join(str(x) for x in [s0] + [0.5] * 6))
-    path.write_text("\n".join(lines) + "\n3000,\"unterminated")
-    _trim_csv_to_step(path, 9000)
-    rows = list(csv.reader(path.open()))
-    assert [r[0] for r in rows[1:]] == ["1000", "2000"]
-    assert rows[0] == LEGACY_LOG_HEADER
-
-
-def test_trim_removes_stale_tmp(tmp_path):
-    import csv
-    from gamewm.train.loop import _trim_csv_to_step
+    from gamewm.train.loop import _prepare_csv
     path = tmp_path / "metrics.csv"
-    header = ["step", "v"]
-    _write_lines(path, [",".join(header)] + [f"{s0},1" for s0 in (1000, 2000)])
-    stale = path.with_name(path.name + ".tmp")
-    stale.write_text("garbage from a hard kill")
-    _trim_csv_to_step(path, 1000)
-    assert not stale.exists()
-    rows = list(csv.reader(path.open()))
-    assert [r[0] for r in rows[1:]] == ["1000"]
+    cols = ["step", "val_psnr"]
+    rows = [cols, ["1000", "24.0"], ["2000", "23.9"]]
+    text = "\n".join(",".join(r) for r in rows) + "\n" + "3000,23"  # torn, no newline
+    path.write_text(text)
+    assert _prepare_csv(path, cols) == "truncated"
+    data = path.read_text()
+    assert data.endswith("\n")
+    out = list(csv.reader(path.open()))
+    assert out[0] == cols and [r[0] for r in out[1:]] == ["1000", "2000"]
+
+
+def test_prepare_keeps_complete_file_untouched(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    path = tmp_path / "test_metrics.csv"
+    cols = ["step", "test_psnr"]
+    _write_lines(path, [",".join(cols), "1000,20.0", "2000,19.5"])
+    before = path.read_bytes()
+    assert _prepare_csv(path, cols) == "ok"
+    assert path.read_bytes() == before
+
+
+def test_prepare_rotates_legacy_mixed_log_intact(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    path = tmp_path / "log.csv"
+    lines = [",".join(_legacy_log_header())]
+    for s0 in (1000, 2000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 6))
+    for s0 in (3000, 4000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 9))
+    _write_lines(path, lines)
+    original = path.read_bytes()
+    assert _prepare_csv(path, _expected_log()) == "rotated"
+    legacy = tmp_path / "log.csv.legacy.csv"
+    assert legacy.read_bytes() == original
+    assert _read_lines(path) == [",".join(_expected_log())]
+
+
+def test_prepare_rotates_legacy_metrics(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    path = tmp_path / "metrics.csv"
+    legacy = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"] + \
+        [f"roll5_c{i}" for i in range(10)]
+    _write_lines(path, [",".join(legacy), ",".join(["1000"] + ["1"] * 14)])
+    original = path.read_bytes()
+    new = ["step", "val_psnr", "test_psnr", "val_h1", "eval_steps"]
+    assert _prepare_csv(path, new) == "rotated"
+    assert (tmp_path / "metrics.csv.legacy.csv").read_bytes() == original
+    assert _read_lines(path) == [",".join(new)]
+
+
+def test_prepare_blank_first_line_rotates(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    path = tmp_path / "log.csv"
+    path.write_text("\nstep,val\n")
+    cols = ["step", "val"]
+    assert _prepare_csv(path, cols) == "rotated"
+    assert (tmp_path / "log.csv.legacy.csv").exists()
+    assert _read_lines(path) == [",".join(cols)]
+
+
+def test_prepare_stale_tmp_removed_with_and_without_csv(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    cols = ["step", "v"]
+    a = tmp_path / "a.csv"
+    (tmp_path / "a.csv.tmp").write_text("stale")
+    assert _prepare_csv(a, cols) == "created"
+    assert not (tmp_path / "a.csv.tmp").exists()
+    (tmp_path / "a.csv.tmp").write_text("stale again")
+    assert _prepare_csv(a, cols) == "ok"
+    assert not (tmp_path / "a.csv.tmp").exists()
+
+
+def test_prepare_rotation_never_overwrites(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    path = tmp_path / "log.csv"
+    (tmp_path / "log.csv.legacy.csv").write_text("first legacy")
+    path.write_text("bad,header\n")
+    cols = ["step", "v"]
+    assert _prepare_csv(path, cols) == "rotated"
+    assert (tmp_path / "log.csv.legacy.csv").read_text() == "first legacy"
+    assert (tmp_path / "log.csv.legacy_2.csv").exists()
+
+
+def test_prepare_idempotent_and_append_after_prepare(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    path = tmp_path / "log.csv"
+    cols = ["step", "loss"]
+    first = _prepare_csv(path, cols)
+    with path.open("a") as fh:
+        fh.write("1000,0.5\n")
+    assert _prepare_csv(path, cols) == "ok"
+    assert _prepare_csv(path, cols) == "ok"
+    lines = _read_lines(path)
+    assert lines[0] == ",".join(cols) and lines[1] == "1000,0.5"
+    assert not (tmp_path / "log.csv.legacy.csv").exists()
+
+
+def test_prepare_partial_header_only_rebuilt(tmp_path):
+    from gamewm.train.loop import _prepare_csv
+    path = tmp_path / "log.csv"
+    cols = ["step", "v"]
+    path.write_text("step,v")  # header without newline
+    assert _prepare_csv(path, cols) == "truncated"
+    assert _read_lines(path) == [",".join(cols)]
+
+
+def test_atomic_write_preserves_original_on_crash(monkeypatch, tmp_path):
+    import errno
+    from gamewm.train import loop as lp
+    path = tmp_path / "x.csv"
+    _write_lines(path, ["step,v", "1,2"])
+    original = path.read_bytes()
+    def boom(src, dst):
+        raise OSError(errno.EIO, "injected replace failure")
+    monkeypatch.setattr(lp.os, "replace", boom)
+    with pytest.raises(OSError):
+        lp._atomic_write_csv_rows(path, [["step", "v"], ["9", "9"]])
+    assert path.read_bytes() == original
+    assert not path.with_name(path.name + ".tmp").exists()
+
+
+def test_dashboard_dedupe_keeps_last_per_step(tmp_path):
+    from gamewm.scripts.dashboard import dedupe_by_step, read_csv
+    path = tmp_path / "metrics.csv"
+    _write_lines(path, ["step,val", "1000,1", "2000,2", "2000,3", "1000,4"])
+    rows = dedupe_by_step(list(__import__("csv").DictReader(path.open())))
+    vals = {r["step"]: r["val"] for r in rows}
+    assert vals == {"1000": "4", "2000": "3"}
+    assert [r["step"] for r in rows] == ["1000", "2000"]
+    assert {r["step"]: r["val"] for r in read_csv(path)} == vals

@@ -112,76 +112,67 @@ def _atomic_write_csv_rows(path, rows):
         raise
 
 
-def _read_csv_rows_tolerant(path):
-    """Line-wise tolerant CSV read: bad lines become None instead of raising.
-
-    Handles an unterminated quoted final field (odd quote count) and csv module
-    errors by marking that line malformed. Valid quoted fields are parsed normally.
-    """
-    rows = []
-    text = path.read_text(errors="replace")
-    for line in text.splitlines():
-        if not line.strip():
-            rows.append([])
-            continue
-        if line.count('"') % 2 == 1:  # unterminated quoted field
-            rows.append(None)
-            continue
-        try:
-            rows.append(next(csv.reader([line])))
-        except csv.Error:
-            rows.append(None)
-    return rows
+def _rotate_legacy(path):
+    """Move a file with an incompatible header aside intact (never overwrite)."""
+    n = 2
+    dest = path.with_name(path.name + ".legacy.csv")
+    while dest.exists():
+        dest = path.with_name(f"{path.name}.legacy_{n}.csv")
+        n += 1
+    os.replace(path, dest)
+    print(f"WARNING: {path.name} has an incompatible legacy header; "
+          f"moved intact to {dest.name}")
+    return dest
 
 
-# Known historical schemas per CSV basename (accepted in mixed files).
-_KNOWN_CSV_WIDTHS = {
-    "log.csv": {7, 10},        # legacy 7-col + upgraded aux/depth columns
-    "metrics.csv": {15, 24},   # legacy 15-col + migrated per-horizon/eval_steps
-    "test_metrics.csv": set(),
-}
+def _prepare_csv(path, expected_cols):
+    """Append-only CSV startup preparation (no row filtering, no remapping).
 
-
-def _trim_csv_to_step(path, max_step):
-    """Drop rows with step > max_step using an atomic rewrite (never truncate).
-
-    Robust to interrupted appends and schema migration:
-    - accepts mixed legacy/upgraded row widths for known CSVs (and header width)
-    - drops trailing truncated records (wrong width, blank, unterminated quote)
-    - drops interior malformed rows defensively
-    - parses steps safely (nan/inf/''/non-numeric rows are dropped, never crash)
-    - removes a stale ``<name>.tmp`` left by a hard kill before os.replace
+    - removes the exact stale <name>.tmp sibling (even when the CSV is absent)
+    - missing CSV -> write header atomically
+    - matching header -> only remove a torn trailing partial line via os.truncate
+    - mismatching header -> rotate the old file intact to <name>.legacy.csv,
+      then create a fresh file with the expected header
+    Returns one of "created", "ok", "truncated", "rotated".
     """
     path = Path(path)
-    if not path.exists():
-        return
+    expected = list(expected_cols)
     stale_tmp = path.with_name(path.name + ".tmp")
     if stale_tmp.exists():
         try:
             stale_tmp.unlink()
         except OSError:
             pass
-    rows = _read_csv_rows_tolerant(path)
-    if not rows or not rows[0]:
-        return
-    header = rows[0]
-    accepted = {len(header)} | _KNOWN_CSV_WIDTHS.get(path.name, set())
-    data = rows[1:]
-    # drop trailing truncated/blank records from an interrupted append
-    while data and (data[-1] is None or len(data[-1]) not in accepted
-                    or not data[-1]):
-        data.pop()
-    keep = []
-    for r in data:
-        if not r or len(r) not in accepted:
-            continue
-        try:
-            step = int(float(r[0]))
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if step <= max_step:
-            keep.append(r)
-    _atomic_write_csv_rows(path, [header] + keep)
+    if not path.exists():
+        _atomic_write_csv_rows(path, [expected])
+        return "created"
+    with path.open("rb") as fh:
+        head = fh.readline()
+    header_ok = False
+    try:
+        header = next(csv.reader([head.decode("utf-8").rstrip("\r\n")]))
+        header_ok = header == expected
+    except (UnicodeDecodeError, csv.Error, StopIteration):
+        header_ok = False
+    if not header_ok:
+        _rotate_legacy(path)
+        _atomic_write_csv_rows(path, [expected])
+        return "rotated"
+    data = path.read_bytes()
+    if data.endswith(b"\n"):
+        return "ok"
+    idx = data.rfind(b"\n")
+    if idx < 0:
+        # only a partial header line exists; rebuild the header
+        _atomic_write_csv_rows(path, [expected])
+        return "truncated"
+    with path.open("r+b") as fh:
+        fh.truncate(idx + 1)
+        fh.flush()
+        os.fsync(fh.fileno())
+    print(f"WARNING: removed torn trailing line from {path.name}")
+    return "truncated"
+
 
 def _periodic_test_due(step, end_step, test_every, will_eval):
     """Periodic test evaluations run on test_every multiples even off the eval grid."""
@@ -608,10 +599,6 @@ def train(cfg, resume=False, stop_at=None):
         ck = torch.load(ckpt, map_location="cpu", weights_only=False)
         start_step = int(ck["step"])
         print(f"resume at step {start_step}")
-        # drop rows written after the checkpoint so charts/metrics stay monotone
-        for pth in (out / "log.csv", out / "metrics.csv",
-                    out / "test_metrics.csv"):
-            _trim_csv_to_step(pth, start_step)
 
     sampler = WeightedWindowSampler(
         ds, tn["batch_size"], tn["steps"], seed=cfg.get("seed", 0),
@@ -702,45 +689,29 @@ def train(cfg, resume=False, stop_at=None):
 
     log_path = out / "log.csv"
     metrics_path = out / "metrics.csv"
-    exists = log_path.exists() and resume
-    f = open(log_path, "a" if exists else "w", newline="")
-    w = csv.writer(f)
-    if not exists:
-        w.writerow(["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
-                    "loss_ema", "aux_loss", "aux_n", "depth_max"])
+    test_metrics_path = out / "test_metrics.csv"
+    log_cols = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
+                "loss_ema", "aux_loss", "aux_n", "depth_max"]
     h_cols = [f"val_h{h}" for h in range(1, T + 1)] + \
              [f"test_h{h}" for h in range(1, T + 1)]
-    base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"] + h_cols + ["eval_steps"]
+    base_cols = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr"] + \
+        h_cols + ["eval_steps"]
     roll_cols = ["roll5_h4", "roll5_h4_repeat", "roll5_h8", "roll5_h8_repeat",
                  "roll5_h12", "roll5_h12_repeat", "roll5_h16", "roll5_h16_repeat",
                  "roll5_h20", "roll5_h20_repeat"]
     all_cols = base_cols + roll_cols
-    if resume and metrics_path.exists() and metrics_path.stat().st_size > 0:
-        rows = list(csv.reader(metrics_path.open()))
-        if rows and rows[0] != all_cols:
-            idx = {c: i for i, c in enumerate(all_cols)}
-            new_rows = [all_cols]
-            for r in rows[1:]:
-                row = [""] * len(all_cols)
-                for j, col in enumerate(rows[0]):
-                    if col in idx and j < len(r):
-                        row[idx[col]] = r[j]
-                new_rows.append(row)
-            _atomic_write_csv_rows(metrics_path, new_rows)
-    fm = open(metrics_path, "a" if (resume and metrics_path.exists()) else "w", newline="")
-    wm = csv.writer(fm)
-    if metrics_path.stat().st_size == 0:
-        wm.writerow(all_cols)
-        fm.flush()
-    test_metrics_path = out / "test_metrics.csv"
-    ftm = open(test_metrics_path,
-               "a" if (resume and test_metrics_path.exists()) else "w", newline="")
-    wtm = csv.writer(ftm)
     test_cols = ["step", "test_loss", "test_psnr"] + \
         [f"test_h{h}" for h in range(1, T + 1)]
-    if test_metrics_path.stat().st_size == 0:
-        wtm.writerow(test_cols)
-        ftm.flush()
+    # append-only: prepare headers/tails; never filter or remap rows
+    print(f"log.csv: {_prepare_csv(log_path, log_cols)}")
+    print(f"metrics.csv: {_prepare_csv(metrics_path, all_cols)}")
+    print(f"test_metrics.csv: {_prepare_csv(test_metrics_path, test_cols)}")
+    f = open(log_path, "a", newline="")
+    w = csv.writer(f)
+    fm = open(metrics_path, "a", newline="")
+    wm = csv.writer(fm)
+    ftm = open(test_metrics_path, "a", newline="")
+    wtm = csv.writer(ftm)
 
     def _write_test_row(step_i, loss_i, psnr_i, per_h_i):
         _flush_csv_row(ftm, [step_i, f"{loss_i:.6f}", f"{psnr_i:.3f}"] +
