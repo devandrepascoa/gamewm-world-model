@@ -20,7 +20,8 @@ import torch
 import torch.nn.functional as F
 
 from gamewm.data.dataset import WindowDataset
-from gamewm.diffusion.flow import action_bits, corrupt, sample_chunk
+from gamewm.diffusion.flow import (action_bits, corrupt, sample_chunk,
+                                   target_actions)
 from gamewm.train.loop import build_model
 
 
@@ -79,7 +80,7 @@ def main():
             for i, s in wins:
                 x, a = ds._window(i, s)
                 ctx, gt = to_t(x[:, :C], dev), to_t(x[:, C:], dev)
-                act = to_t(a[C - 1:C + T - 1].long(), dev)
+                act = to_t(target_actions(a, C, T).long(), dev)
                 last = ctx[:, :, -1:]
                 p = sample_chunk(model, ctx, steps=args.steps, actions=act)
                 for store, h in ((m1, 1), (m2, 2), (m3, 3), (m4, 4)):
@@ -102,7 +103,7 @@ def main():
             for i, s in wins:
                 x, a = ds._window(i, s)
                 xs.append(x)
-                acts.append(a[C - 1:C + T - 1].long())
+                acts.append(target_actions(a, C, T).long())
             X = torch.stack(xs).to(dev)
             A = torch.stack(acts).to(dev)
             ctx, gt = X[:, :, :C], X[:, :, C:]
@@ -126,7 +127,7 @@ def main():
         sel = []
         for i, s in wins:
             x, a = ds._window(i, s)
-            masks = a[C - 1:C + T - 1].long()
+            masks = target_actions(a, C, T).long()
             if len(torch.unique(masks)) >= 2:
                 sel.append((i, s))
         sel = sel[: min(24, len(sel))]
@@ -135,7 +136,7 @@ def main():
             for i, s in sel:
                 x, a = ds._window(i, s)
                 xs.append(x)
-                acts.append(a[C - 1:C + T - 1].long())
+                acts.append(target_actions(a, C, T).long())
             X = torch.stack(xs).to(dev)
             A = torch.stack(acts).to(dev)
             ctx, gt = X[:, :, :C], X[:, :, C:]
@@ -172,6 +173,34 @@ def main():
                 "n": len(sel), "rel_zero": rel(zero), "rel_flip": rel(flip),
                 "rel_noise_control": rel(control),
             }
+
+    # action effect at pure noise (the actual sampler condition), shared eps
+    pure = {}
+    for split, ddir in (("val", "val"), ("test", "test")):
+        ds = ds_for("train" if split == "val" else "test", ddir)
+        wins = stratified_windows(ds, 16)
+        if not wins:
+            continue
+        xs, acts = [], []
+        for i, sw in wins:
+            x, a = ds._window(i, sw)
+            xs.append(x)
+            acts.append(target_actions(a, C, T).long())
+        X = torch.stack(xs).to(dev)
+        A = torch.stack(acts).to(dev)
+        ctx = X[:, :, :C]
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
+                                             enabled=dev.type == "cuda"):
+            eps = torch.randn(1, 3, T, X.shape[-2], X.shape[-1], device=dev)
+            eps = eps.expand(len(X), -1, -1, -1, -1)
+            base = sample_chunk(model, ctx, steps=1, actions=A, eps=eps)
+            zero = sample_chunk(model, ctx, steps=1, actions=torch.zeros_like(A), eps=eps)
+            flip = sample_chunk(model, ctx, steps=1,
+                               actions=torch.bitwise_xor(A, torch.tensor(3, device=dev)),
+                               eps=eps)
+        rel = lambda a: float((a - base).norm().item() / max(1e-8, base.norm().item()))
+        pure[split] = {"n": len(wins), "rel_zero": rel(zero), "rel_flip": rel(flip)}
+    rows["pure_noise_action"] = pure
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

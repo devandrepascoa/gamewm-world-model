@@ -14,7 +14,8 @@ import yaml
 from torch.utils.data import DataLoader
 
 from gamewm.data.dataset import WindowDataset, WeightedWindowSampler
-from gamewm.diffusion.flow import action_bits, corrupt, rollout, sample_chunk
+from gamewm.diffusion.flow import (action_bits, corrupt, rollout, sample_chunk,
+                                    target_actions)
 from gamewm.models.dit import DiT
 
 
@@ -106,7 +107,7 @@ def _save_sample(model, val_x, val_act, cfg, out, step, dev):
         return
     C, T = cfg["data"]["context"], cfg["data"]["target"]
     ctx = val_x[:1, :, :C]
-    act = val_act[:1, C - 1:C + T - 1]
+    act = target_actions(val_act[:1], C, T)
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
                                          enabled=dev.type == "cuda"):
         pred = sample_chunk(model, ctx, steps=cfg["train"].get("eval_steps", 8),
@@ -149,7 +150,8 @@ def _build_sample_clips(val_ds, cfg, dev, chunks=2, n=3):
         ctx = torch.from_numpy(np.asarray(clip[s0:s0 + C])).permute(3, 0, 1, 2).float()
         gt = torch.from_numpy(np.asarray(clip[s0 + C:s0 + need])).permute(3, 0, 1, 2).float()
         # action logged at frame f drives the transition f -> f+1
-        acts = torch.from_numpy(np.asarray(act[s0 + C - 1:s0 + need - 1]).astype(np.int64))
+        acts = torch.from_numpy(np.asarray(
+            act[s0 + C - 1:s0 + C - 1 + chunks * T]).astype(np.int64))
         clips.append((ctx.unsqueeze(0).to(dev) / 127.5 - 1.0,
                       gt.unsqueeze(0).to(dev) / 127.5 - 1.0,
                       acts.unsqueeze(0).to(dev)))
@@ -206,22 +208,23 @@ def _save_sample_video(model, samples, cfg, out, step, dev):
         seg_canvases.append(np.concatenate([top, rowgap, bot], axis=0))
         png = np.repeat(np.repeat(seg_canvases[-1], 4, axis=0), 4, axis=1)
         cv2.imwrite(str(d / f"step_{step:07d}_s{k}.png"), cv2.cvtColor(png, cv2.COLOR_RGB2BGR))
-    h, w = rows_all[0][0].shape[:2]
-    path = d / f"step_{step:07d}.mp4"
-    ff = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
-         "-s", f"{w * scale}x{h * scale}", "-r", "20", "-i", "-",
-         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
-        stdin=subprocess.PIPE,
-    )
-    for rows in rows_all:
+    # one MP4 per segment so the dashboard shows 3 separate videos per step
+    for k, rows in enumerate(rows_all):
+        h, w = rows[0].shape[:2]
+        path = d / f"step_{step:07d}_s{k}.mp4"
+        ff = subprocess.Popen(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+             "-s", f"{w * scale}x{h * scale}", "-r", "20", "-i", "-",
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
+            stdin=subprocess.PIPE,
+        )
         for _ in range(3):
             for r in rows:
                 big = np.repeat(np.repeat(r, scale, axis=0), scale, axis=1)
                 ff.stdin.write(big.tobytes())
-    ff.stdin.close()
-    ff.wait()
+        ff.stdin.close()
+        ff.wait()
     return time.time() - t0
 
 
@@ -344,11 +347,11 @@ def train(cfg, resume=False):
     val_x, val_act = _val_batch(val, tn.get("val_limit", 64), dev)
     val_ctx = val_x[:, :, :C]
     val_gt = val_x[:, :, C:]
-    val_act_t = val_act[:, C - 1:C + T - 1]
+    val_act_t = target_actions(val_act, C, T)
     test_x, test_act = _val_batch(test, tn.get("test_limit", 32), dev)
     test_ctx = test_x[:, :, :C]
     test_gt = test_x[:, :, C:]
-    test_act_t = test_act[:, C:]
+    test_act_t = target_actions(test_act, C, T)
     sample_clips = _build_sample_clips(val, cfg, dev, tn.get("sample_chunks", 2), n=3)
     sample_every = int(tn.get("sample_every_steps", 2500))
     sample_time = 0.0
@@ -374,7 +377,8 @@ def train(cfg, resume=False):
     loss_ema = None
     step_dt_ema = 0.06  # s/step, EMA (used by the sample-budget calculator)
     step = start_step
-    best_psnr = -1e9
+    if "best_psnr" not in locals():
+        best_psnr = -1e9
     recent = deque(maxlen=3)
     fp16 = bool(tn["fp16"]) and dev.type == "cuda"
     grad_ckpt = bool(tn["grad_ckpt"])
@@ -408,7 +412,7 @@ def train(cfg, resume=False):
             noisy, x0_target = corrupt(tgt, t)
             inp = torch.cat([ctx, noisy], dim=2)
 
-            a_t = act[:, C - 1:C + T - 1]  # action f drives transition f -> f+1
+            a_t = target_actions(act, C, T)  # mask logged at f drives f -> f+1
             bits = torch.stack([((a_t >> i) & 1).float() for i in range(6)], dim=-1)  # (B,T,6)
             keep = None
             if act_drop > 0.0:

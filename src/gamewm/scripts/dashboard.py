@@ -257,8 +257,8 @@ function drawAll(){
   draw(document.getElementById('lossChart'), r.loss_series, '#58a6ff', 'train loss');
   draw(document.getElementById('speedChart'), r.speed_series, '#d29922', 's/step');
   draw2(document.getElementById('psnrChart'),
-        r.val_series.map(v=>[v[0],v[2]]), '#3fb950', 'val PSNR (dB)',
-        (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR (dB)');
+        r.val_series.map(v=>[v[0],v[2]]), '#3fb950', 'val PSNR pooled (dB)',
+        (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR pooled (dB)');
   draw(document.getElementById('trainChart'), r.loss_series.map(p=>[p[0],Math.log(p[1]+1e-6)]), '#bc8cff', 'log(loss)');
   if(window.__gpuHist&&window.__gpuHist.length) draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', 'GPU util % (history)', 0, 100);
   const s=document.getElementById('samples');

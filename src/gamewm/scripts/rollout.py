@@ -74,7 +74,9 @@ def main():
     start = max(0, min(start, len(clip) - need))
 
     ctx = to_t(clip[start:start + C], dev)
-    act = torch.from_numpy(actions[start + C:start + need].astype(np.int64)).to(dev)[None]
+    from gamewm.diffusion.flow import target_actions
+    act = torch.from_numpy(target_actions(
+        actions[start:start + need], C, args.chunks * T).astype(np.int64)).to(dev)[None]
     if args.mode == "shuffled":
         perm = torch.randperm(act.shape[1], device=dev)
         act = act[:, perm]

@@ -109,10 +109,11 @@ def main():
         rows = []
         for f, s, clip, actions in wins:
             ctx = to_t(clip[s:s + C], dev)
+            from gamewm.diffusion.flow import target_actions as _ta
             a0 = torch.from_numpy(
-                actions[s + C - 1:s + C + T - 1].astype(np.int64)).to(dev)[None]
+                _ta(actions[s:s + C + T], C, T).astype(np.int64)).to(dev)[None]
             a1 = torch.from_numpy(
-                actions[s + C + T - 1:s + C + 2 * T - 1].astype(np.int64)).to(dev)[None]
+                _ta(actions[s + T:s + C + 2 * T], C, T).astype(np.int64)).to(dev)[None]
             p1 = predict(model, ctx, a0, args.steps)
             ctx2 = torch.cat([ctx[:, :, T:], p1], dim=2)
             p2 = predict(model, ctx2, a1, args.steps)

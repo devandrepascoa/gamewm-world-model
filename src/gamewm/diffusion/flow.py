@@ -27,13 +27,22 @@ def corrupt(x0, t):
     return (1.0 - tt) * x0 + tt * eps, x0
 
 
+def target_actions(actions, context, target):
+    """Return the masks that drive the target frames.
+
+    The engine logs mask a[f] with frame f and applies it during f -> f+1, so
+    the mask producing context+target frame (s+C) is a[s+C-1].
+    """
+    return actions[..., context - 1:context - 1 + target]
+
+
 def action_bits(actions):
     """(B, T) int masks -> (B, T, 6) float bits."""
     return torch.stack([((actions >> i) & 1).float() for i in range(6)], dim=-1)
 
 
 @torch.no_grad()
-def sample_chunk(model, context, steps=15, t_start=1.0, clamp=1.0, actions=None):
+def sample_chunk(model, context, steps=15, t_start=1.0, clamp=1.0, actions=None, eps=None):
     """Generate the next ``model.target`` frames conditioned on ``context``.
 
     ``actions`` is an optional ``(B, target)`` int tensor of action masks for
@@ -42,7 +51,8 @@ def sample_chunk(model, context, steps=15, t_start=1.0, clamp=1.0, actions=None)
     """
     target = model.target
     b, c, _, h, w = context.shape
-    eps = torch.randn(b, c, target, h, w, device=context.device, dtype=context.dtype)
+    if eps is None:
+        eps = torch.randn(b, c, target, h, w, device=context.device, dtype=context.dtype)
     x = t_start * eps
     cond = None
     model_act = None
