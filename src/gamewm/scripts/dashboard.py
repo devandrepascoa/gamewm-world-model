@@ -145,7 +145,7 @@ def discover():
         media_sig = ""
         sd = d / "samples"
         if sd.exists():
-            samples = sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")])
+            samples = _uniform_pick(sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")]), 20)
             import re as _re
             def _long_key(n):
                 m = _re.search(r"long_(\d+)", n)
