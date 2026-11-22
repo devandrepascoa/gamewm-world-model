@@ -77,7 +77,18 @@ dataset and the pinned 30k checkpoint are published on request (larger, slower u
 cd ~/IdeaProjects/gamewm-world-model
 curl -fL "<presigned-url-for-gamewm_mac_bundle.tar>" -o gamewm_mac_bundle.tar
 tar -xf gamewm_mac_bundle.tar          # data/ + reports/
+ls data/supertux_l1_48                 # shards valid actions event_frames.json manifest.json novelty
 ```
+
+If the bundle predates the metadata fix (no `event_frames.json`), fetch the small metadata
+tarball (presigned link in chat) and merge it:
+
+```bash
+curl -fL "<presigned-url-for-gamewm_mac_metadata.tar>" -o gamewm_mac_metadata.tar
+tar -xf gamewm_mac_metadata.tar -C data/supertux_l1_48
+```
+
+`scripts/make_mac_bundle.sh` now builds bundles that already include this metadata.
 
 **The checkpoint is optional.** The capacity/patch configs train **from scratch** (an
 architecture change cannot load the 256-wide EMA anyway), so you do **not** need
