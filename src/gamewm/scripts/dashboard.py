@@ -109,7 +109,12 @@ def discover():
         sd = d / "samples"
         if sd.exists():
             samples = sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")])
-            longs = sorted([f.name for f in sd.glob("long_*.mp4")])
+            import re as _re
+            def _long_key(n):
+                m = _re.search(r"long_(\d+)", n)
+                step = int(m.group(1)) if m else 0
+                return (step, 0 if "_gt" in n else 1)  # GT left, model right
+            longs = sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key)
             videos = sorted([f.name for f in sd.glob("*.mp4") if not f.name.startswith("long_")])
             media_sig = "|".join(f"{n}:{int(f.stat().st_mtime)}"
                                  for n in samples + longs + videos
