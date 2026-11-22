@@ -859,7 +859,8 @@ def train(cfg, resume=False, stop_at=None):
                 n_base = int(frames.shape[0]) - n_bank
                 aux_rows = n_base
                 if _am.get("replace", True):
-                    bf, ba = bank_ds.sample(n_bank)
+                    _smp = getattr(bank_ds, "sample_matched", None) or bank_ds.sample
+                    bf, ba = _smp(n_bank)
                     bf, ba = bf.to(dev), ba.to(dev)
                     win = int(frames.shape[2])
                     if bf.shape[2] < win:
@@ -925,6 +926,8 @@ def train(cfg, resume=False, stop_at=None):
                 loss = F.mse_loss(pred.float(), x0_target.float())
                 gw = float(tn.get("grad_loss", 0.0))
                 mw = float(tn.get("motion_loss", 0.0))
+                if mw > 0.0:
+                    loss = loss + mw * _motion_loss(pred.float(), x0_target.float())
                 if gw > 0.0:
                     # edge/anti-blur loss: L1 on horizontal + vertical RGB gradients
                     pf, tf = pred.float(), x0_target.float()
