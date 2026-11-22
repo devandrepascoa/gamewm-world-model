@@ -1,5 +1,5 @@
 # large generated artifacts
-data/
+/data/
 out/
 runs/
 runs_*/
