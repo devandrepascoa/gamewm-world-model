@@ -1,0 +1,764 @@
+"""Training loop for the native 96x64 / 16 Hz five-slot EDM world model.
+
+Implements plan v8 §8.3 / §10.2 / §11.4 around the vendored DIAMOND model adapter
+(:mod:`gamewm.models.edm96`, five action slots + history-sigma conditioning):
+
+* ordinary updates: 75% 5-frame windows (4 context + 1 target) and 25% 6-frame windows
+  (4 context + 2 targets; the second target's context gets upstream's detached quantized
+  single-step feedback).  History corruption: 50% clean / 50% ``sigma_h ~ U[0, 0.06]`` added to
+  the 4 real history frames of 5-frame windows; any window containing feedback uses
+  ``sigma_h = 0`` and no Gaussian corruption.
+* after ``0.8 * steps``: 75% ordinary / 25% generated-history updates.  The generated branch
+  samples an aligned 6/7-frame clip, generates ``k in {1,2}`` frames with the online model's
+  3-step upstream ``DiffusionSampler`` (detached, uint8-quantised), rebuilds the 4-frame history
+  and supervises only the final aligned GT target.
+* AdamW (lr 1e-4, wd 1e-2), grad clip 1.0, EMA 0.999, bf16 autocast when supported else
+  fp16 + scaler.  Atomic checkpoints every 5k steps with weights / EMA / optimizer / scaler /
+  RNG states / phase / step / config; resume support.
+* Dashboard-compatible writers under the out dir: ``config.yaml``, ``log.csv``, ``metrics.csv``,
+  ``runtime.json`` (same columns/layout as the existing trainer / ``gamewm.scripts.dashboard``).
+
+Run::
+
+    PYTHONPATH=src GAMEWM_ROOT=/path/to/gamewm \
+      /path/to/gamewm/.venv/bin/python -m gamewm.train.edm96_train \
+      --out runs/edm96_16hz --steps 120000
+
+    # CPU/GPU-agnostic 3-step smoke (writes all artifacts, exercises both update branches):
+    ... -m gamewm.train.edm96_train --smoke --out /tmp/edm96_smoke
+"""
+import argparse
+import csv
+import json
+import math
+import os
+import sys
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import torch
+import yaml
+
+# Import the adapter first: it fixes sys.path for the vendored DIAMOND modules.
+from gamewm.models import edm96  # noqa: E402
+from gamewm.data.native96 import Native96  # noqa: E402
+from gamewm.models.edm96 import FiveSlotDenoiser  # noqa: E402
+from gamewm.platform import describe, require_accelerator  # noqa: E402
+
+LOG_COLS = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema",
+            "phase", "branch", "seq_len", "sigma_h_mean", "gen_k"]
+MET_COLS = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
+            "val_h1", "val_h2", "val_h3", "val_h4", "test_h1", "test_h2",
+            "test_h3", "test_h4", "eval_steps", "roll5_h4", "roll5_h8", "roll5_h20"]
+#: One-step validation PSNR at these sigmas fills metrics.csv ``val_h1..h4``.
+VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
+
+
+@dataclass
+class TrainConfig:
+    """Flat training config; saved to checkpoints / ``config.yaml`` (nested dashboard layout)."""
+
+    data_root: Optional[str] = None
+    out: str = "runs/edm96_16hz"
+    steps: int = 120000
+    phase_frac: float = 0.8
+    micro_batch: int = 8
+    grad_accum: int = 4
+    lr: float = 1e-4
+    weight_decay: float = 1e-2
+    clip: float = 1.0
+    ema_decay: float = 0.999
+    sigma_loc: float = -0.4
+    sigma_scale: float = 1.2
+    sigma_min: float = 0.002
+    sigma_max: float = 20.0
+    history_sigma_max: float = 0.06
+    feedback_frac: float = 0.25       # ordinary: share of 6-frame feedback windows
+    gen_frac: float = 0.25            # after boundary: share of generated-history updates
+    gen_micro_batch: int = 4
+    gen_grad_accum: int = 8
+    sampler_steps: int = 3
+    gen_k_min: int = 1
+    gen_k_max: int = 2
+    log_every: int = 25
+    ckpt_every: int = 5000
+    val_every: int = 5000
+    eval_batch: int = 8
+    eval_seed: int = 7919
+    seed: int = 0
+    smoke: bool = False
+    resume: Optional[str] = None
+    device: Optional[str] = None
+    amp: str = "auto"                 # auto | bf16 | fp16 | none
+    keep_last: int = 0                # 0 = keep every periodic checkpoint
+    force_branch: Optional[str] = None  # smoke-only: "ordinary" | "generated"
+
+    @property
+    def batch_size(self):
+        return self.micro_batch * self.grad_accum
+
+    @property
+    def phase_boundary(self):
+        return int(round(self.phase_frac * self.steps))
+
+
+def apply_smoke_defaults(cfg: TrainConfig) -> TrainConfig:
+    """Tiny 3-step run that exercises both update branches and every writer."""
+    cfg.smoke = True
+    cfg.steps = 3
+    cfg.micro_batch = 2
+    cfg.grad_accum = 1
+    cfg.gen_micro_batch = 2
+    cfg.gen_grad_accum = 1
+    cfg.log_every = 1
+    cfg.ckpt_every = 2
+    cfg.val_every = 2
+    cfg.eval_batch = 2
+    cfg.keep_last = 2
+    cfg.force_branch = "generated"   # last (post-boundary) step exercises the generated branch
+    return cfg
+
+
+def config_doc(cfg: TrainConfig) -> dict:
+    """Nested config document compatible with ``gamewm.scripts.dashboard``."""
+    model = dict(edm96.DEFAULT_MODEL)
+    model.update(edm96.DEFAULT_DENOISER)
+    data_root = cfg.data_root or os.environ.get("GAMEWM_ROOT") or ""
+    return {
+        "data": {
+            "root": str(data_root),
+            "dataset": "supertux_l1_96_16",
+            "context": edm96.SLOTS - 1,
+            "target": 1,
+            "fps": 16,
+            "width": 96,
+            "height": 64,
+            "split": "train",
+            "valid_split": "train",
+        },
+        "model": model,
+        "sigma": {
+            "loc": cfg.sigma_loc,
+            "scale": cfg.sigma_scale,
+            "sigma_min": cfg.sigma_min,
+            "sigma_max": cfg.sigma_max,
+            "history_sigma_max": cfg.history_sigma_max,
+            "sample": dict(edm96.DEFAULT_SIGMA_TRAINING),
+        },
+        "sampler": {"steps": cfg.sampler_steps, "sigma_min": 0.002, "sigma_max": 5.0,
+                    "rho": 7, "order": 1, "s_churn": 0.0},
+        "train": {
+            "steps": int(cfg.steps),
+            "batch_size": int(cfg.batch_size),
+            "micro_batch": int(cfg.micro_batch),
+            "grad_accum": int(cfg.grad_accum),
+            "lr": float(cfg.lr),
+            "weight_decay": float(cfg.weight_decay),
+            "clip": float(cfg.clip),
+            "ema": float(cfg.ema_decay),
+            "phase_boundary": int(cfg.phase_boundary),
+            "gen_frac": float(cfg.gen_frac),
+            "gen_micro_batch": int(cfg.gen_micro_batch),
+            "gen_grad_accum": int(cfg.gen_grad_accum),
+            "feedback_frac": float(cfg.feedback_frac),
+            "out": str(cfg.out),
+            "ckpt_every": int(cfg.ckpt_every),
+            "log_every": int(cfg.log_every),
+            "val_every": int(cfg.val_every),
+        },
+        "seed": int(cfg.seed),
+        "smoke": bool(cfg.smoke),
+        "amp": cfg.amp,
+    }
+
+
+# ---------------------------------------------------------------------------- device / amp
+def resolve_device(cfg: TrainConfig):
+    if cfg.device:
+        dev = torch.device(cfg.device)
+        if dev.type == "cpu" and not (cfg.smoke or os.environ.get("GAMEWM_ALLOW_CPU") == "1"):
+            raise RuntimeError("CPU training requires --smoke or GAMEWM_ALLOW_CPU=1")
+        return dev
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if cfg.smoke or os.environ.get("GAMEWM_ALLOW_CPU") == "1":
+        return torch.device("cpu")
+    return require_accelerator("edm96_train")
+
+
+def resolve_amp(cfg: TrainConfig, dev: torch.device):
+    """Return ``(dtype_or_None, scaler_or_None, label)``."""
+    want = cfg.amp
+    if want == "auto":
+        want = "bf16" if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else (
+            "fp16" if dev.type == "cuda" else "none")
+    if want == "bf16" and dev.type != "cuda":
+        want = "none"
+    if want == "fp16":
+        try:
+            scaler = torch.amp.GradScaler("cuda", enabled=True)
+        except (AttributeError, TypeError):  # older torch
+            scaler = torch.cuda.amp.GradScaler()
+        return torch.float16, scaler, "fp16"
+    if want == "bf16":
+        return torch.bfloat16, None, "bf16"
+    return None, None, "none"
+
+
+def autocast_ctx(dev: torch.device, amp_dtype):
+    if amp_dtype is None:
+        return torch.autocast(device_type=dev.type, enabled=False)
+    return torch.autocast(device_type=dev.type, dtype=amp_dtype, enabled=True)
+
+
+# ---------------------------------------------------------------------------- data helpers
+def build_data(cfg: TrainConfig):
+    train_ds = Native96("train", "train", root=cfg.data_root)
+    val_ds = Native96("train", "val", root=cfg.data_root)
+    return train_ds, val_ds
+
+
+def to_tensor(x, dev):
+    return torch.from_numpy(np.ascontiguousarray(x)).to(dev)
+
+
+def make_val_batch(val_ds, cfg, dev):
+    """Fixed validation windows (valid_val masks on train runs), reused for every eval."""
+    rng = np.random.default_rng(int(cfg.eval_seed))
+    w = val_ds.sample(int(cfg.eval_batch), rng, seq_targets=1, val=True)
+    obs = torch.from_numpy(np.ascontiguousarray(w.obs))
+    targets = torch.from_numpy(np.ascontiguousarray(w.targets))
+    act = torch.from_numpy(np.ascontiguousarray(w.act))
+    return {"obs": obs, "targets": targets, "act": act, "n": int(len(w.ok)),
+            "starts": w.starts, "run_ids": w.run_ids}
+
+
+def history_corruption(obs, rng, torch_gen, cfg, dev):
+    """50% clean / 50% sigma_h ~ U[0, history_sigma_max] on the 4 real history frames."""
+    b = obs.shape[0]
+    corrupt = rng.random(b) < 0.5
+    sigma_h = np.zeros(b, dtype=np.float32)
+    n_corrupt = int(corrupt.sum())
+    if n_corrupt:
+        sigma_h[corrupt] = rng.uniform(0.0, float(cfg.history_sigma_max), size=n_corrupt)
+    sh = torch.from_numpy(sigma_h).to(dev)
+    noise = torch.randn(obs[:, :4].shape, generator=torch_gen, dtype=torch.float32).to(dev)
+    obs = obs.clone()
+    obs[:, :4] = obs[:, :4] + sh.reshape(-1, 1, 1, 1, 1) * noise
+    return obs, sh
+
+
+def ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev):
+    """One ordinary micro-batch: 5-frame (75%) or 6-frame feedback (25%) windows."""
+    seq_targets = 2 if rng.random() < float(cfg.feedback_frac) else 1
+    b = int(cfg.micro_batch)
+    w = train_ds.sample(b, rng, seq_targets=seq_targets)
+    obs = to_tensor(w.obs, dev)
+    targets = to_tensor(w.targets, dev)
+    act = to_tensor(w.act, dev)
+    n = 4
+    seq = int(seq_targets)
+    if seq == 2:
+        # feedback windows: no Gaussian history corruption, sigma_h = 0 for every step
+        sigma_h = torch.zeros(b, seq, device=dev)
+        hist = obs
+    else:
+        hist, sh = history_corruption(obs, rng, torch_gen, cfg, dev)
+        sigma_h = sh.reshape(b, 1)
+    obs_seq = torch.cat([hist, targets], dim=1)                       # (B, 4+seq, 3, H, W)
+    mask = torch.ones(b, n + seq, dtype=torch.bool, device=dev)
+    return {"obs_seq": obs_seq, "act": act, "mask": mask, "sigma_hist": sigma_h,
+            "seq_len": n + seq, "sigma_h_mean": float(sigma_h.mean().item()),
+            "branch": "feedback" if seq == 2 else "ordinary"}
+
+
+def generated_micro_batch(train_ds, cfg, sampler, model, rng, gen_rng, dev, k=None):
+    """Generated-history micro-batch: generate k frames, supervise the final aligned GT target."""
+    if k is None:
+        k = int(gen_rng.integers(int(cfg.gen_k_min), int(cfg.gen_k_max) + 1))
+    length = 4 + k + 1                       # 4 context + k generated + 1 GT target
+    b = int(cfg.gen_micro_batch)
+    clip = train_ds.sample_clip(b, rng, length=length)
+    frames = to_tensor(clip.frames, dev)     # (B,L,3,H,W)
+    acts = to_tensor(clip.act, dev)          # (B,L) slots a[s-1 .. s+L-2]
+    ctx = frames[:, :4]
+    gen_frames = []
+    for j in range(k):
+        a_j = acts[:, j:j + 5]
+        seed_int = int(gen_rng.integers(0, 2 ** 31 - 1))
+        g = edm96.sample_next_frame(model, sampler, ctx, a_j, noise_seed=seed_int)
+        g = g.detach()
+        gen_frames.append(g)
+        ctx = torch.cat([ctx[:, 1:], g.unsqueeze(1)], dim=1)
+    # 4-frame history right before the supervised target: (4-k) real frames + k generated.
+    hist = torch.cat([frames[:, k:4]] + [g.unsqueeze(1) for g in gen_frames], dim=1)
+    target = frames[:, k + 4:k + 5]          # final aligned GT target (never generated)
+    act_seq = acts[:, k:k + 5]               # slots producing history frames + target
+    obs_seq = torch.cat([hist, target], dim=1)
+    sigma_h = torch.zeros(b, 1, device=dev)
+    mask = torch.ones(b, 5, dtype=torch.bool, device=dev)
+    return {"obs_seq": obs_seq, "act": act_seq, "mask": mask, "sigma_hist": sigma_h,
+            "seq_len": 5, "sigma_h_mean": 0.0, "branch": "generated", "gen_k": int(k)}
+
+
+# ---------------------------------------------------------------------------- eval
+@torch.no_grad()
+def evaluate(eval_model, ema, val_batch, cfg, dev, amp_dtype):
+    """EMA one-step validation: loss on fixed windows + PSNR at fixed sigmas."""
+    eval_model.load_state_dict(ema)
+    eval_model.eval()
+    obs = val_batch["obs"].to(dev)
+    targets = val_batch["targets"].to(dev)
+    act = val_batch["act"].to(dev)
+    b = obs.shape[0]
+    n = 4
+    ctx = obs.reshape(b, n * 3, obs.shape[-2], obs.shape[-1])
+    obs_seq = torch.cat([obs, targets], dim=1)
+    mask = torch.ones(b, n + 1, dtype=torch.bool, device=dev)
+    with torch.random.fork_rng(devices=([dev.index or 0] if dev.type == "cuda" else [])):
+        torch.manual_seed(int(cfg.eval_seed))
+        with autocast_ctx(dev, amp_dtype):
+            val_loss = eval_model.loss_and_logs(obs_seq, act, mask,
+                                                torch.zeros(b, device=dev))
+    psnrs = []
+    for j, sigma in enumerate(VAL_SIGMAS):
+        with torch.random.fork_rng(devices=([dev.index or 0] if dev.type == "cuda" else [])):
+            torch.manual_seed(int(cfg.eval_seed) + 1 + j)
+            s = torch.full((b,), float(sigma), device=dev)
+            noisy = eval_model.apply_noise(targets[:, 0], s, eval_model.cfg.sigma_offset_noise)
+            with autocast_ctx(dev, amp_dtype):
+                cs = eval_model.compute_conditioners(s)
+                out = eval_model.compute_model_output(noisy, ctx, act, cs,
+                                                      torch.zeros(b, device=dev))
+            pred = eval_model.wrap_model_output(noisy, out, cs)
+            mse = float(torch.nn.functional.mse_loss(pred, targets[:, 0]))
+            psnrs.append(10.0 * math.log10(4.0 / max(mse, 1e-12)))
+    return {"val_loss": float(val_loss.item()), "val_psnr": float(np.mean(psnrs)),
+            "val_h": psnrs, "eval_steps": int(b)}
+
+
+# ---------------------------------------------------------------------------- checkpoints
+def _cpu_state(state):
+    return {k: (v.detach().to("cpu").clone() if torch.is_tensor(v) else v)
+            for k, v in state.items()}
+
+
+def atomic_save(payload, path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp.%d" % os.getpid())
+    torch.save(payload, tmp)
+    os.replace(tmp, path)
+
+
+def save_checkpoint(path: Path, *, step, model, ema, opt, scaler, cfg, rng, gen_rng,
+                    torch_gen, phase, amp_label, val_stats=None):
+    payload = {
+        "format": "edm96-v1",
+        "step": int(step),
+        "phase": str(phase),
+        "config": config_doc(cfg),
+        "train_config": asdict(cfg),
+        "model": _cpu_state(model.state_dict()),
+        "ema": _cpu_state(ema),
+        "optimizer": opt.state_dict(),
+        "scaler": scaler.state_dict() if scaler is not None else None,
+        "amp": amp_label,
+        "rng": {
+            "numpy": rng.bit_generator.state,
+            "gen": gen_rng.bit_generator.state,
+            "torch": torch.get_rng_state(),
+            "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+            "torch_gen": torch_gen.get_state(),
+        },
+        "val": val_stats,
+        "torch_version": torch.__version__,
+    }
+    atomic_save(payload, path)
+
+
+def load_checkpoint(path: Path, dev):
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    if not isinstance(ckpt, dict) or "model" not in ckpt:
+        raise SystemExit("not an edm96 checkpoint (missing 'model'): %s" % path)
+    return ckpt
+
+
+def restore_rng(ckpt, rng, gen_rng, torch_gen, dev):
+    st = ckpt.get("rng") or {}
+    if "numpy" in st:
+        rng.bit_generator.state = st["numpy"]
+    if "gen" in st:
+        gen_rng.bit_generator.state = st["gen"]
+    if "torch" in st:
+        torch.set_rng_state(st["torch"])
+    if dev.type == "cuda" and st.get("torch_cuda") is not None:
+        torch.cuda.set_rng_state_all(st["torch_cuda"])
+    if torch_gen is not None and st.get("torch_gen") is not None:
+        torch_gen.set_state(st["torch_gen"])
+
+
+def _ema_update(ema, model, decay):
+    with torch.no_grad():
+        for k, v in model.state_dict().items():
+            e = ema[k]
+            if torch.is_tensor(v) and v.dtype.is_floating_point:
+                e.mul_(decay).add_(v.detach(), alpha=1.0 - decay)
+            else:
+                ema[k] = v.detach().clone() if torch.is_tensor(v) else v
+
+
+def _ema_on_device(model):
+    """EMA shadow weights live on the training device (CPU-copied only when checkpointing)."""
+    return {k: (v.detach().clone() if torch.is_tensor(v) else v)
+            for k, v in model.state_dict().items()}
+
+
+# ---------------------------------------------------------------------------- logging
+class CsvWriters:
+    def __init__(self, out: Path, append: bool):
+        self.out = out
+        self.log_path = out / "log.csv"
+        self.met_path = out / "metrics.csv"
+        self.log_f = open(self.log_path, "a" if append else "w", newline="")
+        self.met_f = open(self.met_path, "a" if append else "w", newline="")
+        self.log_w = csv.writer(self.log_f)
+        self.met_w = csv.writer(self.met_f)
+        if not append:
+            self.log_w.writerow(LOG_COLS)
+            self.met_w.writerow(MET_COLS)
+            self.log_f.flush()
+            self.met_f.flush()
+
+    def log(self, row):
+        self.log_w.writerow(row)
+        self.log_f.flush()
+
+    def metric(self, row):
+        self.met_w.writerow(row)
+        self.met_f.flush()
+
+    def close(self):
+        for f in (self.log_f, self.met_f):
+            try:
+                f.close()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------- training
+def train(cfg: TrainConfig):
+    if cfg.smoke:
+        apply_smoke_defaults(cfg)
+    if cfg.steps < 1:
+        raise SystemExit("--steps must be >= 1")
+    dev = resolve_device(cfg)
+    amp_dtype, scaler, amp_label = resolve_amp(cfg, dev)
+    out = Path(cfg.out)
+    out.mkdir(parents=True, exist_ok=True)
+    boundary = cfg.phase_boundary
+
+    torch.manual_seed(int(cfg.seed))
+    np.random.seed(int(cfg.seed) & 0xFFFFFFFF)
+    rng = np.random.default_rng(int(cfg.seed))
+    gen_rng = np.random.default_rng(int(cfg.seed) + 2026)
+    torch_gen = torch.Generator(device="cpu")
+    torch_gen.manual_seed(int(cfg.seed) + 13)
+
+    train_ds, val_ds = build_data(cfg)
+    ds_stats = train_ds.stats()
+    print("[edm96] device=%s amp=%s out=%s" % (dev, amp_label, out), flush=True)
+    print("[edm96] train pools=%s valid=%s mixed=%s" % (
+        ds_stats["pool_size"], "%.3f" % ds_stats["valid_fraction"],
+        "%.3f" % ds_stats["mixed_fraction"]), flush=True)
+    print("[edm96] steps=%d boundary=%d batch=%dx%d eff=%d gen=%dx%d" % (
+        cfg.steps, boundary, cfg.micro_batch, cfg.grad_accum, cfg.batch_size,
+        cfg.gen_micro_batch, cfg.gen_grad_accum), flush=True)
+
+    model = FiveSlotDenoiser(edm96.make_denoiser_config()).to(dev)
+    model.setup_training(edm96.make_sigma_training_config({
+        "loc": cfg.sigma_loc, "scale": cfg.sigma_scale,
+        "sigma_min": cfg.sigma_min, "sigma_max": cfg.sigma_max}))
+    n_params = sum(p.numel() for p in model.parameters())
+    print("[edm96] params=%.3fM" % (n_params / 1e6), flush=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    ema = _ema_on_device(model)
+    eval_model = FiveSlotDenoiser(edm96.make_denoiser_config()).to(dev)
+    eval_model.setup_training(edm96.make_sigma_training_config({
+        "loc": cfg.sigma_loc, "scale": cfg.sigma_scale,
+        "sigma_min": cfg.sigma_min, "sigma_max": cfg.sigma_max}))
+    eval_model.eval()
+    sampler = edm96.build_sampler(model, steps=cfg.sampler_steps)
+    val_batch = make_val_batch(val_ds, cfg, dev)
+
+    (out / "config.yaml").write_text(yaml.safe_dump(config_doc(cfg), sort_keys=False))
+
+    start_step = 0
+    append_csv = False
+    if cfg.resume:
+        ckpt_path = (out / "last.pt") if str(cfg.resume) in ("last", "") else Path(cfg.resume)
+        if not ckpt_path.is_file():
+            raise SystemExit("resume checkpoint not found: %s" % ckpt_path)
+        ckpt = load_checkpoint(ckpt_path, dev)
+        want_model = config_doc(cfg)["model"]
+        got_model = (ckpt.get("config") or {}).get("model")
+        if got_model is not None and got_model != want_model:
+            raise SystemExit("checkpoint/config mismatch: model config differs from %s" % ckpt_path)
+        model.load_state_dict(ckpt["model"])
+        ema = ({k: v.to(dev) for k, v in ckpt["ema"].items()} if ckpt.get("ema")
+               else _ema_on_device(model))
+        if ckpt.get("optimizer"):
+            opt.load_state_dict(ckpt["optimizer"])
+        if scaler is not None and ckpt.get("scaler"):
+            scaler.load_state_dict(ckpt["scaler"])
+        restore_rng(ckpt, rng, gen_rng, torch_gen, dev)
+        start_step = int(ckpt.get("step", 0))
+        eval_model.load_state_dict(ema)
+        append_csv = (out / "log.csv").is_file() and start_step > 0
+        print("[edm96] resumed %s at step %d" % (ckpt_path, start_step), flush=True)
+    writers = CsvWriters(out, append=append_csv)
+    model.train()
+
+    t_train0 = time.time()
+    loss_ema = None
+    log_t0 = time.time()
+    log_count = 0
+    run_loss = 0.0
+    run_count = 0
+    last_sigma_h = 0.0
+    last_seq_len = 0
+    last_branch = "ordinary"
+    last_gen_k = 0
+    final_val = None
+    try:
+        for step in range(start_step + 1, int(cfg.steps) + 1):
+            opt.zero_grad(set_to_none=True)
+            phase = "ordinary" if step <= boundary else "generated"
+            if cfg.force_branch and cfg.smoke and phase == "generated":
+                branch = cfg.force_branch
+            elif phase == "ordinary":
+                branch = "ordinary"
+            else:
+                branch = "generated" if gen_rng.random() < float(cfg.gen_frac) else "ordinary"
+            t_step = time.time()
+            if branch == "generated":
+                k = int(gen_rng.integers(int(cfg.gen_k_min), int(cfg.gen_k_max) + 1))
+                for _micro in range(int(cfg.gen_grad_accum)):
+                    mb = generated_micro_batch(train_ds, cfg, sampler, model, rng, gen_rng,
+                                               dev, k=k)
+                    with autocast_ctx(dev, amp_dtype):
+                        loss = model.loss_and_logs(mb["obs_seq"], mb["act"], mb["mask"],
+                                                   mb["sigma_hist"])
+                    scaled = loss / int(cfg.gen_grad_accum)
+                    if scaler is not None:
+                        scaler.scale(scaled).backward()
+                    else:
+                        scaled.backward()
+                    run_loss += float(loss.item())
+                    run_count += 1
+                    last_sigma_h = 0.0
+                    last_seq_len = 5
+                    last_branch = "generated"
+                    last_gen_k = int(k)
+            else:
+                for _micro in range(int(cfg.grad_accum)):
+                    mb = ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev)
+                    with autocast_ctx(dev, amp_dtype):
+                        loss = model.loss_and_logs(mb["obs_seq"], mb["act"], mb["mask"],
+                                                   mb["sigma_hist"])
+                    scaled = loss / int(cfg.grad_accum)
+                    if scaler is not None:
+                        scaler.scale(scaled).backward()
+                    else:
+                        scaled.backward()
+                    run_loss += float(loss.item())
+                    run_count += 1
+                    last_sigma_h = mb["sigma_h_mean"]
+                    last_seq_len = mb["seq_len"]
+                    last_branch = mb["branch"]
+                    last_gen_k = 0
+            if scaler is not None:
+                scaler.unscale_(opt)
+            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), float(cfg.clip))
+            if scaler is not None:
+                scaler.step(opt)
+                scaler.update()
+            else:
+                opt.step()
+            _ema_update(ema, model, float(cfg.ema_decay))
+            dt = time.time() - t_step
+            log_count += 1
+
+            if step % int(cfg.log_every) == 0 or step == int(cfg.steps):
+                loss_avg = run_loss / max(1, run_count)
+                loss_ema = loss_avg if loss_ema is None else (
+                    float(cfg.ema_decay) * loss_ema + (1 - float(cfg.ema_decay)) * loss_avg)
+                n_logged = log_count
+                s_per_step = (time.time() - log_t0) / max(1, n_logged)
+                gpu_mem = 0.0
+                if dev.type == "cuda":
+                    gpu_mem = torch.cuda.max_memory_allocated() / 1e6
+                writers.log([step, "%.6f" % loss_avg, "%.6g" % cfg.lr, "%.4f" % s_per_step,
+                             "%.3f" % float(grad_norm), "%.1f" % gpu_mem, "%.6f" % loss_ema,
+                             phase, last_branch, last_seq_len, "%.5f" % last_sigma_h,
+                             last_gen_k or ""])
+                try:
+                    (out / "runtime.json").write_text(json.dumps({
+                        "step": int(step), "ts": time.time(), "s_per_step": s_per_step,
+                        "mem_used_mb": int(gpu_mem),
+                        "mem_reserved_mb": int(torch.cuda.max_memory_reserved() / 1e6)
+                        if dev.type == "cuda" else 0,
+                        "phase": phase, "branch": last_branch, "loss": loss_avg,
+                        "total_steps": int(cfg.steps)}))
+                except Exception:
+                    pass
+                print("[edm96] step %6d/%d loss %.5f ema %.5f %s/%s seq=%d sig_h=%.4f "
+                      "gn=%.2f %.3fs/step" % (step, cfg.steps, loss_avg, loss_ema, phase,
+                                               last_branch, last_seq_len, last_sigma_h,
+                                               float(grad_norm), s_per_step), flush=True)
+                run_loss = 0.0
+                run_count = 0
+                log_t0 = time.time()
+                log_count = 0
+
+            if step % int(cfg.val_every) == 0 or step == int(cfg.steps):
+                vs = evaluate(eval_model, ema, val_batch, cfg, dev, amp_dtype)
+                final_val = vs
+                h = vs["val_h"] + [None] * (4 - len(vs["val_h"]))
+                writers.metric([step, "%.6f" % vs["val_loss"], "%.3f" % vs["val_psnr"],
+                                "", "", "%.3f" % h[0], "%.3f" % h[1], "%.3f" % h[2],
+                                "%.3f" % h[3], "", "", "", "", vs["eval_steps"],
+                                "", "", ""])
+                print("[edm96] val step %d loss %.5f psnr %.2f dB" %
+                      (step, vs["val_loss"], vs["val_psnr"]), flush=True)
+
+            if step % int(cfg.ckpt_every) == 0 or step == int(cfg.steps):
+                phase_now = "ordinary" if step <= boundary else "generated"
+                payload_args = dict(step=step, model=model, ema=ema, opt=opt, scaler=scaler,
+                                    cfg=cfg, rng=rng, gen_rng=gen_rng, torch_gen=torch_gen,
+                                    phase=phase_now, amp_label=amp_label, val_stats=final_val)
+                atomic_save_paths = []
+                if step % int(cfg.ckpt_every) == 0:
+                    atomic_save_paths.append(out / ("ckpt_%07d.pt" % step))
+                if step == int(cfg.steps):
+                    atomic_save_paths.append(out / "final.pt")
+                for p in atomic_save_paths:
+                    save_checkpoint(p, **payload_args)
+                save_checkpoint(out / "last.pt", **payload_args)
+                print("[edm96] checkpoint step %d -> %s" % (step, out / "last.pt"), flush=True)
+                if int(cfg.keep_last) > 0:
+                    periodics = sorted(out.glob("ckpt_*.pt"))
+                    for p in periodics[:-int(cfg.keep_last)]:
+                        try:
+                            p.unlink()
+                        except OSError:
+                            pass
+    finally:
+        writers.close()
+    dt_total = time.time() - t_train0
+    steps_run = max(0, int(cfg.steps) - start_step)
+    peak_alloc = peak_reserved = 0.0
+    if dev.type == "cuda":
+        peak_alloc = torch.cuda.max_memory_allocated() / 1e6
+        peak_reserved = torch.cuda.max_memory_reserved() / 1e6
+    summary = {
+        "out": str(out), "steps": int(cfg.steps), "start_step": int(start_step),
+        "steps_run": int(steps_run), "wall_s": dt_total,
+        "mean_s_per_update": (dt_total / steps_run) if steps_run else 0.0,
+        "peak_alloc_mb": peak_alloc, "peak_reserved_mb": peak_reserved,
+        "device": str(dev), "amp": amp_label,
+        "batch_size": int(cfg.batch_size), "val": final_val,
+    }
+    print("[edm96] done: %d steps in %.1fs (%.3fs/update), peak alloc %.0f MB / reserved %.0f MB"
+          % (int(cfg.steps), dt_total, summary["mean_s_per_update"], peak_alloc,
+             peak_reserved), flush=True)
+    return summary
+
+
+# ---------------------------------------------------------------------------- CLI
+def parse_config_file(path):
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    if not isinstance(data, dict):
+        raise SystemExit("--config must be a YAML mapping")
+    flat = {}
+    fields = {f.name for f in TrainConfig.__dataclass_fields__.values()}
+    for k, v in data.items():
+        if k in fields:
+            flat[k] = v
+        elif k == "train" and isinstance(v, dict):
+            for kk, vv in v.items():
+                if kk == "batch_size":
+                    continue
+                if kk in fields:
+                    flat[kk] = vv
+        elif k == "data" and isinstance(v, dict) and "root" in v:
+            flat["data_root"] = v["root"]
+    unknown = [k for k in flat if k not in fields]
+    if unknown:
+        raise SystemExit("unknown config keys: %s" % unknown)
+    return flat
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--config", default=None, help="optional flat/nested YAML config file")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--steps", type=int, default=None)
+    ap.add_argument("--micro-batch", type=int, default=None)
+    ap.add_argument("--grad-accum", type=int, default=None)
+    ap.add_argument("--lr", type=float, default=None)
+    ap.add_argument("--log-every", type=int, default=None)
+    ap.add_argument("--ckpt-every", type=int, default=None)
+    ap.add_argument("--val-every", type=int, default=None)
+    ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--device", default=None, choices=["cuda", "cpu"])
+    ap.add_argument("--amp", default=None, choices=["auto", "bf16", "fp16", "none"])
+    ap.add_argument("--resume", nargs="?", const="", default=None,
+                    help="resume from <path> (bare flag: <out>/last.pt)")
+    ap.add_argument("--smoke", action="store_true",
+                    help="3-step smoke run (micro 2 x 1) exercising both branches and all writers")
+    ap.add_argument("--probe", action="store_true",
+                    help="throughput/VRAM probe: --steps 300 default, ordinary updates only, "
+                         "no checkpoints/validation; prints s/update + peak VRAM")
+    args = ap.parse_args(argv)
+    overrides = parse_config_file(args.config) if args.config else {}
+    cli = {"out": args.out, "steps": args.steps, "micro_batch": args.micro_batch,
+           "grad_accum": args.grad_accum, "lr": args.lr, "log_every": args.log_every,
+           "ckpt_every": args.ckpt_every, "val_every": args.val_every, "seed": args.seed,
+           "device": args.device, "amp": args.amp}
+    cli = {k: v for k, v in cli.items() if v is not None}
+    overrides.update(cli)
+    cfg = TrainConfig(**overrides)
+    if args.smoke:
+        cfg.smoke = True
+    if args.resume is not None:
+        cfg.resume = args.resume if args.resume else "last"
+    if args.probe:
+        if args.steps is None and cfg.steps == 120000:
+            cfg.steps = 300
+        cfg.gen_frac = 0.0            # ordinary-only: isolates the mainstream update cost
+        if args.log_every is None and cfg.log_every == 25:
+            cfg.log_every = 10
+        if args.ckpt_every is None and cfg.ckpt_every == 5000:
+            cfg.ckpt_every = 10 ** 9  # probe writes no checkpoints
+        if args.val_every is None and cfg.val_every == 5000:
+            cfg.val_every = 10 ** 9
+    try:
+        summary = train(cfg)
+        if args.probe and isinstance(summary, dict):
+            print("[probe] device=%s amp=%s batch=%dx%d eff=%d steps=%d "
+                  "mean_s_per_update=%.4f wall=%.1fs peak_alloc=%.0fMB peak_reserved=%.0fMB"
+                  % (summary["device"], summary["amp"], cfg.micro_batch, cfg.grad_accum,
+                     cfg.batch_size, summary["steps_run"], summary["mean_s_per_update"],
+                     summary["wall_s"], summary["peak_alloc_mb"],
+                     summary["peak_reserved_mb"]), flush=True)
+        return summary
+    except KeyboardInterrupt:
+        print("[edm96] interrupted (checkpoints kept)", flush=True)
+        return {"interrupted": True}
+
+
+if __name__ == "__main__":
+    main()
