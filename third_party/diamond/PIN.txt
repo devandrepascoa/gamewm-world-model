@@ -1,0 +1,2 @@
+DIAMOND pin: 5bcd1599755b4f2fae8e5e079e02f0728e174965 (MIT)
+Files: blocks.py, diffusion/{inner_model,denoiser,diffusion_sampler}.py copied unmodified except the documented five-slot/history-sigma adapter lives in src/gamewm/models/edm96.py
