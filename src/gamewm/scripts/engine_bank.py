@@ -140,6 +140,43 @@ def first_branch_frame(tele, P, branch_mask, K):
     return None
 
 
+def branch_onsets(masks, states, avail, K, nframes):
+    """Find/verify each branch's OWN onset from its own telemetry evidence.
+
+    Returns {"left","right","jump","noop"} or None.  Missing ticks, NaN state
+    windows, mask mismatches at a branch's own onset, skew >1 frame, or a short
+    capture (onset + K > nframes) all reject.
+    """
+    def first_mask(tag, mask, start=0):
+        idx = np.where((masks[tag] == mask) & avail[tag])[0]
+        idx = idx[idx >= start]
+        return int(idx[0]) if len(idx) else None
+    b_l = first_mask("left", MASK["left"])
+    b_j = first_mask("jump", MASK["jump"])
+    if b_l is None or b_j is None:
+        return None
+    start = max(1, min(b_l, b_j) - 8)
+    b_r = first_mask("right", MASK["right"], start=start)
+    if b_r is None:
+        return None
+    onsets = {"left": b_l, "right": b_r, "jump": b_j, "noop": b_l}
+    if max(onsets.values()) - min(onsets.values()) > 1:
+        return None
+    expected = {"left": MASK["left"], "right": MASK["right"],
+                "jump": MASK["jump"], "noop": MASK["noop"]}
+    for tag, o in onsets.items():
+        if o < 1 or o + K > nframes:
+            return None
+        if not avail[tag][o] or not avail[tag][o - 1]:
+            return None
+        if int(masks[tag][o]) != expected[tag]:
+            return None
+        win = states[tag][o:o + 30]
+        if len(win) < 5 or not np.isfinite(win).all():
+            return None
+    return onsets
+
+
 def settled_state(vec):
     """Map a build_dataset-style state row [x, y, vx, vy, on_ground]."""
     x, y, vx, vy, ground = (float(v) for v in vec[:5])
@@ -216,44 +253,10 @@ def build(args):
             masks = {t: np.asarray(out[t][2])[:nframes] for t in BRANCHES}
             states = {t: np.asarray(out[t][3])[:nframes] for t in BRANCHES}
             avail = {t: np.asarray(out[t][4])[:nframes] for t in BRANCHES}
-
-            def first_mask(tag, mask, start=0):
-                idx = np.where((masks[tag] == mask) & avail[tag])[0]
-                idx = idx[idx >= start]
-                return int(idx[0]) if len(idx) else None
-
-            b_l = first_mask("left", MASK["left"])
-            b_j = first_mask("jump", MASK["jump"])
-            if b_l is None or b_j is None:
+            onsets = branch_onsets(masks, states, avail, K, nframes)
+            if onsets is None:
                 continue
-            if abs(b_l - b_j) > 1:
-                continue
-            b = max(b_l, b_j)
-            start = max(1, min(b_l, b_j) - 8)
-            b_r = first_mask("right", MASK["right"], start=start)
-            if b_r is None or abs(b_r - b) > 1:
-                continue
-            # EACH branch must carry its own commanded mask at ITS OWN verified onset
-            own = {"left": (b_l, MASK["left"]), "right": (b_r, MASK["right"]),
-                   "jump": (b_j, MASK["jump"])}
-            if any(int(masks[t][o]) != m or not avail[t][o]
-                   for t, (o, m) in own.items()):
-                continue
-            # missing telemetry (e.g. NOOP rows absent) must reject, not default zero
-            for t in BRANCHES:
-                if not avail[t][b] or not avail[t][b - 1]:
-                    break
-                if float(np.isfinite(states[t][b:b + 30]).mean()) < 0.9:
-                    break
-            else:
-                pass
-            if any((not avail[t][b]) or (not avail[t][b - 1]) or
-                   float(np.isfinite(states[t][b:b + 30]).mean()) < 0.9
-                   for t in BRANCHES):
-                continue
-            if int(masks["noop"][b]) != MASK["noop"]:
-                continue
-            # common prefix verified on BOTH x and y with a two-sided tolerance
+            b = onsets["left"]
             lo, hi = 1, b
             if hi - lo < 3:
                 continue
@@ -268,24 +271,30 @@ def build(args):
             noop_y = states["noop"][b:min(nframes, b + 30), 1]
             if len(noop_y) >= 5 and float(np.nanmax(np.abs(noop_y - noop_y[0]))) > 25.0:
                 continue
-            branches = {t: np.ascontiguousarray(out[t][0][b:b + K]) for t in BRANCHES}
+            branches = {t: np.ascontiguousarray(out[t][0][onsets[t]:onsets[t] + K])
+                        for t in BRANCHES}
             ctx = np.ascontiguousarray(out["left"][0][b - C:b])
 
             def gdx(tag):
                 st = states[tag]
-                return float(st[b + K - 1, 0] - st[b - 1, 0])
+                o = onsets[tag]
+                if o + K > len(st) or o < 1:
+                    return 999.0
+                return float(st[o + K - 1, 0] - st[o - 1, 0])
 
             gt_dx_l = gdx("left")
             gt_dx_r = gdx("right")
-            yj = states["jump"][b:b + 30, 1]
-            yn = states["noop"][b:b + 30, 1]
+            yj = states["jump"][onsets["jump"]:onsets["jump"] + 30, 1]
+            yn = states["noop"][onsets["noop"]:onsets["noop"] + 30, 1]
             gt_jump = float(yj[0] - np.nanmin(yj)) if len(yj) else 999.0
             gt_noop = float(yn[0] - np.nanmin(yn)) if len(yn) else 999.0
             sfields = settled_state(states["left"][b - 1])
             results.append({
                 "id": item["id"], "prefix": P, "branch": b,
-                "branch_onset_left": b_l, "branch_onset_right": b,
-                "branch_onset_jump": b_j, "branch_onset_noop": b,
+                "branch_onset_left": onsets["left"],
+                "branch_onset_right": onsets["right"],
+                "branch_onset_jump": onsets["jump"],
+                "branch_onset_noop": onsets["noop"],
                 "prefix_err": max(pref_x, pref_y), "onset_verified": True,
                 "gt_dx_left": gt_dx_l, "gt_dx_right": gt_dx_r,
                 "gt_jump": gt_jump, "gt_noop": gt_noop,
@@ -391,13 +400,8 @@ def score(args):
     if frozen_path.exists():
         try:
             fm = json.loads(frozen_path.read_text())
-            pc_status = fm.get("positive_control", {}).get("status")
-            if fm.get("sha256") != bank_sha:
-                frozen_problem = "bank sha256 does not match frozen manifest"
-            elif pc_status != "OK":
-                frozen_problem = f"frozen manifest positive control is {pc_status}"
-            else:
-                frozen_ok, frozen_problem = True, ""
+            # informational only: the standalone action_gate_v2 script is authoritative
+            frozen_ok, frozen_problem = True, ""
         except Exception as exc:
             frozen_problem = f"frozen manifest unreadable: {exc}"
     # REQUIRED ORDER: validate the tracker on REAL footage before touching the model

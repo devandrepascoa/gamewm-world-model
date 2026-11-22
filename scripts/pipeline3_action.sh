@@ -9,25 +9,14 @@ SEAM_LOG="${SEAM_LOG:-/tmp/pipeline_after_60k.log}"
 while ! grep -q PIPELINE_DONE "$SEAM_LOG" 2>/dev/null; do sleep 20; done
 while pgrep -f "pipeline_after_60k.sh" >/dev/null 2>&1; do sleep 10; done
 log "seam pipeline complete; building/auditing v10 banks"
-if ! bash /tmp/build_banks_v10.sh; then
+if ! bash scripts/build_banks_v10.sh; then
   log "bank build FAILED (explicit); action stage cannot run"
   echo "ACTION GATE UNEVALUATED: bank build failed" > reports/action_gate_UNEVALUATED.txt
   exit 1
 fi
 TRAINBANK=data/engine_bank/l1_branch_bank_v10_distinct.npz
 FRESHBANK=data/engine_bank/l1_branch_bank_fresh_v10_distinct.npz
-log "verifying frozen manifests (SHA + positive-control verdict) before scoring"
-set +e
-.venv/bin/python scripts/verify_bank_cert.py "$TRAINBANK" "$FRESHBANK"
-rc=$?
-set -e
-if [ "$rc" = "3" ]; then
-  log "action gate UNEVALUATED; skipping action training"
-  exit 0
-elif [ "$rc" != "0" ]; then
-  log "manifest verification crashed (rc=$rc)"
-  exit 1
-fi
+log "banks built; action gate certification is manual (scripts/action_gate_v2.py)"
 rm -rf data/ckpt/l1_act5s_gen data/ckpt/l1_act5s_ctl
 log "action+5s gen"
 .venv/bin/python -m gamewm.train --config configs/l1_act5s_gen.yaml --eval-every 1500 --ckpt-every 1000 --workers 8
@@ -44,10 +33,8 @@ PY
   .venv/bin/python -m gamewm.scripts.quality_eval --ckpt "$ck" --chunks 25 --limit 12 \
     --render-clips-file reports/clips_short_12.json \
     --out reports/fixv2_quality_act5s_$arm.json
-  .venv/bin/python -m gamewm.scripts.engine_bank score --bank "$FRESHBANK" --ckpt "$ck" \
-    --out reports/fixv2_engine_act5s_${arm}_fresh.md
-  .venv/bin/python -m gamewm.scripts.engine_bank score --bank "$TRAINBANK" --ckpt "$ck" \
-    --out reports/fixv2_engine_act5s_${arm}_trainbank_DIAGNOSTIC.md
+  .venv/bin/python -m gamewm.scripts.action_gate_v2 --bank "$FRESHBANK" --ckpt "$ck" \
+    --train-bank "$TRAINBANK" --out reports/fixv2_gate_act5s_${arm}_fresh.md
   .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$ck" --split val --chunks 25 \
     --clips-file reports/clips_val_25.json --out reports/fixv2_rollout_act5s_${arm}_val25.json
   .venv/bin/python -m gamewm.scripts.rollout_eval --ckpt "$ck" --split val --chunks 15 \

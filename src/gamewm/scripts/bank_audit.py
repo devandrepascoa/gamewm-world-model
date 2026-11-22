@@ -161,9 +161,12 @@ def main():
             except Exception:
                 src_sha_ok = False
         try:
+            import tempfile
             from gamewm.eval.action_observables import positive_control
-            filtered = {k: np.asarray(v) for k, v in payload.items()}
-            pc, _ = positive_control(filtered)
+            with tempfile.NamedTemporaryFile(suffix=".npz") as tf:
+                np.savez_compressed(tf.name, **payload)
+                filtered = np.load(tf.name, allow_pickle=True)
+                pc, _ = positive_control(filtered)
             pc_info = {"status": pc["status"],
                        "reason": pc.get("reason", ""),
                        "measurable_lr_groups": pc.get("measurable_lr_groups", 0),

@@ -211,9 +211,6 @@ class WindowDataset(Dataset):
         self.idle_start = np.asarray(local_start, dtype=np.int32)
 
     # --------------------------------------------------------------- dataset
-    def __len__(self):
-        return len(self.shard_of)
-
     def _shard(self, i):
         f = self.files[i]
         if self._preload:
@@ -250,10 +247,23 @@ class WindowDataset(Dataset):
             return x, act
         return x
 
+    def __len__(self):
+        return int(len(self.weights) + len(self.idle_shard))
+
     def __getitem__(self, idx):
         idx = int(idx)
-        if idx < 0:  # idle window placeholder from the batch sampler
+        if idx < 0:  # legacy idle placeholder (kept for compatibility)
             return self.get_idle(1)
+        n = len(self.weights)
+        if idx >= n:
+            # deterministic idle row chosen in the parent sampler (resume-safe);
+            # decoded range is exactly [n, n + len(idle_shard))
+            j = idx - n
+            if j >= len(self.idle_shard):
+                raise IndexError(
+                    f"index {idx} out of range for dataset with {n} windows "
+                    f"and {len(self.idle_shard)} idle rows")
+            return self._window(int(self.idle_shard[j]), int(self.idle_start[j]))
         return self._window(int(self.shard_of[idx]), int(self.start_of[idx]))
 
     def stats(self):
@@ -287,19 +297,30 @@ class WeightedWindowSampler:
         self.skip = skip
         self.gen = torch.Generator().manual_seed(seed)
         self.dataset = dataset
+        self.base = int(len(dataset.weights))
+        self.n_idle = int(len(dataset.idle_shard)) if self.idle_frac > 0.0 else 0
+
+    def _draw_batch(self):
+        """One batch; idle rows are chosen HERE (parent sampler), using self.gen.
+
+        This keeps idle-row selection out of DataLoader workers so resume with
+        idle_frac>0 and workers>0 replays the same idle rows.
+        """
+        n = self.batch_size
+        idx = torch.multinomial(self.weights, n, replacement=True, generator=self.gen)
+        batch = idx.tolist()
+        k = int(round(n * self.idle_frac)) if self.n_idle else 0
+        if k > 0:
+            jj = torch.randint(0, self.n_idle, (k,), generator=self.gen).tolist()
+            for pos, j in enumerate(jj):
+                batch[pos] = self.base + int(j)
+        return batch
 
     def __iter__(self):
-        n = self.batch_size
         for _ in range(self.skip):
-            torch.multinomial(self.weights, n, replacement=True, generator=self.gen)
+            self._draw_batch()
         for _ in range(self.num_batches):
-            idx = torch.multinomial(self.weights, n, replacement=True, generator=self.gen)
-            batch = idx.tolist()
-            if self.idle_frac > 0.0:
-                k = int(round(n * self.idle_frac))
-                for j in range(k):
-                    batch[j] = -1
-            yield batch
+            yield self._draw_batch()
 
     def __len__(self):
         return self.num_batches
