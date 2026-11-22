@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
@@ -101,14 +102,14 @@ def test_lr_rule_requires_direction_and_amplitude():
 
 def test_jump_rule_requires_excursion_above_noop():
     from gamewm.eval.action_observables import _jump_ok
-    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_idx": 8},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_up_abs": 8.0, "peak_idx": 8},
                     {"valid": True, "peak_up": 0.5, "peak_idx": 3},
                     50.0, 0.0, 0.15) is True
-    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 0.6, "peak_idx": 8},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 0.6, "peak_up_abs": 0.6, "peak_idx": 8},
                     {"valid": True, "peak_up": 0.5, "peak_idx": 3},
                     50.0, 0.0, 0.15) is False
-    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_idx": 8},
-                    {"valid": True, "peak_up": 7.0, "peak_idx": 3},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_up_abs": 8.0, "peak_idx": 8},
+                    {"valid": True, "peak_up": 7.0, "peak_up_abs": 7.0, "peak_idx": 3},
                     50.0, 0.0, 0.15) is False
 
 
@@ -346,8 +347,8 @@ def test_camera_sign_convention():
 
 def test_jump_timing_and_amplitude_bounds():
     from gamewm.eval.action_observables import _jump_ok
-    good = {"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_idx": 10}
-    noop = {"valid": True, "peak_up": 0.5, "peak_idx": 3}
+    good = {"valid": True, "apex_ok": True, "peak_up": 8.0, "peak_up_abs": 8.0, "peak_idx": 10}
+    noop = {"valid": True, "peak_up": 0.5, "peak_up_abs": 0.5, "peak_idx": 3}
     assert _jump_ok(good, noop, 50.0, 0.0, 0.15) is True
     assert _jump_ok({"valid": True, "peak_up": 8.0, "peak_idx": 40}, noop,
                     50.0, 0.0, 0.15) is False
@@ -576,12 +577,12 @@ def test_scorer_requires_certified_pc_verdict(tmp_path, monkeypatch):
 def test_jump_same_rule_for_model_requires_timing_and_bounds():
     from gamewm.eval.action_observables import _jump_ok
     # controller-style spikes at frame zero are not a jump
-    assert _jump_ok({"valid": True, "apex_ok": False, "peak_up": 100.0, "peak_idx": 0},
-                    {"valid": True, "peak_up": 66.0, "peak_idx": 0},
+    assert _jump_ok({"valid": True, "apex_ok": False, "peak_up": 100.0, "peak_up_abs": 100.0, "peak_idx": 0},
+                    {"valid": True, "peak_up": 66.0, "peak_up_abs": 66.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
     # same peak one frame later but 100px vs 7.5px expected -> out of bounds
-    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 100.0, "peak_idx": 10},
-                    {"valid": True, "peak_up": 0.0, "peak_idx": 0},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 100.0, "peak_up_abs": 100.0, "peak_idx": 10},
+                    {"valid": True, "peak_up": 0.0, "peak_up_abs": 0.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
 
 
@@ -701,12 +702,12 @@ def test_scorer_requires_certified_pc_verdict(tmp_path, monkeypatch):
 def test_jump_same_rule_for_model_requires_timing_and_bounds():
     from gamewm.eval.action_observables import _jump_ok
     # controller-style spikes at frame zero are not a jump
-    assert _jump_ok({"valid": True, "apex_ok": False, "peak_up": 100.0, "peak_idx": 0},
-                    {"valid": True, "peak_up": 66.0, "peak_idx": 0},
+    assert _jump_ok({"valid": True, "apex_ok": False, "peak_up": 100.0, "peak_up_abs": 100.0, "peak_idx": 0},
+                    {"valid": True, "peak_up": 66.0, "peak_up_abs": 66.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
     # same peak one frame later but 100px vs 7.5px expected -> out of bounds
-    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 100.0, "peak_idx": 10},
-                    {"valid": True, "peak_up": 0.0, "peak_idx": 0},
+    assert _jump_ok({"valid": True, "apex_ok": True, "peak_up": 100.0, "peak_up_abs": 100.0, "peak_idx": 10},
+                    {"valid": True, "peak_up": 0.0, "peak_up_abs": 0.0, "peak_idx": 0},
                     50.0, 0.0, 0.15) is False
 
 
@@ -850,12 +851,15 @@ def test_action_gate_v2_requires_audit_group(tmp_path):
     bank = _synthetic_bank(n_states=5)
     del bank["audit_group"]
     p = _save(tmp_path, bank, "nobank.npz")
+    outg = tmp_path / "gate.md"
     r = subprocess.run([_sys.executable, "-m", "gamewm.scripts.action_gate_v2",
-                        "--bank", str(p), "--ckpt", "x.pt"],
+                        "--bank", str(p), "--ckpt", "x.pt", "--allow-overlap",
+                        "--out", str(outg)],
                        capture_output=True, text=True, env={**os.environ,
                        "PYTHONPATH": str(SRC), "GAMEWM_ALLOW_CPU": "1"})
-    assert r.returncode != 0
-    assert "audit_group" in (r.stdout + r.stderr)
+    data = json.loads((tmp_path / "gate.json").read_text())
+    assert data["gate_status"] == "UNEVALUATED"
+    assert "audit_group" in data["reason"]
 
 
 def test_audit_positive_control_gets_npz_not_dict(tmp_path):
@@ -1010,14 +1014,14 @@ def test_gate_v2_end_to_end_cohort_single_source(tmp_path, monkeypatch):
                    "peak_up": 0.0, "peak_idx": 0, "coverage": 0.9,
                    "window_cov": 0.9, "mass_median": 20},
                4: {"valid": True, "apex_ok": True, "world_dx": 0.0,
-                   "peak_up": 8.0, "peak_idx": 10, "coverage": 0.9,
-                   "window_cov": 0.9, "mass_median": 20},
+                   "peak_up": 8.0, "peak_up_abs": 8.0, "peak_idx": 10,
+                   "coverage": 0.9, "window_cov": 0.9, "mass_median": 20},
                0: {"valid": True, "apex_ok": False, "world_dx": 0.0,
-                   "peak_up": 0.5, "peak_idx": 2, "coverage": 0.9,
-                   "window_cov": 0.9, "mass_median": 20}}
+                   "peak_up": 0.5, "peak_up_abs": 0.5, "peak_idx": 2,
+                   "coverage": 0.9, "window_cov": 0.9, "mass_median": 20}}
 
     monkeypatch.setattr(agv, "probe_rollouts",
-                        lambda model, ctx, actions, chunks, T, dev, eps:
+                        lambda model, ctx, actions, chunks, T, dev, eps, **kw:
                         np.full((60, 36, 48, 3), int(actions[0, 0]), np.uint8))
     monkeypatch.setattr(agv, "player_metrics",
                         lambda frames, **kw: dict(metrics[int(frames[0, 0, 0, 0])]))
@@ -1062,3 +1066,84 @@ def test_gate_v2_end_to_end_cohort_single_source(tmp_path, monkeypatch):
     assert data["used_row_ids"] == list(range(50))
     assert sorted(data["used_group_ids"]) == sorted(set(range(60)) - set(range(10, 20)))
     assert data["overlap_groups"] == list(range(10, 20))
+
+
+def test_jump_nan_or_no_descent_never_passes():
+    from gamewm.eval.action_observables import _jump_ok
+    noop_nan = {"valid": True, "peak_up": 0.5, "peak_up_abs": float("nan"),
+                "peak_idx": 2}
+    cand = {"valid": True, "apex_ok": True, "peak_up": 8.0,
+            "peak_up_abs": 8.0, "peak_idx": 10}
+    assert _jump_ok(cand, noop_nan, 50.0, 0.0, 0.15) is False
+    cand_nan = {"valid": True, "apex_ok": True, "peak_up": float("nan"),
+                "peak_up_abs": float("nan"), "peak_idx": 10}
+    assert _jump_ok(cand_nan, {"valid": True, "peak_up": 0.5,
+                              "peak_up_abs": 0.5, "peak_idx": 2},
+                    50.0, 0.0, 0.15) is False
+    no_descent = {"valid": True, "apex_ok": False, "peak_up": 8.0,
+                  "peak_up_abs": 8.0, "peak_idx": 10}
+    assert _jump_ok(no_descent, {"valid": True, "peak_up": 0.5,
+                                "peak_up_abs": 0.5, "peak_idx": 2},
+                    50.0, 0.0, 0.15) is False
+
+
+def test_steps_plumbed_to_sampler(monkeypatch):
+    import gamewm.scripts.action_gate_v2 as agv
+    seen = []
+    class FakeModel: pass
+    monkeypatch.setattr(agv, "sample_chunk",
+                        lambda model, cur, steps, actions, eps: seen.append(steps)
+                        or torch.zeros(1, 3, 4, 36, 48).to(cur.device))
+    class A: pass
+    ctx = torch.zeros(1, 3, 16, 36, 48)
+    eps = [torch.zeros(1, 3, 4, 36, 48) for _ in range(2)]
+    acts = torch.full((1, 8), 1, dtype=torch.long)
+    agv.probe_rollouts(FakeModel(), ctx, acts, 2, 4, torch.device("cpu"), eps,
+                       steps=4)
+    assert seen and all(x == 4 for x in seen), seen
+
+
+def test_probe_rollouts_uses_shared_eps(monkeypatch):
+    import gamewm.scripts.action_gate_v2 as agv
+    shapes = []
+    monkeypatch.setattr(agv, "sample_chunk",
+                        lambda model, cur, steps, actions, eps: shapes.append(
+                            tuple(eps.shape)) or torch.zeros(1, 3, 4, 36, 48))
+    ctx = torch.zeros(1, 3, 16, 36, 48)
+    eps = [torch.zeros(1, 3, 4, 36, 48) for _ in range(2)]
+    acts = torch.full((1, 8), 1, dtype=torch.long)
+    agv.probe_rollouts(object(), ctx, acts, 2, 4, torch.device("cpu"), eps)
+    assert len(shapes) == 2
+
+
+def test_gate_requires_train_bank_or_allow_overlap(tmp_path):
+    import subprocess, sys as _sys, json
+    bank = _synthetic_bank(n_states=58)
+    p = _save(tmp_path, bank, "b.npz")
+    out = tmp_path / "gate.md"
+    r = subprocess.run([_sys.executable, "-m", "gamewm.scripts.action_gate_v2",
+                        "--bank", str(p), "--ckpt", "x.pt", "--out", str(out)],
+                       capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": str(SRC),
+                            "GAMEWM_ALLOW_CPU": "1"}, cwd=str(tmp_path))
+    data = json.loads((tmp_path / "gate.json").read_text())
+    assert data["gate_status"] == "UNEVALUATED"
+    assert "train-bank" in data["reason"]
+
+
+def test_counterfactual_diagnostic_smoke(monkeypatch):
+    import gamewm.scripts.action_gate_v2 as agv
+    def fake_sample(model, cur, steps, actions, eps):
+        sign = float(actions[0, 0])
+        return torch.full((1, 3, 4, 36, 48), sign / 4.0)
+    monkeypatch.setattr(agv, "sample_chunk", fake_sample)
+    cfg = {"data": {"context": 16, "target": 4}}
+    ctx = torch.zeros(1, 3, 16, 36, 48)
+    res = agv.run_counterfactual(object(), ctx, cfg, torch.device("cpu"), 1)
+    assert len(res) == 4
+    for entry in res:
+        assert "gt_context" in entry and "generated_context" in entry
+        for ctx_name in ("gt_context", "generated_context"):
+            for label in ("swap_lr", "zero"):
+                assert "rgb_mse" in entry[ctx_name][label]
+                assert "bg_dx" in entry[ctx_name][label]

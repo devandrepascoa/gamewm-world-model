@@ -190,8 +190,8 @@ def player_metrics(frames, jump_window=JUMP_WINDOW, anchor=0):
            "camera_dx": tr["camera"]["total_dx"],
            "camera_dy": tr["camera"]["total_dy"],
            "world_dx": float("nan"), "peak_up": float("nan"),
-           "peak_idx": None, "apex_ok": False, "window_cov": 0.0,
-           "mass_median": 0.0}
+           "peak_idx": None, "apex_ok": False, "peak_up_abs": float("nan"),
+           "window_cov": 0.0, "mass_median": 0.0}
     xs, ys, mass = tr["xs"], tr["ys"], tr["mass"]
     good = np.isfinite(xs) & np.isfinite(ys) & (mass >= 1)
     out["mass_median"] = float(np.median(mass[good])) if good.any() else 0.0
@@ -221,6 +221,7 @@ def player_metrics(frames, jump_window=JUMP_WINDOW, anchor=0):
         out["valid"] = True
         return out
     out["peak_up"] = float(max(0.0, dy[k]))
+    out["peak_up_abs"] = float(max(0.0, float(np.max(dy))))  # finite, apex-independent
     out["peak_idx"] = int(lo + k)
     out["valid"] = True            # tracking validity only
     out["apex_ok"] = bool(apex_has_descent(dy, k))
@@ -272,15 +273,23 @@ def _lr_ok(obs_left, obs_right, gt_dx_left, gt_dx_right, scale):
 
 
 def _jump_ok(obs_jump, obs_noop, gt_jump, gt_noop, scale, jump_window=JUMP_WINDOW):
-    if not (obs_jump["valid"] and obs_noop["valid"]):
+    if not (obs_jump.get("valid") and obs_noop.get("valid")):
         return None
     exp = gt_jump * scale
     if exp < MIN_PLAYER_PX:
         return None
-    delta = obs_jump["peak_up"] - obs_noop["peak_up"]
+    pj = obs_jump.get("peak_up_abs", obs_jump.get("peak_up", float("nan")))
+    pn = obs_noop.get("peak_up_abs", obs_noop.get("peak_up", float("nan")))
+    if not (np.isfinite(pj) and np.isfinite(pn)):
+        return False   # NaN can never pass (nor bypass NOOP contrast)
+    delta = float(pj - pn)
+    if not np.isfinite(delta):
+        return False
     if delta < MIN_AMPLITUDE_RATIO * exp:
         return False
     if delta > MAX_AMPLITUDE_RATIO * exp:
+        return False
+    if not np.isfinite(float(obs_noop["peak_up"])):
         return False
     if obs_noop["peak_up"] > 0.5 * exp:
         return False

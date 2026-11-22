@@ -1,0 +1,7 @@
+{
+ "bank": "/tmp/pytest-of-andrepascoa/pytest-59/test_action_gate_v2_requires_a0/nobank.npz",
+ "ckpt": "x.pt",
+ "gate_status": "UNEVALUATED",
+ "reason": "bank has no audit_group; audit it first",
+ "steps": 1
+}
