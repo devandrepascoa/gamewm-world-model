@@ -16,6 +16,7 @@ import torch.nn.functional as F
 import yaml
 from torch.utils.data import DataLoader
 
+from gamewm.data.action_bank import ActionBankDataset
 from gamewm.data.dataset import WindowDataset, WeightedWindowSampler
 from gamewm.diffusion.flow import (action_bits, corrupt, rollout, sample_chunk,
                                     target_actions)
@@ -398,6 +399,17 @@ def train(cfg, resume=False, stop_at=None):
         extra=int(dn.get("window_extra", 0)),
     )
     print("train dataset:", ds.stats())
+    _am = dict(tn.get("action_mix") or {})
+    bank_ds = None
+    if _am.get("enabled"):
+        bank_ds = ActionBankDataset(
+            _am.get("bank", "data/engine_bank/l1_branch_bank.npz"),
+            context=C, target=T,
+            holdout_from=int(_am.get("holdout_from", 48)),
+            seed=int(cfg.get("seed", 0)),
+        )
+        print(f"action bank: {len(bank_ds)} clips from states "
+              f"<{_am.get('holdout_from', 48)} (replace={_am.get('replace', True)})")
 
     val = WindowDataset(
         dn["shards"], context=C, target=T, files_split="train",
@@ -578,6 +590,15 @@ def train(cfg, resume=False, stop_at=None):
             frames, act = batch
             frames = frames.to(dev, non_blocking=True)
             act = act.to(dev, non_blocking=True)
+            aux_rows = int(frames.shape[0])
+            if bank_ds is not None:
+                n_bank = min(int(_am.get("n_bank", 2)), int(frames.shape[0]) - 1)
+                n_base = int(frames.shape[0]) - n_bank
+                aux_rows = n_base
+                if _am.get("replace", True):
+                    bf, ba = bank_ds.sample(n_bank)
+                    frames = torch.cat([frames[:n_base], bf.to(dev)], dim=0)
+                    act = torch.cat([act[:n_base], ba.to(dev)], dim=0)
             # horizontal mirror augmentation: flip frames and swap LEFT/RIGHT
             # bits in the raw masks before any conditioning path is built
             mirror_p = float(tn.get("mirror_p", 0.0))
@@ -642,6 +663,9 @@ def train(cfg, resume=False, stop_at=None):
                     loss = loss + gw * 0.5 * (gx.abs().mean() + gy.abs().mean())
 
             # ---- multi-chunk generated-context stability training
+            _save_rows = (frames, ctx, act)
+            if aux_rows < int(frames.shape[0]):
+                frames, ctx, act = frames[:aux_rows], ctx[:aux_rows], act[:aux_rows]
             sched = tn.get("sched_sampling")
             if sched and extra >= T and step >= int(sched.get("start", 0)):
                 p_max = float(sched.get("p_max", 0.25))
@@ -698,6 +722,8 @@ def train(cfg, resume=False, stop_at=None):
                     depth_counts = locals().get("depth_counts", {})
                     depth_counts[depth] = depth_counts.get(depth, 0) + 1
 
+            if aux_rows < int(_save_rows[0].shape[0]):
+                frames, ctx, act = _save_rows
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
