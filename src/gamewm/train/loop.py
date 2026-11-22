@@ -205,9 +205,12 @@ def _save_sample_video(model, sample, cfg, out, step, dev):
          "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
         stdin=subprocess.PIPE,
     )
-    big = np.repeat(np.repeat(canvas, scale, axis=0), scale, axis=1)
-    for _ in range(len(truth)):
-        ff.stdin.write(big.tobytes())
+    # video: one distinct frame per generated step ([GT | pred]), repeated 3x
+    rows = [np.concatenate([truth[i], fgap, pred[i]], axis=1) for i in range(len(truth))]
+    for _ in range(3):
+        for r in rows:
+            big = np.repeat(np.repeat(r, scale, axis=0), scale, axis=1)
+            ff.stdin.write(big.tobytes())
     ff.stdin.close()
     ff.wait()
     png = np.repeat(np.repeat(canvas, 4, axis=0), 4, axis=1)
