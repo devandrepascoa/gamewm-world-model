@@ -324,6 +324,14 @@ eval every 2500, media every 1500, auto-commit + per-eval push on. Use it to get
 apples-to-apples short-horizon number against `l1_clean60k`; the 116-frame/depth-24 run remains
 the long-horizon candidate.
 
+### Win attempt from scratch (batch-16, clean-60k recipe)
+
+`configs/m5_win_b16_64f.yaml`: same 256x8x4 model and 64-frame/depth-11 recipe as
+`l1_clean60k`, but **batch 16** with lr scaled to 2.8e-4 for 45k steps (~2-2.5 h on M5;
+720k window samples vs the 3060's 480k at 60k x batch 8). Goal: match/beat the 3060 short-horizon
+numbers (val PSNR 24.8, quality render 27.2) plus its h20 16.56 with a fresh model. Timed run:
+eval every 2500, media 1500, auto-commit on, push only at the final step.
+
 ### Results branch (do this before launching / committing)
 
 Create the experiment branch first so every partial commit lands on it, never on `master`:
