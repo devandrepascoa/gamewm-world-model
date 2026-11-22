@@ -79,9 +79,11 @@ command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
   Large files: upload from the laptop with the rclone `r2:` remote (multipart, no 300 MiB cap),
   then share a **presigned link** (`rclone link r2:gamewm-mac/<key> --expire 168h`) sent in
   chat only — never commit presigned URLs.
-- R2 keys currently published (presigned links in chat only): `gamewm_mac_bundle.tar`
-  (~101 MB pilot bundle: 8 train + 4 test runs, engine bank, clip manifest) and
-  `gamewm_mac_ckpt30k.tar` (206 MB pinned 30k EMA). Full dataset `gamewm_mac_data.tar` on
-  request.
-- Mac results are committed by the user to branch `m5/<date>` (`results/` + `reports/`) and
-  synced back via R2 / rsync; the 1-hour capacity run is the primary deliverable.
+- **Single published key:** `gamewm_mac_kit.tar` (~297 MB: 20 train + 12 test validation-eligible
+  runs, required dataset metadata, engine bank, 5 s and 10 s Mac clip manifests). Its presigned
+  URL + sha256 are committed in `gamewm/docs/M5_PRO_PLAN.md` §2 (user-approved exception;
+  expires 2026-11-29, regenerate with `rclone link r2:gamewm-mac/gamewm_mac_kit.tar --expire 168h`).
+  **No checkpoint is shipped for the from-scratch Mac pilot.**
+- Mac results are committed by the user to branch `m5/<date>` (`results/` + `reports/`); the
+  run is a 1–3 h wall-clock pilot (day-long later), reported against G1 render / G2 action bank /
+  G3 stability with the 5 s floor, 10 s target, 30 s ideal horizon ladder.
