@@ -457,13 +457,6 @@ def train(cfg, resume=False, stop_at=None):
     )
 
     model = build_model(cfg).to(dev)
-    if bool(tn.get("compile", False)) and hasattr(torch, "compile"):
-        try:
-            model = torch.compile(model)
-            print("torch.compile enabled")
-        except Exception as exc:
-            print(f"torch.compile unavailable: {exc}")
-
     n_params = sum(p.numel() for p in model.parameters())
     print(f"model {n_params / 1e6:.2f}M params | windows {len(ds)} | steps {tn['steps']}")
 
