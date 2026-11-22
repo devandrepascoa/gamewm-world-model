@@ -112,39 +112,76 @@ def _atomic_write_csv_rows(path, rows):
         raise
 
 
+def _read_csv_rows_tolerant(path):
+    """Line-wise tolerant CSV read: bad lines become None instead of raising.
+
+    Handles an unterminated quoted final field (odd quote count) and csv module
+    errors by marking that line malformed. Valid quoted fields are parsed normally.
+    """
+    rows = []
+    text = path.read_text(errors="replace")
+    for line in text.splitlines():
+        if not line.strip():
+            rows.append([])
+            continue
+        if line.count('"') % 2 == 1:  # unterminated quoted field
+            rows.append(None)
+            continue
+        try:
+            rows.append(next(csv.reader([line])))
+        except csv.Error:
+            rows.append(None)
+    return rows
+
+
+# Known historical schemas per CSV basename (accepted in mixed files).
+_KNOWN_CSV_WIDTHS = {
+    "log.csv": {7, 10},        # legacy 7-col + upgraded aux/depth columns
+    "metrics.csv": {15, 24},   # legacy 15-col + migrated per-horizon/eval_steps
+    "test_metrics.csv": set(),
+}
+
+
 def _trim_csv_to_step(path, max_step):
     """Drop rows with step > max_step using an atomic rewrite (never truncate).
 
-    Robust to an interrupted append: a trailing record with the wrong field count
-    (e.g. a lone ``1000`` fragment from a half-written row, with or without a
-    trailing newline) is discarded before any step comparison. Interior malformed
-    or unparseable rows are dropped as well; complete rows <= max_step are kept.
+    Robust to interrupted appends and schema migration:
+    - accepts mixed legacy/upgraded row widths for known CSVs (and header width)
+    - drops trailing truncated records (wrong width, blank, unterminated quote)
+    - drops interior malformed rows defensively
+    - parses steps safely (nan/inf/''/non-numeric rows are dropped, never crash)
+    - removes a stale ``<name>.tmp`` left by a hard kill before os.replace
     """
     path = Path(path)
     if not path.exists():
         return
-    with path.open(newline="") as fh:
-        rows = list(csv.reader(fh))
-    if not rows:
+    stale_tmp = path.with_name(path.name + ".tmp")
+    if stale_tmp.exists():
+        try:
+            stale_tmp.unlink()
+        except OSError:
+            pass
+    rows = _read_csv_rows_tolerant(path)
+    if not rows or not rows[0]:
         return
     header = rows[0]
-    n_fields = len(header)
+    accepted = {len(header)} | _KNOWN_CSV_WIDTHS.get(path.name, set())
     data = rows[1:]
-    # drop trailing incomplete/blank records produced by an interrupted append
-    while data and len(data[-1]) != n_fields:
+    # drop trailing truncated/blank records from an interrupted append
+    while data and (data[-1] is None or len(data[-1]) not in accepted
+                    or not data[-1]):
         data.pop()
     keep = []
     for r in data:
-        if not r or len(r) != n_fields:
+        if not r or len(r) not in accepted:
             continue
         try:
             step = int(float(r[0]))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if step <= max_step:
             keep.append(r)
     _atomic_write_csv_rows(path, [header] + keep)
-
 
 def _periodic_test_due(step, end_step, test_every, will_eval):
     """Periodic test evaluations run on test_every multiples even off the eval grid."""

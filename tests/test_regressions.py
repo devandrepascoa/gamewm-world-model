@@ -499,3 +499,105 @@ def test_trim_is_idempotent(tmp_path):
     first = path.read_bytes()
     _trim_csv_to_step(path, 3000)
     assert path.read_bytes() == first
+
+
+LEGACY_LOG_HEADER = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb",
+                     "loss_ema"]
+NEW_LOG_HEADER = LEGACY_LOG_HEADER + ["aux_loss", "aux_n", "depth_max"]
+
+
+def _write_lines(path, lines):
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_trim_keeps_mixed_legacy_and_upgraded_rows(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "log.csv"
+    lines = [",".join(LEGACY_LOG_HEADER)]
+    for s0 in range(1000, 6000, 1000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 6))
+    for s0 in range(6000, 10000, 1000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 9))
+    _write_lines(path, lines)
+    _trim_csv_to_step(path, 9000)
+    rows = list(csv.reader(path.open()))
+    assert rows[0] == LEGACY_LOG_HEADER
+    assert [int(r[0]) for r in rows[1:]] == list(range(1000, 10000, 1000))
+    widths = {len(r) for r in rows[1:]}
+    assert widths == {7, 10}
+    assert rows[-1][0] == "9000"
+
+
+def test_trim_mixed_schema_boundary(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "log.csv"
+    lines = [",".join(LEGACY_LOG_HEADER)]
+    for s0 in range(1000, 6000, 1000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 6))
+    for s0 in range(6000, 10000, 1000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 9))
+    _write_lines(path, lines)
+    _trim_csv_to_step(path, 7000)
+    rows = list(csv.reader(path.open()))
+    assert [int(r[0]) for r in rows[1:]] == [1000, 2000, 3000, 4000, 5000, 6000, 7000]
+
+
+def test_trim_pure_new_schema(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "log.csv"
+    lines = [",".join(NEW_LOG_HEADER)]
+    for s0 in range(1000, 6000, 1000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 9))
+    _write_lines(path, lines)
+    _trim_csv_to_step(path, 5000)
+    rows = list(csv.reader(path.open()))
+    assert rows[0] == NEW_LOG_HEADER
+    assert [int(r[0]) for r in rows[1:]] == [1000, 2000, 3000, 4000, 5000]
+
+
+def test_trim_survives_unparseable_steps(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "log.csv"
+    lines = [",".join(LEGACY_LOG_HEADER),
+             ",".join(str(x) for x in [1000] + [0.5] * 6),
+             ",".join(str(x) for x in ["1e999"] + [0.5] * 6),
+             ",".join(str(x) for x in ["nan"] + [0.5] * 6),
+             ",".join([""] + ["0.5"] * 6),
+             ",".join(str(x) for x in ["abc"] + [0.5] * 6),
+             ",".join(str(x) for x in [2000] + [0.5] * 6)]
+    _write_lines(path, lines)
+    _trim_csv_to_step(path, 9000)  # must not raise
+    rows = list(csv.reader(path.open()))
+    assert [r[0] for r in rows[1:]] == ["1000", "2000"]
+
+
+def test_trim_drops_unterminated_quoted_tail(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "log.csv"
+    lines = [",".join(LEGACY_LOG_HEADER)]
+    for s0 in range(1000, 3000, 1000):
+        lines.append(",".join(str(x) for x in [s0] + [0.5] * 6))
+    path.write_text("\n".join(lines) + "\n3000,\"unterminated")
+    _trim_csv_to_step(path, 9000)
+    rows = list(csv.reader(path.open()))
+    assert [r[0] for r in rows[1:]] == ["1000", "2000"]
+    assert rows[0] == LEGACY_LOG_HEADER
+
+
+def test_trim_removes_stale_tmp(tmp_path):
+    import csv
+    from gamewm.train.loop import _trim_csv_to_step
+    path = tmp_path / "metrics.csv"
+    header = ["step", "v"]
+    _write_lines(path, [",".join(header)] + [f"{s0},1" for s0 in (1000, 2000)])
+    stale = path.with_name(path.name + ".tmp")
+    stale.write_text("garbage from a hard kill")
+    _trim_csv_to_step(path, 1000)
+    assert not stale.exists()
+    rows = list(csv.reader(path.open()))
+    assert [r[0] for r in rows[1:]] == ["1000"]
