@@ -27,6 +27,28 @@ from gamewm.platform import require_accelerator
 STATE_TOL = 4.0  # per-axis x/y tolerance; ground flag must match
 
 
+def _sha(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except Exception:
+        return None
+
+
+def pair_measurable(meta, probe):
+    """Both probe operands need valid tracks AND finite defined observables."""
+    if probe == "lr":
+        ok = (bool(meta.get("left_track")) and bool(meta.get("right_track"))
+              and np.isfinite(meta.get("left_model", np.nan))
+              and np.isfinite(meta.get("left_real", np.nan))
+              and np.isfinite(meta.get("right_model", np.nan))
+              and np.isfinite(meta.get("right_real", np.nan)))
+        return bool(ok)
+    ok = (bool(meta.get("jump_track")) and bool(meta.get("noop_track"))
+          and np.isfinite(meta.get("jump_delta_model", np.nan))
+          and np.isfinite(meta.get("jump_delta_real", np.nan)))
+    return bool(ok)
+
+
 def states_overlap(x, y, ground, train_xy, train_ground, tol=STATE_TOL):
     train_xy = np.asarray(train_xy, float)
     train_ground = np.asarray(train_ground, float)
@@ -92,11 +114,9 @@ def run_counterfactual(model, ctx, cfg, dev, steps, seeds=(1, 2, 3, 4), chunks=1
     """
     C, T = cfg["data"]["context"], cfg["data"]["target"]
     out = []
-    real_act = torch.cat([torch.full((1, T), int(MASKS["left"])),
-                          torch.full((1, T), int(MASKS["right"]))], dim=1)
-    swap_act = torch.cat([torch.full((1, T), int(MASKS["right"])),
-                          torch.full((1, T), int(MASKS["left"]))], dim=1)
-    zero_act = torch.zeros((1, 2 * T), dtype=torch.long)
+    real_act = torch.full((1, T), int(MASKS["left"]), dtype=torch.long)
+    swap_act = torch.full((1, T), int(MASKS["right"]), dtype=torch.long)
+    zero_act = torch.zeros((1, T), dtype=torch.long)
     for seed in seeds:
         g = torch.Generator(device="cpu").manual_seed(int(seed))
         eps = torch.randn(1, 3, T, 36, 48, generator=g).to(dev)
@@ -115,12 +135,12 @@ def run_counterfactual(model, ctx, cfg, dev, steps, seeds=(1, 2, 3, 4), chunks=1
                 with torch.no_grad():
                     outs[label] = sample_chunk(model, ctx_used, steps=int(steps),
                                                actions=act, eps=eps).float()
-            base = outs["real"][0].permute(1, 2, 3, 0)
+            base = outs["real"][0].detach().float().cpu().permute(1, 2, 3, 0)
             bframes = ((base.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).numpy()
             bshift = camera_shift(list(bframes))
             entry[name] = {}
             for label in ("swap_lr", "zero"):
-                a = outs[label][0].permute(1, 2, 3, 0)
+                a = outs[label][0].detach().float().cpu().permute(1, 2, 3, 0)
                 aframes = ((a.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).numpy()
                 mse = float(((base - a) ** 2).mean())
                 ashift = camera_shift(list(aframes))
@@ -130,6 +150,20 @@ def run_counterfactual(model, ctx, cfg, dev, steps, seeds=(1, 2, 3, 4), chunks=1
                     "bg_dy": float(ashift["total_dy"] - bshift["total_dy"])}
         out.append(entry)
     return out
+
+
+def _median_ci(rows, key_model, key_real, n_boot=1000, seed=0):
+    by_group = {}
+    for r in rows:
+        ratio, _ = _median_ratio([(r._meta.get(key_model), r._meta.get(key_real))])
+        if ratio > 0:
+            by_group.setdefault(r.group, []).append(ratio)
+    vals = np.array([np.mean(v) for v in by_group.values()], float) if by_group else np.array([])
+    if len(vals) == 0:
+        return [float("nan"), float("nan")]
+    rng = np.random.default_rng(seed)
+    boots = [rng.choice(vals, len(vals), replace=True).mean() for _ in range(n_boot)]
+    return [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))]
 
 
 def _median_ratio(pairs):
@@ -170,6 +204,20 @@ def main():
             data.update(extra)
         out.with_suffix(".json").write_text(json.dumps(data, indent=1))
         out.write_text("# Action gate v2\n\n- **UNEVALUATED**: " + reason + "\n")
+        try:
+            sha = _sha(args.bank)
+        except Exception:
+            sha = None
+        man = {"bank": args.bank, "bank_sha256": sha, "ckpt": args.ckpt,
+                "ckpt_sha256": _sha(args.ckpt), "steps": int(args.steps),
+                "noise_seed": 7919,
+                "cohort_groups": (extra or {}).get("cohort_groups", []),
+                "overlap_groups": (extra or {}).get("overlap_groups", []),
+                "audit": (extra or {}).get("audit", {}),
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "gate_status": "UNEVALUATED", "reason": reason}
+        Path(str(out.with_suffix(".json")) + ".manifest.json").write_text(
+            json.dumps(man, indent=1))
         print(reason)
 
     if args.train_bank is None and not args.allow_overlap:
@@ -276,25 +324,25 @@ def main():
             track["lr"]["n"] += 1
             meta_r["left_track"] = bool(model_obs["left"]["valid"])
             meta_r["right_track"] = bool(model_obs["right"]["valid"])
-            if not (meta_r["left_track"] and meta_r["right_track"]):
-                track["lr"]["fail"] += 1
             meta_r["left_model"] = model_obs["left"].get("world_dx")
             meta_r["left_real"] = obs.real["left"].get("world_dx")
             meta_r["right_model"] = model_obs["right"].get("world_dx")
             meta_r["right_real"] = obs.real["right"].get("world_dx")
+            if not pair_measurable(meta_r, "lr"):
+                track["lr"]["fail"] += 1
         if obs.eligible_jump:
             track["jump"]["n"] += 1
             meta_r["jump_track"] = bool(model_obs["jump"]["valid"])
             meta_r["noop_track"] = bool(model_obs["noop"]["valid"])
-            if not (meta_r["jump_track"] and meta_r["noop_track"]):
-                track["jump"]["fail"] += 1
-            else:
+            if meta_r["jump_track"] and meta_r["noop_track"]:
                 meta_r["jump_delta_model"] = float(
                     model_obs["jump"].get("peak_up_abs", float("nan"))
                     - model_obs["noop"].get("peak_up_abs", float("nan")))
                 meta_r["jump_delta_real"] = float(
                     obs.real["jump"].get("peak_up_abs", float("nan"))
                     - obs.real["noop"].get("peak_up_abs", float("nan")))
+            if not pair_measurable(meta_r, "jump"):
+                track["jump"]["fail"] += 1
         row._meta = meta_r
         rows.append(row)
         res["rows"].append({"id": obs.state_id, "group": obs.group,
@@ -304,10 +352,8 @@ def main():
     res["tracking"] = {k: dict(v) for k, v in track.items()}
     lr_entries = [r for r in rows if r.eligible_lr]
     jp_entries = [r for r in rows if r.eligible_jump]
-    lr_meas = [r for r in lr_entries
-               if r._meta.get("left_track") and r._meta.get("right_track")]
-    jp_meas = [r for r in jp_entries
-               if r._meta.get("jump_track") and r._meta.get("noop_track")]
+    lr_meas = [r for r in lr_entries if pair_measurable(r._meta, "lr")]
+    jp_meas = [r for r in jp_entries if pair_measurable(r._meta, "jump")]
     lr_meas_groups = sorted({r.group for r in lr_meas})
     jp_meas_groups = sorted({r.group for r in jp_meas})
     lr_acc = group_accuracy(rows, "lr")
@@ -343,9 +389,12 @@ def main():
                     "probes": {"left_right": {**lr_acc,
                                               "left_median_ratio": left_med,
                                               "right_median_ratio": right_med,
+                                              "left_ratio_ci": _median_ci(lr_meas, "left_model", "left_real"),
+                                              "right_ratio_ci": _median_ci(lr_meas, "right_model", "right_real"),
                                               "tracking_fail": track["lr"]["fail"]},
                                "jump_noop": {**jp_acc,
                                              "median_excursion_ratio": jump_med,
+                                             "median_ratio_ci": _median_ci(jp_meas, "jump_delta_model", "jump_delta_real"),
                                              "tracking_fail": track["jump"]["fail"]}}}
     res.update({"gate_status": decision["status"], "decision": decision,
                 "used_row_ids": [r.state_id for r in rows],
@@ -380,6 +429,8 @@ def main():
                 if k in p:
                     lines.append(f"  - {k}: {p[k]:.2f}")
         lines.append(f"- pass: {decision['pass']}")
+        if decision.get("reason"):
+            lines.append(f"- failing directions: {decision['reason']}")
     else:
         lines.append(f"- reason: {decision.get('reason', '')}")
     lines.append(f"- tracking: {json.dumps(res['tracking'])}")

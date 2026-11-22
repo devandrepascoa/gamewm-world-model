@@ -216,12 +216,9 @@ def player_metrics(frames, jump_window=JUMP_WINDOW, anchor=0):
         return out
     dy = wy_win[0] - wy_win
     k = int(np.argmax(dy))
-    if not apex_has_descent(dy, k):
-        # keep tracking valid; only jump-apex validity is false
-        out["valid"] = True
-        return out
+    # FINITE excursion is defined independently of apex/descent validity
     out["peak_up"] = float(max(0.0, dy[k]))
-    out["peak_up_abs"] = float(max(0.0, float(np.max(dy))))  # finite, apex-independent
+    out["peak_up_abs"] = float(max(0.0, float(np.max(dy))))
     out["peak_idx"] = int(lo + k)
     out["valid"] = True            # tracking validity only
     out["apex_ok"] = bool(apex_has_descent(dy, k))

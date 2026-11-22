@@ -846,7 +846,7 @@ def train(cfg, resume=False, stop_at=None):
                 n_base = int(frames.shape[0]) - n_bank
                 aux_rows = n_base
                 if _am.get("replace", True):
-                    bf, ba = bank_ds.sample(n_bank)
+                    bf, ba = bank_ds.sample_matched(n_bank)
                     bf, ba = bf.to(dev), ba.to(dev)
                     win = int(frames.shape[2])
                     if bf.shape[2] < win:

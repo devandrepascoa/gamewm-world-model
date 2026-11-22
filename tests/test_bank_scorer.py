@@ -1045,8 +1045,10 @@ def test_gate_v2_end_to_end_cohort_single_source(tmp_path, monkeypatch):
         rows = [agv.StateObs(state_id=i, group=int(groups[i]),
                              gt_dx_left=-150.0, gt_dx_right=150.0,
                              gt_jump=50.0, gt_noop=0.0, scale=0.15,
-                             real={"left": {"valid": True}, "right": {"valid": True},
-                                   "jump": {"valid": True}, "noop": {"valid": True}},
+                             real={"left": {"valid": True, "world_dx": -22.5},
+                                   "right": {"valid": True, "world_dx": 22.5},
+                                   "jump": {"valid": True, "peak_up_abs": 8.0},
+                                   "noop": {"valid": True, "peak_up_abs": 0.5}},
                              eligible_lr=True, eligible_jump=True,
                              lr_correct=True, jump_correct=True)
                 for i in range(n)]
@@ -1147,3 +1149,67 @@ def test_counterfactual_diagnostic_smoke(monkeypatch):
             for label in ("swap_lr", "zero"):
                 assert "rgb_mse" in entry[ctx_name][label]
                 assert "bg_dx" in entry[ctx_name][label]
+
+
+def test_peak_up_abs_finite_without_descent():
+    from gamewm.eval.action_observables import _jump_ok
+    # monotone ascent (no descent): finite excursion, but apex_ok False -> fail
+    cand = {"valid": True, "apex_ok": False, "peak_up_abs": 8.0,
+            "peak_up": 8.0, "peak_idx": 10}
+    noop = {"valid": True, "peak_up_abs": 0.5, "peak_up": 0.5, "peak_idx": 2}
+    assert _jump_ok(cand, noop, 50.0, 0.0, 0.15) is False
+    # NOOP amplitude check uses peak_up_abs: NaN noop never passes
+    noop_nan = {"valid": True, "peak_up_abs": float("nan"), "peak_up": 0.5,
+                "peak_idx": 2}
+    assert _jump_ok(cand, noop_nan, 50.0, 0.0, 0.15) is False
+
+
+def test_pair_measurable_requires_finite_defined_operands():
+    from gamewm.scripts.action_gate_v2 import pair_measurable
+    good = {"left_track": True, "right_track": True,
+            "left_model": -20.0, "left_real": -25.0,
+            "right_model": 20.0, "right_real": 25.0}
+    assert pair_measurable(good, "lr") is True
+    bad = dict(good, right_real=float("nan"))
+    assert pair_measurable(bad, "lr") is False
+    jgood = {"jump_track": True, "noop_track": True,
+             "jump_delta_model": 6.0, "jump_delta_real": 8.0}
+    assert pair_measurable(jgood, "jump") is True
+    jbad = dict(jgood, jump_delta_model=float("nan"))
+    assert pair_measurable(jbad, "jump") is False
+
+
+def test_gate_early_return_writes_manifest(tmp_path):
+    import subprocess, sys as _sys, json
+    bank = _synthetic_bank(n_states=58)
+    p = _save(tmp_path, bank, "b.npz")
+    out = tmp_path / "gate.md"
+    stale = tmp_path / "gate.json.manifest.json"
+    stale.write_text('{"stale": true}')
+    subprocess.run([_sys.executable, "-m", "gamewm.scripts.action_gate_v2",
+                    "--bank", str(p), "--ckpt", "x.pt", "--out", str(out)],
+                   capture_output=True, text=True,
+                   env={**os.environ, "PYTHONPATH": str(SRC),
+                        "GAMEWM_ALLOW_CPU": "1"}, cwd=str(tmp_path))
+    man = json.loads(stale.read_text())
+    assert "stale" not in man
+    assert man.get("gate_status") == "UNEVALUATED"
+
+
+def test_counterfactual_real_sampler_path_cpu_toy_model():
+    import gamewm.scripts.action_gate_v2 as agv
+    class ToyModel:
+        target = 4
+        action_embed = False
+        in_ch = 3
+        def __call__(self, x, t, **kw):
+            return torch.zeros(x.shape[0], 3, self.target, 36, 48)
+    cfg = {"data": {"context": 16, "target": 4}}
+    ctx = torch.zeros(1, 3, 16, 36, 48)
+    res = agv.run_counterfactual(ToyModel(), ctx, cfg, torch.device("cpu"), 1)
+    assert len(res) == 4
+    for entry in res:
+        assert "gt_context" in entry and "generated_context" in entry
+        for cname in ("gt_context", "generated_context"):
+            for label in ("swap_lr", "zero"):
+                assert "rgb_mse" in entry[cname][label]

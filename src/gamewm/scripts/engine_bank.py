@@ -385,7 +385,9 @@ def _write_unevaluated(args, res, reason):
     op = Path(args.out)
     op.parent.mkdir(parents=True, exist_ok=True)
     op.with_suffix(".json").write_text(json.dumps(res, indent=1))
-    lines = ["# Engine same-state control gate (cached bank)", "",
+    lines = ["# Engine same-state control gate (DEPRECATED / DIAGNOSTIC ONLY)", "",
+             "- accuracy-only output; NOT certification. Use "
+             "gamewm.scripts.action_gate_v2 for certified 50% floor results.", "",
              f"- ckpt `{args.ckpt}` | bank `{args.bank}`",
              "- **UNEVALUATED** - action control is NOT pass/fail for this checkpoint:",
              f"  {reason}", ""]
@@ -488,7 +490,9 @@ def score(args):
     op = Path(args.out)
     op.parent.mkdir(parents=True, exist_ok=True)
     op.with_suffix(".json").write_text(json.dumps(res, indent=1))
-    lines = ["# Engine same-state control gate (cached bank)", "",
+    lines = ["# Engine same-state control gate (DEPRECATED / DIAGNOSTIC ONLY)", "",
+             "- accuracy-only output; NOT certification. Use "
+             "gamewm.scripts.action_gate_v2 for certified 50% floor results.", "",
              f"- ckpt `{args.ckpt}` | bank `{args.bank}` (sha256 {bank_sha[:16]}...)",
              f"- positive control: **{pc['status']}** "
              f"(real LR {pc.get('lr_real_pass_rate', 0):.1%}, "
@@ -502,7 +506,8 @@ def score(args):
         for name, p in decision["probes"].items():
             lines.append(f"- {name}: **{p['accuracy']:.1%}** (95% CI "
                          f"{p['ci'][0]:.2f}-{p['ci'][1]:.2f}, groups {p['n_groups']})")
-        lines.append(f"- pass: {decision['pass']}")
+        lines.append(f"- diagnostic accuracy pass (NOT certification): "
+                     f"{decision['pass']}")
     op.with_suffix(".md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
