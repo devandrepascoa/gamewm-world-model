@@ -31,7 +31,7 @@ train:
   fp16: true
   grad_ckpt: false
   ema: 0.999
-  ckpt_every: 5000
+  ckpt_every: 1000
   log_every: 20
   eval_every: 1500
   eval_steps: 1
