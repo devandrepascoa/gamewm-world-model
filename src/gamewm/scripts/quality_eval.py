@@ -166,7 +166,7 @@ def grad_terms(pred, gt):
 
 def one_chunk_quality(model, ctx, gt, acts, cfg, dev, seed=9000):
     T = cfg["data"]["target"]
-    # fixed CPU-generated noise so CUDA and MPS runs receive identical draws
+    # fixed CPU-generated noise so CUDA runs receive identical draws
     g = torch.Generator(device="cpu").manual_seed(int(seed))
     b, c, _, h, w = ctx.shape
     eps = torch.randn(b, c, T, h, w, generator=g).to(dev)

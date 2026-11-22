@@ -65,78 +65,6 @@ def downsample(series, n=MAX_POINTS):
     return series[::step]
 
 
-def _macos_gpu_info():
-    """Read the root-owned JSON written by scripts/gpu_probe_macos.sh (macOS only).
-
-    Status: live / stale / missing / error.  Age comes from the sample timestamp
-    (falling back to file mtime); stale samples never surface a util value.
-    """
-    import os
-    import sys
-    if sys.platform != "darwin":
-        return None
-    path = os.environ.get("GAMEWM_GPU_JSON", "/var/run/gamewm/gpu.json")
-    out = {"source": "macos-probe", "mem_used": None, "mem_total": None, "temp": None,
-           "util": None, "status": "missing", "age": None}
-
-    def mtime_age():
-        try:
-            return round(time.time() - os.path.getmtime(path), 1)
-        except Exception:
-            return None
-
-    try:
-        raw = open(path).read()
-    except Exception:
-        age = mtime_age()
-        if age is None:
-            return out
-        out["age"] = age
-        out["status"] = "stale" if age > 6 else "missing"
-        return out
-    try:
-        data = json.loads(raw)
-    except Exception:
-        out["status"] = "error"
-        out["error"] = "bad json"
-        out["age"] = mtime_age()
-        return out
-    if not isinstance(data, dict):
-        out["status"] = "error"
-        out["error"] = "probe JSON is not an object"
-        out["age"] = mtime_age()
-        return out
-    ts = data.get("ts")
-    try:
-        age = round(time.time() - float(ts), 1)
-    except Exception:
-        age = mtime_age()
-    out["age"] = age
-    if data.get("error"):
-        out["status"] = "error"
-        out["error"] = str(data.get("error"))
-        return out
-    util = data.get("util")
-    if not isinstance(util, (int, float)) or not (0 <= float(util) <= 100):
-        out["status"] = "error"
-        out["error"] = "invalid sample"
-        return out
-    if age is not None and age <= 6:
-        out["util"] = int(round(float(util)))
-        out["status"] = "live"
-    else:
-        out["status"] = "stale"
-    out["gpu_mw"] = data.get("gpu_mw")
-    out["thermal"] = data.get("thermal")
-    rt = _runtime_stats()
-    if rt is not None:
-        out["mem_used"] = rt.get("mem_driver_mb") or rt.get("mem_used_mb")
-        try:
-            out["mem_total"] = round(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e6)
-        except Exception:
-            out["mem_total"] = None
-    return out
-
 
 def _runtime_stats():
     """Newest data/ckpt/*/runtime.json written by the trainer (memory/step stats)."""
@@ -162,42 +90,22 @@ def _runtime_stats():
 
 
 def sys_mem_info():
-    """System RAM usage (MB) for macOS and Linux, plus macOS memory pressure when available."""
+    """System RAM usage (MB) from /proc/meminfo (Linux).
+
+    Returns {'used_mb', 'total_mb', 'pressure'} with pressure always None on Linux.
+    """
     import os
     import sys
     out = {"used_mb": None, "total_mb": None, "pressure": None}
     try:
-        if sys.platform == "darwin":
-            total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], timeout=2).decode().strip())
-            vm = subprocess.check_output(["vm_stat"], timeout=2).decode()
-            vals = {}
-            for line in vm.splitlines():
-                if ":" in line:
-                    key, val = line.split(":", 1)
-                    vals[key.strip()] = int(val.strip().rstrip(".")) if val.strip().rstrip(".").isdigit() else 0
-            page = int(vals.get("page size of", 4096)) if vals.get("page size of") else 4096
-            if page < 1000:
-                page = page * 4096 if page else 4096
-            used_pages = (vals.get("Pages active", 0) + vals.get("Pages wired down", 0)
-                          + vals.get("Pages occupied by compressor", 0))
-            out["total_mb"] = round(total / 1e6)
-            out["used_mb"] = round(used_pages * page / 1e6)
-            try:
-                pr = subprocess.check_output(["memory_pressure"], timeout=2).decode()
-                for line in pr.splitlines():
-                    if "System-wide memory free percentage" in line:
-                        out["pressure"] = line.split(":")[-1].strip()
-            except Exception:
-                pass
-        else:
-            info = {}
-            for line in open("/proc/meminfo"):
-                key, val = line.split(":", 1)
-                info[key.strip()] = int(val.strip().split()[0])
-            total = info.get("MemTotal", 0) / 1000
-            avail = info.get("MemAvailable", 0) / 1000
-            out["total_mb"] = round(total)
-            out["used_mb"] = round(max(0.0, total - avail))
+        info = {}
+        for line in open("/proc/meminfo"):
+            key, val = line.split(":", 1)
+            info[key.strip()] = int(val.strip().split()[0])
+        total = info.get("MemTotal", 0) / 1000
+        avail = info.get("MemAvailable", 0) / 1000
+        out["total_mb"] = round(total)
+        out["used_mb"] = round(max(0.0, total - avail))
     except Exception:
         return out
     return out
@@ -213,7 +121,9 @@ def gpu_info():
                 "temp": int(temp), "gpu_mw": None, "thermal": None,
                 "source": "nvidia-smi", "status": "live", "age": 0.0}
     except Exception:
-        return _macos_gpu_info()
+        return {"util": None, "mem_used": None, "mem_total": None, "temp": None,
+                "gpu_mw": None, "thermal": None, "source": "nvidia-smi",
+                "status": "missing", "age": None}
 
 
 def discover():
@@ -414,7 +324,7 @@ function refresh(){
       : '–';
     const g=d.gpu;
     window.__gpuSource=g?g.source:null;
-    document.getElementById('utilk').textContent=(g&&g.source==='macos-probe')?'GPU active residency':'GPU utilization';
+    document.getElementById('utilk').textContent='GPU utilization';
     document.getElementById('util').textContent=(g&&g.util!=null)?g.util+'%':'–';
     const memEl=document.getElementById('mem');
     if(g&&g.mem_used!=null){
@@ -422,13 +332,8 @@ function refresh(){
     } else { memEl.textContent='–'; }
     const tempEl=document.getElementById('temp');
     const tempK=document.getElementById('tempk');
-    if(g&&g.source==='macos-probe'){
-      tempK.textContent='thermal pressure';
-      tempEl.textContent=(g.thermal&&g.thermal!=='unknown')?g.thermal:'–';
-    } else {
-      tempK.textContent='gpu temp';
-      tempEl.textContent=(g&&g.temp!=null)?g.temp+'°C':'–';
-    }
+    tempK.textContent='gpu temp';
+    tempEl.textContent=(g&&g.temp!=null)?g.temp+'°C':'–';
     document.getElementById('probe').textContent=g?(g.status+(g.age!=null?' · '+g.age+'s':'')):'–';
   }).catch(e=>{document.getElementById('status').textContent='error: '+e;});
   setTimeout(refresh, 3000);
@@ -478,13 +383,13 @@ function drawAll(){
         (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR pooled (dB)');
   draw(document.getElementById('trainChart'), r.loss_series.map(p=>[p[0],Math.log(p[1]+1e-6)]), '#bc8cff', 'log(loss)');
   if(window.__gpuHist&&window.__gpuHist.length){
-    const gl=(window.__gpuSource==='macos-probe')?'GPU active residency % (history)':'GPU utilization % (history)';
+    const gl='GPU utilization % (history)';
     draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', gl, 0, 100);
   }
   drawMaybe(document.getElementById('gpuMemChart'), window.__gpuMemHist, '#58a6ff',
             'GPU mem MB (history)', 'waiting for GPU memory stats (trainer runtime.json)');
   drawMaybe(document.getElementById('gpuPwrChart'), window.__gpuPwrHist, '#d29922',
-            'GPU power mW (history)', 'waiting for GPU power (macOS probe)');
+            'GPU power mW (history)', 'waiting for GPU power samples');
   drawMaybe(document.getElementById('ramChart'), window.__ramHist, '#3fb950',
             'RAM used MB (history)', 'waiting for RAM stats');
   const rc=document.getElementById('rollChart').getContext('2d');

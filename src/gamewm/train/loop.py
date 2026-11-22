@@ -5,7 +5,6 @@ import json
 import math
 import os
 import random
-import shutil
 import subprocess
 import sys
 import time
@@ -24,126 +23,6 @@ from gamewm.diffusion.flow import (action_bits, corrupt, rollout, sample_chunk,
                                     target_actions)
 from gamewm.models.dit import DiT
 from gamewm.platform import describe, get_device, require_accelerator
-
-
-def _git(repo, *args, timeout=60):
-    return subprocess.run(["git", "-C", str(repo)] + list(args),
-                          capture_output=True, text=True, timeout=timeout)
-
-
-def _auto_commit_init(cfg):
-    """Prepare an experiment branch for automatic result commits (macOS only)."""
-    if sys.platform != "darwin" and os.environ.get("GAMEWM_AUTOCOMMIT_TEST") != "1":
-        print("auto-commit is macOS-only; disabled on this platform")
-        return {}
-    try:
-        repo = Path(__file__).resolve().parents[3]
-        if _git(repo, "rev-parse", "--git-dir").returncode != 0:
-            print("auto-commit disabled: not a git repository")
-            return {}
-        branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        if not branch.startswith("m5/"):
-            base = "m5/" + time.strftime("%Y%m%d")
-            want = base
-            n = 1
-            while _git(repo, "rev-parse", "--verify", want).returncode == 0:
-                n += 1
-                want = f"{base}-{n}"
-            r = _git(repo, "checkout", "-b", want)
-            if r.returncode != 0:
-                print(f"auto-commit disabled: cannot create {want}: {r.stderr.strip()[:200]}")
-                return {}
-            branch = want
-        elif not branch.startswith("m5/"):
-            print(f"auto-commit disabled: current branch {branch} is not an m5/* experiment branch")
-            return {}
-        sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        push = bool(cfg["train"].get("auto_commit_push", False))
-        push_every = bool(cfg["train"].get("auto_commit_push_every", False))
-        print(f"auto-commit enabled on {branch} (source {sha[:8]}, "
-              f"push_at_end={push}, push_every={push_every})")
-        return {"branch": branch, "source_sha": sha, "push": push,
-                "push_every": push_every, "last_step": None}
-    except Exception as exc:
-        print(f"auto-commit disabled: {exc}")
-        return {}
-
-
-def _auto_commit_results(out, cfg, step, state, final=False):
-    """Commit only this run's allowlisted artifacts; never raises into training."""
-    if not state:
-        return
-    try:
-        if state.get("last_step") == step and not final:
-            return
-        if final and state.get("final_done"):
-            return
-        repo = Path(__file__).resolve().parents[3]
-        branch_now = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        if branch_now != state.get("branch"):
-            print(f"auto-commit skipped: branch changed to {branch_now} "
-                  f"(expected {state.get('branch')})")
-            return
-        out = Path(out)
-        run = out.name
-        res = repo / "results" / run
-        res.mkdir(parents=True, exist_ok=True)
-        for name in ("metrics.csv", "log.csv", "config.yaml", "runtime.json"):
-            src = out / name
-            if src.exists():
-                shutil.copy2(src, res / name)
-        (res / "source_sha.txt").write_text(state["source_sha"] + "\n")
-        (res / "env.txt").write_text(
-            f"python {sys.version.split()[0]}\ntorch {torch.__version__}\n")
-        (res / "checkpoint_step.txt").write_text(f"step {step}\n")
-        artifacts = ("metrics.csv", "log.csv", "config.yaml", "runtime.json",
-                     "source_sha.txt", "env.txt", "checkpoint_step.txt")
-        paths = [f"results/{run}/{name}" for name in artifacts if (res / name).exists()]
-        if final:
-            tag = run.replace("l1_", "")
-            report_names = (
-                f"quality_{tag}.json", f"quality_{tag}.md",
-                f"engine_{tag}.json", f"engine_{tag}.md",
-                f"rollout_{tag}_val15.json", f"rollout_{tag}_10s.json",
-                f"rollout_{tag}_30s.json",
-            )
-            for name in report_names:
-                if (repo / "reports" / name).is_file():
-                    paths.append(f"reports/{name}")
-        add_rc = 0
-        for path in paths:
-            r = _git(repo, "add", "--", path)
-            add_rc = add_rc or r.returncode
-        if add_rc != 0:
-            print(f"auto-commit skipped ({run} step {step}): git add failed")
-            return
-        r = _git(repo, "commit", "--only", "-m",
-                 f"auto: {run} step {step}", "--", *paths, timeout=180)
-        if r.returncode != 0:
-            print(f"auto-commit skipped ({run} step {step}): {r.stderr.strip()[:200]}")
-            return
-        if final:
-            state["final_done"] = True
-        else:
-            state["last_step"] = step
-        status = "committed locally"
-        want_push = bool(state.get("push")) and (final or bool(state.get("push_every")))
-        if want_push:
-            pushed_ok = False
-            try:
-                P = _git(repo, "push", "-u", "origin", state["branch"], timeout=240)
-                pushed_ok = P.returncode == 0
-            except subprocess.TimeoutExpired:
-                pushed_ok = False
-            if pushed_ok:
-                if final:
-                    state["pushed"] = True
-                status = "committed + pushed"
-            else:
-                status = "committed locally, push pending"
-        print(f"auto-commit: {run} step {step} {status} on {state['branch']}")
-    except Exception as exc:
-        print(f"auto-commit skipped: {exc}")
 
 
 class EMA:
@@ -626,7 +505,6 @@ def train(cfg, resume=False, stop_at=None):
     end_step = int(stop_at) if stop_at else int(tn["steps"])
     dev = require_accelerator("train")
     print(f"device: {describe(dev)}")
-    auto_state = _auto_commit_init(cfg) if tn.get("auto_commit", False) else {}
     out = Path(tn["out"])
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
@@ -1016,10 +894,7 @@ def train(cfg, resume=False, stop_at=None):
                 f.flush()
                 try:
                     stats = {"step": step, "ts": time.time(), "s_per_step": round(dt, 4)}
-                    if dev.type == "mps":
-                        stats["mem_used_mb"] = round(torch.mps.current_allocated_memory() / 1e6, 1)
-                        stats["mem_driver_mb"] = round(torch.mps.driver_allocated_memory() / 1e6, 1)
-                    elif dev.type == "cuda":
+                    if dev.type == "cuda":
                         stats["mem_used_mb"] = round(torch.cuda.memory_allocated() / 1e6, 1)
                         stats["mem_reserved_mb"] = round(torch.cuda.memory_reserved() / 1e6, 1)
                     tmp_s = out / "runtime.json.tmp"
@@ -1093,8 +968,6 @@ def train(cfg, resume=False, stop_at=None):
                                 "best_psnr": float(vpsnr)}, _bt)
                     os.replace(_bt, out / "best.pt")
                     print(f"  new best val PSNR {best_psnr:.2f} dB")
-                if auto_state and step < end_step:
-                    _auto_commit_results(out, cfg, step, auto_state)
 
             # periodic test row is written (and fsynced) BEFORE any
             # checkpoint/last.pt save at this step, so an interrupt here
@@ -1128,8 +1001,6 @@ def train(cfg, resume=False, stop_at=None):
                 break
 
     _save(out / "final.pt", model, ema, opt, scaler, step, cfg)
-    if auto_state:
-        _auto_commit_results(out, cfg, step, auto_state, final=True)
     torch.save({"ema": ema.state_dict(), "step": step, "cfg": cfg}, out / "ema.pt")
     f.close()
     fm.close()

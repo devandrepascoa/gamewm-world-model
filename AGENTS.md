@@ -27,8 +27,7 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
   - bucket `gamewm-mac`, account `4c52a530606031af4f6ca06e32ca1ec5`, endpoint
     `https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com`
   - **bucket is private** (public dev URL disabled): share large files with **presigned URLs**
-    (`rclone link r2:<bucket>/<key> --expire 168h`). Default: chat only. User-approved exception:
-    the Mac kit URL + sha256 ARE committed in `gamewm/docs/M5_PRO_PLAN.md` (with expiry note).
+    (`rclone link r2:<bucket>/<key> --expire 168h`). Default: chat only.
   - on the laptop this is also wired as rclone remote **`r2:`** (config `~/.config/rclone/rclone.conf`)
   - **wrangler limitations**: `wrangler r2 object put` refuses files > 300 MiB → for larger
     files use **rclone against the S3 API** (multipart): `rclone copy <file> r2:<bucket>/ --s3-chunk-size 64M --s3-upload-concurrency 8 --transfers 2 --stats 20s --stats-one-line -v`
@@ -39,7 +38,7 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
 - Secrets live only in `~/.config/cloudflare/*.env` (server) and mirrored to the laptop
   `~/.config/cloudflare/` / rclone config. Never commit them, never echo values.
 - Use `set -a; . ~/.config/cloudflare/r2.env; set +a` (or `tokens.env`) to load.
-- S3 keys were provided by the user on 2026-11-22 for the `gamewm-mac` transfer; rotate if leaked.
+- S3 keys were provided by the user on 2026-11-22; rotate if leaked.
 
 ## Useful file links
 
@@ -47,7 +46,7 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
 - Cloudflare API tokens: `~/.config/cloudflare/tokens.env`
 - rclone config (laptop): `~/.config/rclone/rclone.conf` (remote `r2`)
 - gamewm repo (laptop): `~/Documents/deepseek-harness/default-workspace/gamewm`
-- M5 Pro plan: `gamewm/docs/M5_PRO_PLAN.md`; status: `gamewm/docs/STATUS.md`
+- Status ledger: `gamewm/docs/STATUS.md`
 - Codex review session (same session for all reviews): `01a200a8-009d-7280-a9ed-dbb5baf3858b`
 
 ## Goals (binding)
@@ -101,22 +100,3 @@ command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
 3. Long-running work: detached (`setsid nohup`) on the laptop; report logs/paths, never block.
 4. Never expose public quick tunnels; use named Cloudflare tunnels / R2 for transfers.
 
-## Mac (M5 Pro) offline pilot — manual, no remote access
-
-- User's work machine: **MacBook Pro M5 Pro, 48 GB unified memory**, macOS + PyTorch **MPS**.
-  It is **not reachable** by the agent; the user runs commands manually and pushes results.
-- Repo clone on the Mac: `~/IdeaProjects/gamewm-world-model` (private GitHub repo).
-- Plan + runbook (codex-approved): `gamewm/docs/M5_PRO_PLAN.md`.
-  GPU-only policy applies: `python -c "import gamewm.platform as p; print(p.get_device())"` must print `mps`.
-- **Data transfer Mac ⇄ cloud:** use R2 bucket `gamewm-mac` (S3 creds above).
-  Large files: upload from the laptop with the rclone `r2:` remote (multipart, no 300 MiB cap),
-  then share a **presigned link** (`rclone link r2:gamewm-mac/<key> --expire 168h`). Default is
-  chat only; the committed Mac-kit URL below is the user-approved exception.
-- **Single published key:** `gamewm_mac_kit.tar` (~297 MB: 20 train + 12 test validation-eligible
-  runs, required dataset metadata, engine bank, 5 s and 10 s Mac clip manifests). Its presigned
-  URL + sha256 are committed in `gamewm/docs/M5_PRO_PLAN.md` §2 (user-approved exception;
-  expires 2026-11-29, regenerate with `rclone link r2:gamewm-mac/gamewm_mac_kit.tar --expire 168h`).
-  **No checkpoint is shipped for the from-scratch Mac pilot.**
-- Mac results are committed by the user to branch `m5/<date>` (`results/` + `reports/`); the
-  run is a 1–3 h wall-clock pilot (day-long later), reported against G1 render / G2 action bank /
-  G3 stability with the 5 s floor, 10 s target, 30 s ideal horizon ladder.
