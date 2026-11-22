@@ -79,6 +79,16 @@ curl -fL "<presigned-url-for-gamewm_mac_bundle.tar>" -o gamewm_mac_bundle.tar
 tar -xf gamewm_mac_bundle.tar          # data/ + reports/
 ```
 
+**The checkpoint is optional.** The capacity/patch configs train **from scratch** (an
+architecture change cannot load the 256-wide EMA anyway), so you do **not** need
+`gamewm_mac_ckpt30k.tar` for the 1-hour pilot. It is only useful later for a warm-start
+baseline or a realistic validation smoke test:
+```bash
+# OPTIONAL — skip for the from-scratch pilot
+curl -fL "<presigned-url-for-gamewm_mac_ckpt30k.tar>" -o gamewm_mac_ckpt30k.tar
+tar -xf gamewm_mac_ckpt30k.tar         # data/ckpt/l1_clean60k_keep30k/
+```
+
 Because the bundle is a subset, treat Mac training/validation as a **plumbing + throughput +
 capacity signal**, not a quality claim; the 3060 runs remain the source of truth.
 
@@ -151,18 +161,26 @@ Round the step count **down to a multiple of four** and set
 Do this **once** on the copied pin, on the Mac, before starting the timed run:
 
 ```bash
-cd ~/gamewm && source .venv/bin/activate
-brew install ffmpeg lfs 2>/dev/null || true
-# cache LPIPS weights while online (evaluator now raises on non-finite LPIPS)
+cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
+brew install ffmpeg 2>/dev/null || true
+# cache LPIPS weights while online (evaluator raises on non-finite LPIPS)
 python -c "import lpips; lpips.LPIPS(net='alex', verbose=False); print('lpips cached')"
 
-# one real validation pass on the pinned 30k EMA (a few minutes)
-python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt \
-  --chunks 5 --limit 2 --out reports/m5_smoke_quality.json
-python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz \
-  --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --out reports/m5_smoke_engine.md
-python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt \
-  --split val --chunks 3 --clips-file reports/clips_val_15.json --out reports/m5_smoke_rollout.json
+# MPS smoke: random-init model is enough for the throughput/eval plumbing
+python -m gamewm.scripts.bench_infer --batch 1
+python -m gamewm.scripts.bench_infer --batch 8
+# a 50-step training smoke on the real config (random init, tiny budget)
+python - <<'PY'
+import yaml
+c = yaml.safe_load(open("configs/m5_capacity_384.yaml"))
+c["train"]["steps"] = 50
+c["train"]["sched_sampling"]["start"] = 0
+c["train"]["sched_sampling"]["ramp_steps"] = 10
+c["train"]["out"] = "/tmp/m5_smoke"
+c["data"]["workers"] = 0
+yaml.safe_dump(c, open("/tmp/m5_smoke.yaml", "w"), sort_keys=False)
+PY
+python -m gamewm.train --config /tmp/m5_smoke.yaml --steps 50 --eval-every 50 --ckpt-every 50 --workers 0
 ```
 
 The frozen manifest uses portable path resolution (absolute Linux paths are rebased onto the
