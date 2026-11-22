@@ -10,7 +10,7 @@ data:
   test_limit: 32
   val_limit: 64
   valid: data/supertux_l1_48/valid
-  window_extra: 44
+  window_extra: 96
   workers: 2
 model:
   action_embed: true
@@ -57,7 +57,7 @@ train:
     weight: 0.5
     control: gen
     start: 2500
-    max_prev_chunks: 11
+    max_prev_chunks: 24
   seed: 0
   steps: 8000
   t1_frac: 0.25
