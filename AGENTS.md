@@ -71,8 +71,9 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
   Large files: upload from the laptop with the rclone `r2:` remote (multipart, no 300 MiB cap),
   then share a **presigned link** (`rclone link r2:gamewm-mac/<key> --expire 168h`) sent in
   chat only — never commit presigned URLs.
-- Dataset tarball object key: `gamewm_mac_data.tar` (data/supertux_l1_48 + engine_bank +
-  reports/clips_val_15.json, extracted at repo root). 30k EMA checkpoint key:
-  `gamewm_mac_ckpt30k.tar` (published once the clean 60k run reaches 30k).
+- R2 keys currently published (presigned links in chat only): `gamewm_mac_bundle.tar`
+  (~101 MB pilot bundle: 8 train + 4 test runs, engine bank, clip manifest) and
+  `gamewm_mac_ckpt30k.tar` (206 MB pinned 30k EMA). Full dataset `gamewm_mac_data.tar` on
+  request.
 - Mac results are committed by the user to branch `m5/<date>` (`results/` + `reports/`) and
   synced back via R2 / rsync; the 1-hour capacity run is the primary deliverable.
