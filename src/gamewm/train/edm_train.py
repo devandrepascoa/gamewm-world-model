@@ -190,7 +190,7 @@ def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/
     import numpy as np
     try:
         from gamewm.models.edm_unet import EDMUNet
-        from gamewm.scripts.edm_probe import to_model, roll, bg_shift, tux_template, track, sample_frame
+        from gamewm.scripts.edm_probe import to_model, roll, bg_shift, tux_template, track, sample_frame, pad_t
         em = EDMUNet(resolution=(PAD_H, 48), context=4).to(dev)
         em.load_state_dict({k: v for k, v in ema.items()})
         em.eval()
