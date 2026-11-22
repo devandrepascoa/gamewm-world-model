@@ -6,8 +6,10 @@ real native dataset via ``GAMEWM_ROOT`` and are skipped when it is unavailable.
 import csv
 import json
 import os
+import shutil
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 import torch
@@ -203,3 +205,145 @@ def test_probe_mode_prints_throughput_without_checkpoints(tmp_path, monkeypatch)
     # probe forces ordinary-only updates
     rows = list(csv.DictReader(open(Path(out) / "log.csv")))
     assert {r["branch"] for r in rows} == {"ordinary"}
+
+
+# ------------------------------------------------------------------ media artifacts (start policy)
+_MEDIA_H = 8   # short horizon keeps the regression test fast (48 frames = 3 s in production)
+MEDIA_DATA_SUBDIR = Path("data") / "supertux_l1_96_16"
+
+
+def _synthetic_media_root(tmp_path):
+    """Tiny 3-run native96-shaped test split: per-frame constant colours + sequential actions."""
+    root = tmp_path / "synthetic_root"
+    base = root / MEDIA_DATA_SUBDIR
+    runs = {"a_run": 120, "b_run": 40, "c_run": 60}
+    for name, n in runs.items():
+        for sub in ("shards", "actions", "mixed"):
+            (base / sub / "test").mkdir(parents=True, exist_ok=True)
+        frames = np.empty((n, 64, 96, 3), np.uint8)
+        for i in range(n):
+            frames[i] = np.uint8((7 * i + 3) % 256)      # constant colour per frame index
+        actions = (np.arange(n) % 12).astype(np.uint8)
+        mixed = np.zeros(n, bool)
+        mixed[2] = True                                  # inside the s0=1 window of every run
+        mixed[30] = True
+        np.save(base / "shards" / "test" / f"{name}.npy", frames)
+        np.save(base / "actions" / "test" / f"{name}.npy", actions)
+        np.save(base / "mixed" / "test" / f"{name}.npy", mixed)
+    (base / "manifest.json").write_text(json.dumps(
+        {"levels": [{"name": name, "split": "test", "frames": n} for name, n in runs.items()]}))
+    return root
+
+
+def _media_cfg(root, **kw):
+    cfg = TrainConfig(data_root=str(root), media_horizon=_MEDIA_H, media_contexts=2)
+    for k, v in kw.items():
+        setattr(cfg, k, v)
+    return cfg
+
+
+def _stub_sampler(monkeypatch, calls):
+    """Record the (obs, act, noise_seed) each rollout step sends to the adapter."""
+    def fake_sample(model, sampler, obs, act, noise_seed=None):
+        calls.append({"act": act.detach().cpu().numpy().copy(), "noise_seed": noise_seed,
+                      "obs": obs.detach().cpu().numpy().copy()})
+        return obs[:, -1].clone()                        # deterministic "next frame"
+    monkeypatch.setattr(edm96_train.edm96, "sample_next_frame", fake_sample)
+
+
+def _require_ffmpeg():
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is required to write the media videos")
+
+
+def test_write_media_starts_at_run_start_with_aligned_slots(tmp_path, monkeypatch):
+    _require_ffmpeg()
+    root = _synthetic_media_root(tmp_path)
+    calls = []
+    _stub_sampler(monkeypatch, calls)
+    out = tmp_path / "run"
+    edm96_train.write_media(torch.nn.Identity(), None, None, out, 500,
+                            torch.device("cpu"), _media_cfg(root))
+    man = json.loads((out / "samples" / "media_manifest.json").read_text())
+    assert [c["name"] for c in man["contexts"]] == ["a_run", "b_run"]   # sorted, first eligible
+    assert [c["s0"] for c in man["contexts"]] == [1, 1]                 # start of the run
+    first = man["contexts"][0]
+    assert first["frame_range"] == [1, 4 + _MEDIA_H]
+    assert first["slot_range"] == [0, _MEDIA_H + 3]   # a[s0-1 .. s0+H+2]
+    assert first["mixed_slots"] == 1                                    # mixed[2] only
+    assert man["policy"]["start_mode"] == "start" and man["policy"]["mixed"] == "allow"
+    # exact in-range guard (frames f[s0..s0+3+H], slots a[s0-1..s0+H+2])
+    assert edm96_train._media_bounds_ok(1, _MEDIA_H, 5 + _MEDIA_H, 4 + _MEDIA_H)
+    assert not edm96_train._media_bounds_ok(1, _MEDIA_H, 4 + _MEDIA_H, 4 + _MEDIA_H)
+    # five-slot alignment: step j must send a[s0-1+j .. s0+3+j] (context slots + outgoing
+    # action). The old bug sent a[s0-5+j .. s0-1+j], i.e. four frames too early.
+    for ctx, entry in enumerate(man["contexts"]):
+        ac = np.load(root / MEDIA_DATA_SUBDIR / "actions" / "test" / f"{entry['name']}.npy")
+        s0 = entry["s0"]
+        for j in range(_MEDIA_H):
+            call = calls[ctx * _MEDIA_H + j]
+            np.testing.assert_array_equal(
+                call["act"][0], ac[s0 - 1 + j:s0 + 4 + j].astype(np.int64))
+            assert call["noise_seed"] == 90000 + 500 + j + 17 * ctx
+    # GT tiles are pixel-exact capture frames and generated frame j maps to frames[s0+4+j]
+    grid = cv2.imread(str(out / "samples" / "step0000500_ctx0_3s_grid.png"))[:, :, ::-1]
+    frames = np.load(root / MEDIA_DATA_SUBDIR / "shards" / "test" / "a_run.npy")
+    idxs = [0, _MEDIA_H // 3, 2 * _MEDIA_H // 3, _MEDIA_H - 1]
+
+    def _gt_tile(k):
+        return grid[k * 128:(k + 1) * 128:2, 0:192:2]   # 4 GT|MODEL rows, 2x nearest
+
+    for row, i in enumerate(idxs):
+        np.testing.assert_array_equal(_gt_tile(row), frames[1 + 4 + i])
+    # generated frame 0 is compared to GT frames[s0+4]; the context itself starts at frames[s0]
+    np.testing.assert_array_equal(_gt_tile(0), frames[1 + 4])
+    assert not np.array_equal(_gt_tile(0), frames[1 + 5])              # ... not the next frame
+    obs0 = edm96.to_uint8(torch.from_numpy(calls[0]["obs"][0, 0])).permute(1, 2, 0).numpy()
+    assert np.abs(obs0.astype(int) - frames[1].astype(int)).max() <= 1   # dataset frame at s0
+    for suffix in ("compare_step0000500_ctx0_3s.mp4", "long_0000500_ctx0_3s.mp4",
+                   "compare_step0000500_ctx1_3s.mp4", "long_0000500_ctx1_3s.mp4"):
+        assert (out / "samples" / suffix).stat().st_size > 0, suffix
+
+
+def test_write_media_contexts_are_checkpoint_independent(tmp_path, monkeypatch):
+    _require_ffmpeg()
+    root = _synthetic_media_root(tmp_path)
+    calls = []
+    _stub_sampler(monkeypatch, calls)
+    seen = []
+    for step in (500, 1500):
+        out = tmp_path / f"run{step}"
+        edm96_train.write_media(torch.nn.Identity(), None, None, out, step,
+                                torch.device("cpu"), _media_cfg(root))
+        man = json.loads((out / "samples" / "media_manifest.json").read_text())
+        seen.append([(c["name"], c["s0"], c["mixed_slots"], c["frame_range"], c["slot_range"])
+                     for c in man["contexts"]])
+        assert (out / "samples" / f"compare_step{step:07d}_ctx0_3s.mp4").is_file()
+    # same runs + frames + GT actions for both "checkpoints"
+    assert seen[0] == seen[1]
+    for a, b in zip(calls[:_MEDIA_H], calls[2 * _MEDIA_H:3 * _MEDIA_H]):
+        np.testing.assert_array_equal(a["act"], b["act"])
+        assert a["noise_seed"] != b["noise_seed"]         # only the sampler noise moves with step
+
+
+def test_write_media_strict_and_random_modes(tmp_path, monkeypatch):
+    _require_ffmpeg()
+    root = _synthetic_media_root(tmp_path)
+    calls = []
+    _stub_sampler(monkeypatch, calls)
+    out = tmp_path / "strict"
+    edm96_train.write_media(torch.nn.Identity(), None, None, out, 500, torch.device("cpu"),
+                            _media_cfg(root, media_contexts=1, media_mixed="require-unmixed"))
+    strict = json.loads((out / "samples" / "media_manifest.json").read_text())["contexts"][0]
+    # mixed[2] sits inside the window until s0-1 > 2 -> lowest unmixed start is s0 = 4
+    assert strict["s0"] == 4 and strict["mixed_slots"] == 0
+    # random mode is fixed-seed: identical clip/start at different steps (still comparable)
+    picks = []
+    for step in (500, 1500):
+        out = tmp_path / f"rand{step}"
+        edm96_train.write_media(torch.nn.Identity(), None, None, out, step, torch.device("cpu"),
+                                _media_cfg(root, media_contexts=1, media_start_mode="random"))
+        ctx = json.loads((out / "samples" / "media_manifest.json").read_text())["contexts"][0]
+        picks.append((ctx["name"], ctx["s0"]))
+        assert ctx["s0"] >= 1
+    assert picks[0] == picks[1]

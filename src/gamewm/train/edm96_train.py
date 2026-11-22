@@ -90,6 +90,8 @@ class TrainConfig:
     media_every: int = 500
     media_horizon: int = 48
     media_contexts: int = 2
+    media_start_mode: str = "start"   # start | random (debug): media clip start policy
+    media_mixed: str = "allow"        # allow | require-unmixed: mixed action-slot filter
     val_every: int = 5000
     eval_batch: int = 8
     eval_seed: int = 7919
@@ -174,6 +176,11 @@ def config_doc(cfg: TrainConfig) -> dict:
             "ckpt_every": int(cfg.ckpt_every),
             "log_every": int(cfg.log_every),
             "val_every": int(cfg.val_every),
+            "media_every": int(cfg.media_every),
+            "media_horizon": int(cfg.media_horizon),
+            "media_contexts": int(cfg.media_contexts),
+            "media_start_mode": str(cfg.media_start_mode),
+            "media_mixed": str(cfg.media_mixed),
         },
         "seed": int(cfg.seed),
         "smoke": bool(cfg.smoke),
@@ -369,50 +376,142 @@ def _write_video(frames, path, fps=16):
     proc.wait()
 
 
-def write_media(model, sampler, test_ds, out, step, dev, cfg):
-    """GT-action 3 s rollouts + GT|model comparison + PNG grid into <out>/samples."""
-    _base = Path(cfg.data_root) if cfg.data_root else Path(os.environ.get("GAMEWM_ROOT", Path.cwd()))
-    root = _base / "data" / "supertux_l1_96_16"
-    was_training = model.training
-    model.eval()
-    rng = np.random.default_rng(424242 + int(step))
-    horizon = int(cfg.media_horizon)
+#: Fixed seed for ``--media-start-mode random`` (debug only): never seeded with ``step``, so even
+#: the debug windows are identical across checkpoints.
+MEDIA_RANDOM_SEED = 424242
+
+
+def _media_bounds_ok(s0, horizon, n_frames, n_acts):
+    """True when a rollout from ``s0`` only reads frames / action slots that exist.
+
+    Five-slot convention (``gamewm.models.edm96.sample_next_frame``): a rollout from context
+    frames ``f[s0 .. s0+3]`` takes the 5 slots ``a[s0-1 .. s0+3]`` -- the 4 slots that produced
+    the context plus the outgoing action ``a[s0+3]`` that produces ``f[s0+4]``. Step ``j`` reads
+    ``a[s0-1+j .. s0+3+j]``, so ``horizon`` steps need ``a[s0-1 .. s0+horizon+2]`` (horizon+4
+    slots) and frames ``f[s0 .. s0+3+horizon]`` (horizon+4 frames).
+    """
+    return (s0 >= 1
+            and s0 + 4 + horizon <= n_frames
+            and s0 + horizon + 3 <= n_acts)
+
+
+def choose_media_contexts(cfg, root, horizon):
+    """Deterministically pick the media clips: ``[{"name", "s0", ...}, ...]``.
+
+    The policy never depends on ``step``, so every checkpoint of a run rolls out the same frames
+    with the same GT actions and the videos stay comparable over time (only the sampler noise is
+    step-seeded). Test runs are considered in sorted name order and the first
+    ``cfg.media_contexts`` runs with a usable window are taken.
+
+    * ``media_start_mode="start"`` (default): the earliest in-range start, i.e. the beginning of
+      the run (``s0 == 1`` for any run at least ``horizon + 5`` frames long). Mixed (ambiguous)
+      action slots are tolerated by default: a 3 s rollout needs ``horizon + 4`` consecutive
+      slots, only ~80/109 test runs have such a block unmixed and the median first unmixed start
+      is ~200 frames, which would defeat start-of-run. The number of mixed slots inside the
+      chosen window is recorded as ``mixed_slots`` so the compromise is auditable.
+    * ``media_mixed="require-unmixed"``: optional strict fail-closed filter -- the lowest ``s0``
+      whose whole window is unmixed (the old rule).
+    * ``media_start_mode="random"`` (debug only): fixed-seed shuffle + fixed-seed draw among the
+      eligible starts, so it is still identical across checkpoints.
+    """
+    mode = str(getattr(cfg, "media_start_mode", "start") or "start")
+    mixed_mode = str(getattr(cfg, "media_mixed", "allow") or "allow")
+    if mode not in ("start", "random"):
+        raise SystemExit("media_start_mode must be 'start' or 'random', got %r" % (mode,))
+    if mixed_mode not in ("allow", "require-unmixed"):
+        raise SystemExit("media_mixed must be 'allow' or 'require-unmixed', got %r"
+                         % (mixed_mode,))
+    rng = np.random.default_rng(MEDIA_RANDOM_SEED)   # fixed: never seeded with ``step``
     man = json.loads((root / "manifest.json").read_text())
-    names = [e["name"] for e in man["levels"] if e["split"] == "test"]
-    rng.shuffle(names)
-    smp = Path(out) / "samples"
-    smp.mkdir(parents=True, exist_ok=True)
-    wrote = 0
+    names = sorted(e["name"] for e in man["levels"] if e["split"] == "test")
+    if mode == "random":
+        rng.shuffle(names)
+    picked = []
     for name in names:
-        if wrote >= int(cfg.media_contexts):
+        if len(picked) >= int(cfg.media_contexts):
             break
         try:
-            fr = np.load(root / "shards" / "test" / f"{name}.npy")
+            fr = np.load(root / "shards" / "test" / f"{name}.npy", mmap_mode="r")
             ac = np.load(root / "actions" / "test" / f"{name}.npy")
             mx = np.load(root / "mixed" / "test" / f"{name}.npy")
         except FileNotFoundError:
             continue
-        if len(fr) < horizon + 8 or len(ac) < horizon + 8:
-            continue
-        ok = [s0 for s0 in range(5, len(fr) - horizon - 2)
-              if not mx[s0 - 5:s0 + horizon + 1].any()]
+        n_frames, n_acts = int(len(fr)), int(len(ac))
+        if len(mx) != n_acts:
+            continue                                  # misaligned masks: fail closed
+        # Slot window read by the rollout is a[s0-1 .. s0+horizon+2] (horizon+4 slots).
+        ok = [s0 for s0 in range(1, n_frames)
+              if _media_bounds_ok(s0, horizon, n_frames, n_acts)
+              and (mixed_mode == "allow" or not mx[s0 - 1:s0 + horizon + 3].any())]
         if not ok:
             continue
-        s0 = int(rng.choice(ok))
+        s0 = int(ok[0]) if mode == "start" else int(ok[int(rng.integers(len(ok)))])
+        picked.append({
+            "name": name, "s0": s0, "horizon": int(horizon),
+            "frames": n_frames, "actions": n_acts,
+            "mixed_slots": int(mx[s0 - 1:s0 + horizon + 3].sum()),
+            "mixed_mode": mixed_mode,
+            "slot_range": [s0 - 1, s0 + horizon + 2],
+            "frame_range": [s0, s0 + 3 + horizon],
+        })
+    return picked
+
+
+def write_media(model, sampler, test_ds, out, step, dev, cfg):
+    """GT-action 3 s rollouts + GT|model comparison + PNG grid into ``<out>/samples``.
+
+    The clip/start policy is checkpoint-independent (:func:`choose_media_contexts`) so every
+    checkpoint rolls out the same frames with the same GT actions; the chosen contexts are
+    recorded in ``samples/media_manifest.json`` for audit. Only the sampler noise is step-seeded
+    (``90000 + step + j + 17 * ctx``), which keeps successive samples from looking frozen.
+    """
+    _base = Path(cfg.data_root) if cfg.data_root else Path(os.environ.get("GAMEWM_ROOT", Path.cwd()))
+    root = _base / "data" / "supertux_l1_96_16"
+    was_training = model.training
+    model.eval()
+    horizon = int(cfg.media_horizon)
+    contexts = choose_media_contexts(cfg, root, horizon)
+    smp = Path(out) / "samples"
+    smp.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "policy": {
+            "start_mode": str(cfg.media_start_mode),
+            "mixed": str(cfg.media_mixed),
+            "horizon": horizon,
+            "contexts": int(cfg.media_contexts),
+            "run_order": "sorted(test run names)",
+            "noise": {"base": 90000, "formula": "base + step + j + 17 * ctx"},
+        },
+        "step": int(step),
+        "contexts": [],
+    }
+    for ctx, sel in enumerate(contexts):
+        name, s0 = sel["name"], int(sel["s0"])
+        fr = np.load(root / "shards" / "test" / f"{name}.npy")
+        ac = np.load(root / "actions" / "test" / f"{name}.npy")
+        # Five-slot action alignment (gamewm.models.edm96.sample_next_frame): context
+        # obs = frames[s0:s0+4] (f[s0..s0+3]) was produced by a[s0-1..s0+2] and generating
+        # f[s0+4] takes the outgoing a[s0+3], so the adapter needs a[s0-1..s0+3] -- 5 slots.
+        # Step j therefore slices slots_all[j:j+5] out of a[s0-1 .. s0+horizon+2].
         frames = torch.from_numpy(np.ascontiguousarray(fr[s0:s0 + 4 + horizon]))
         frames = frames.float().permute(0, 3, 1, 2) / 127.5 - 1
-        slots_all = np.asarray(ac[s0 - 5:s0 + horizon], dtype=np.int64)
+        slots_all = np.asarray(ac[s0 - 1:s0 - 1 + horizon + 4], dtype=np.int64)
+        if slots_all.shape[0] != horizon + 4:
+            raise RuntimeError("media action slots misaligned for %s s0=%d: %s"
+                               % (name, s0, slots_all.shape))
         obs = frames[:4].unsqueeze(0).to(dev)
         gen = []
         for j in range(horizon):
             act = torch.from_numpy(np.ascontiguousarray(slots_all[j:j + 5]))[None].long().to(dev)
             nxt = edm96.sample_next_frame(model, sampler, obs, act,
-                                          noise_seed=90000 + int(step) + j + 17 * wrote)
+                                          noise_seed=90000 + int(step) + j + 17 * ctx)
             gen.append(nxt)
             obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)
         gen = torch.stack(gen, dim=1)
-        gt = frames[4:4 + horizon]
-        g = _rgb_frames(gt)
+        # Generated frame j is compared to GT frame frames[s0+4+j] (frame indexing unchanged by
+        # the slot fix). GT tiles are the original capture frames: no uint8 -> float -> uint8
+        # round trip, so the dashboard GT is pixel-exact.
+        g = [np.asarray(fr[s0 + 4 + j]) for j in range(horizon)]
         m = _rgb_frames(gen[0])
         comp = []
         for a, c in zip(g, m):
@@ -422,17 +521,25 @@ def write_media(model, sampler, test_ds, out, step, dev, cfg):
             cv2.putText(pair, "MODEL", (a.shape[1] + 2, 9), cv2.FONT_HERSHEY_SIMPLEX,
                         0.3, (255, 255, 255), 1)
             comp.append(pair)
-        _write_video(comp, smp / ("compare_step%07d_ctx%d_3s.mp4" % (step, wrote)))
-        _write_video(m, smp / ("long_%07d_ctx%d_3s.mp4" % (step, wrote)))
+        files = {
+            "compare": "compare_step%07d_ctx%d_3s.mp4" % (step, ctx),
+            "long": "long_%07d_ctx%d_3s.mp4" % (step, ctx),
+            "grid": "step%07d_ctx%d_3s_grid.png" % (step, ctx),
+        }
+        _write_video(comp, smp / files["compare"])
+        _write_video(m, smp / files["long"])
         idxs = [0, horizon // 3, 2 * horizon // 3, horizon - 1]
         grid = np.concatenate([np.concatenate([g[i], m[i]], axis=1) for i in idxs], axis=0)
         grid = cv2.resize(grid, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
-        cv2.imwrite(str(smp / ("step%07d_ctx%d_3s_grid.png" % (step, wrote))),
-                    cv2.cvtColor(grid, cv2.COLOR_RGB2BGR))
-        wrote += 1
-    if wrote:
+        cv2.imwrite(str(smp / files["grid"]), cv2.cvtColor(grid, cv2.COLOR_RGB2BGR))
+        manifest["contexts"].append(dict(sel, ctx=ctx, files=files))
+        print("[edm96] media ctx%d run=%s s0=%d frames=%d mixed_slots=%d slot_range=%d..%d"
+              % (ctx, name, s0, sel["frames"], sel["mixed_slots"],
+                 sel["slot_range"][0], sel["slot_range"][1]), flush=True)
+    (smp / "media_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    if contexts:
         print("[edm96] media step %d -> %s (%d contexts, %d frames)"
-              % (step, smp, wrote, horizon), flush=True)
+              % (step, smp, len(contexts), horizon), flush=True)
     else:
         print("[edm96] media skipped at step %d (no eligible test clip)" % step, flush=True)
     model.train(was_training)
@@ -553,6 +660,12 @@ def train(cfg: TrainConfig):
         apply_smoke_defaults(cfg)
     if cfg.steps < 1:
         raise SystemExit("--steps must be >= 1")
+    if cfg.media_start_mode not in ("start", "random"):
+        raise SystemExit("media_start_mode must be 'start' or 'random', got %r"
+                         % (cfg.media_start_mode,))
+    if cfg.media_mixed not in ("allow", "require-unmixed"):
+        raise SystemExit("media_mixed must be 'allow' or 'require-unmixed', got %r"
+                         % (cfg.media_mixed,))
     dev = resolve_device(cfg)
     amp_dtype, scaler, amp_label = resolve_amp(cfg, dev)
     out = Path(cfg.out)
@@ -828,6 +941,14 @@ def main(argv=None):
                     help="write 3s GT|model rollout videos + PNG grids every N steps (default 500)")
     ap.add_argument("--media-horizon", type=int, default=None)
     ap.add_argument("--media-contexts", type=int, default=None)
+    ap.add_argument("--media-start-mode", default=None, choices=["start", "random"],
+                    help="media rollout start policy: 'start' = earliest in-range window, i.e. "
+                         "the beginning of the run (default, comparable across checkpoints); "
+                         "'random' = fixed-seed debug windows")
+    ap.add_argument("--media-mixed", default=None, choices=["allow", "require-unmixed"],
+                    help="media action-slot filter: 'allow' (default) keeps the start of the run "
+                         "and records the mixed-slot count; 'require-unmixed' is the old strict "
+                         "fail-closed filter")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--device", default=None, choices=["cuda", "cpu"])
     ap.add_argument("--amp", default=None, choices=["auto", "bf16", "fp16", "none"])
@@ -845,6 +966,7 @@ def main(argv=None):
            "ckpt_every": args.ckpt_every, "val_every": args.val_every, "seed": args.seed,
            "media_every": args.media_every, "media_horizon": args.media_horizon,
            "media_contexts": args.media_contexts,
+           "media_start_mode": args.media_start_mode, "media_mixed": args.media_mixed,
            "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac}
     cli = {k: v for k, v in cli.items() if v is not None}
     overrides.update(cli)
