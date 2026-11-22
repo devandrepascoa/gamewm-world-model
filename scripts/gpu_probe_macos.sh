@@ -2,7 +2,10 @@
 set -u
 JSON="/var/run/gamewm/gpu.json"
 DIR="/var/run/gamewm"
-OWNER_PID="${GAMEWM_OWNER_PID:-0}"
+OWNER_PID="${1:-0}"
+case "$OWNER_PID" in
+  ''|*[!0-9]*) echo "gpu_probe: invalid owner pid '$OWNER_PID'; watchdog disabled" >&2; OWNER_PID=0 ;;
+esac
 TMP=""
 FAILS=0
 fail_exit() {

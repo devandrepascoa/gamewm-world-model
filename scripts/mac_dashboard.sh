@@ -38,14 +38,19 @@ SUDO_KEEPALIVE_PID=$!
 PORT="$(pick_port "$REQUESTED_PORT")"
 if [ -z "$PORT" ]; then echo "no free local port in range $REQUESTED_PORT..$((REQUESTED_PORT + 29))" >&2; exit 1; fi
 if [ "$PORT" != "$REQUESTED_PORT" ]; then echo "port $REQUESTED_PORT busy; using $PORT"; fi
-GAMEWM_OWNER_PID=$$ sudo -n caffeinate -is bash "$G/scripts/gpu_probe_macos.sh" >/dev/null 2>&1 &
+sudo -n caffeinate -is bash "$G/scripts/gpu_probe_macos.sh" "$$" >/dev/null 2>&1 &
 PROBE_PID=$!
 "$PY" -m gamewm.scripts.dashboard --port "$PORT" --host 127.0.0.1 &
 DASH_PID=$!
+READY=0
 for _ in $(seq 1 100); do
-  if curl -sf -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
+  if curl -sf -o /dev/null "http://127.0.0.1:$PORT/"; then READY=1; break; fi
   if ! kill -0 "$DASH_PID" 2>/dev/null; then echo "dashboard exited before answering on port $PORT" >&2; exit 1; fi
   sleep 0.2
 done
+if [ "$READY" != "1" ]; then
+  echo "dashboard did not answer on port $PORT within 20s; not opening a browser" >&2
+  exit 1
+fi
 open "http://127.0.0.1:$PORT"
 wait "$DASH_PID"
