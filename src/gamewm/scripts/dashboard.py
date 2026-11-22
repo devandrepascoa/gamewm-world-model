@@ -80,8 +80,11 @@ def _macos_gpu_info():
         out["status"] = "error"
         out["error"] = "invalid sample"
         return out
-    out["util"] = int(round(float(util)))
-    out["status"] = "live" if age <= 6 else "stale"
+    if age <= 6:
+        out["util"] = int(round(float(util)))
+        out["status"] = "live"
+    else:
+        out["status"] = "stale"
     return out
 
 
@@ -231,7 +234,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <div class="card"><div class="k">loss / ema</div><div class="v" id="loss">–</div></div>
 <div class="card"><div class="k">VAL PSNR (pooled)</div><div class="v" id="psnr">–</div></div>
 <div class="card"><div class="k">s/step · eta</div><div class="v" id="speed">–</div></div>
-<div class="card"><div class="k">GPU active residency</div><div class="v" id="util">–</div></div>
+<div class="card"><div class="k" id="utilk">GPU utilization</div><div class="v" id="util">–</div></div>
 <div class="card"><div class="k">gpu mem</div><div class="v" id="mem">–</div></div>
 <div class="card"><div class="k">gpu temp</div><div class="v" id="temp">–</div></div>
 <div class="card"><div class="k">gpu probe</div><div class="v" id="probe">–</div></div>
@@ -283,6 +286,8 @@ function refresh(){
     window.__gpuHist=(d.gpu_history||[]).map(p=>[p[0],p[1]]);
     drawAll();
     const g=d.gpu;
+    window.__gpuSource=g?g.source:null;
+    document.getElementById('utilk').textContent=(g&&g.source==='macos-probe')?'GPU active residency':'GPU utilization';
     document.getElementById('util').textContent=(g&&g.util!=null)?g.util+'%':'–';
     document.getElementById('mem').textContent=(g&&g.mem_used!=null&&g.mem_total!=null)?g.mem_used+'/'+g.mem_total+' MB':'–';
     document.getElementById('temp').textContent=(g&&g.temp!=null)?g.temp+'°C':'–';
@@ -326,7 +331,10 @@ function drawAll(){
         r.val_series.map(v=>[v[0],v[2]]), '#3fb950', 'val PSNR pooled (dB)',
         (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR pooled (dB)');
   draw(document.getElementById('trainChart'), r.loss_series.map(p=>[p[0],Math.log(p[1]+1e-6)]), '#bc8cff', 'log(loss)');
-  if(window.__gpuHist&&window.__gpuHist.length) draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', 'GPU active residency % (history)', 0, 100);
+  if(window.__gpuHist&&window.__gpuHist.length){
+    const gl=(window.__gpuSource==='macos-probe')?'GPU active residency % (history)':'GPU utilization % (history)';
+    draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', gl, 0, 100);
+  }
   const rc=document.getElementById('rollChart').getContext('2d');
   if(r.roll_series&&r.roll_series.length){
     draw2(document.getElementById('rollChart'),
