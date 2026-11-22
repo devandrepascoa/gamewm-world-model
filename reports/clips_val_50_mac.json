@@ -1,0 +1,46 @@
+{
+ "need": 216,
+ "split": "val",
+ "clips": [
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_7552_2.npy",
+   "start": 675,
+   "run": "runs_l1_enemies_smartball_7552_2"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_goals_run_024.npy",
+   "start": 212,
+   "run": "runs_l1_goals_run_024"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_goals_run_035.npy",
+   "start": 503,
+   "run": "runs_l1_goals_run_035"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_goals_run_084.npy",
+   "start": 334,
+   "run": "runs_l1_goals_run_084"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_goals_run_162.npy",
+   "start": 812,
+   "run": "runs_l1_goals_run_162"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_goals_run_177.npy",
+   "start": 667,
+   "run": "runs_l1_goals_run_177"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_run_045.npy",
+   "start": 578,
+   "run": "runs_l1_run_045"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/train/runs_l1_run_072.npy",
+   "start": 1283,
+   "run": "runs_l1_run_072"
+  }
+ ]
+}

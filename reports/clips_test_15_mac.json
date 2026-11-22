@@ -1,0 +1,66 @@
+{
+ "need": 76,
+ "split": "val",
+ "clips": [
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_bigwalk_growwalk_5750.npy",
+   "start": 0,
+   "run": "runs_l1_bigwalk_growwalk_5750"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_enemies_snowball_4640_3.npy",
+   "start": 0,
+   "run": "runs_l1_enemies_snowball_4640_3"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_fixed_dirjump_5750_2.npy",
+   "start": 0,
+   "run": "runs_l1_fixed_dirjump_5750_2"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_patterns_duck_4400_2.npy",
+   "start": 0,
+   "run": "runs_l1_patterns_duck_4400_2"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_patterns_stopgo_5250_1.npy",
+   "start": 0,
+   "run": "runs_l1_patterns_stopgo_5250_1"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_patterns_zigzag_4750_2.npy",
+   "start": 0,
+   "run": "runs_l1_patterns_zigzag_4750_2"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_power_fire_4750_2.npy",
+   "start": 0,
+   "run": "runs_l1_power_fire_4750_2"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_sparse_walkonly_5750_2.npy",
+   "start": 389,
+   "run": "runs_l1_sparse_walkonly_5750_2"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_enemies_mrbomb_4992_1.npy",
+   "start": 0,
+   "run": "runs_l1_enemies_mrbomb_4992_1"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_fixed_dirjump_5750_1.npy",
+   "start": 0,
+   "run": "runs_l1_fixed_dirjump_5750_1"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_patterns_stopgo_4750_2.npy",
+   "start": 0,
+   "run": "runs_l1_patterns_stopgo_4750_2"
+  },
+  {
+   "file": "data/supertux_l1_48/shards/test/runs_l1_patterns_zigzag_5250_2.npy",
+   "start": 0,
+   "run": "runs_l1_patterns_zigzag_5250_2"
+  }
+ ]
+}
