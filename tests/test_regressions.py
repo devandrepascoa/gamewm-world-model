@@ -135,20 +135,75 @@ def test_quality_repeat_last_identical_frame_mse_zero():
         repeat_last_mse(ctx, gt.unsqueeze(2))
 
 
-def test_quality_render_manifest_is_strict():
+def _committed_manifest():
     import json
-    import tempfile
     from pathlib import Path
-    import gamewm.scripts.quality_eval as qe
-    with tempfile.TemporaryDirectory() as td:
-        good = json.loads(Path("reports/clips_short_12.json").read_text())
-        clips = qe._load_render_clips("reports/clips_short_12.json")
-        assert len(clips) == len(good["clips"])
-        bad = Path(td) / "bad.json"
-        bad.write_text(json.dumps({"clips": [{"file": "/nonexistent/x.npy",
-                                              "start": 0, "run": "x"}]}))
-        with pytest.raises(SystemExit):
-            qe._load_render_clips(str(bad))
+    return json.loads(Path("reports/clips_short_12.json").read_text())
+
+
+def _write_manifest(path, data):
+    import json
+    from pathlib import Path
+    Path(path).write_text(json.dumps(data))
+
+
+def test_quality_render_manifest_good_loads_all():
+    from gamewm.scripts.quality_eval import _load_render_clips
+    clips = _load_render_clips("reports/clips_short_12.json", split="val",
+                               need=20, span=20)
+    assert len(clips) == 12
+
+
+def test_quality_render_manifest_wrong_split_rejected(tmp_path):
+    from gamewm.scripts.quality_eval import _load_render_clips
+    data = _committed_manifest()
+    data["split"] = "test"
+    path = tmp_path / "wrong_split.json"
+    _write_manifest(path, data)
+    with pytest.raises(SystemExit):
+        _load_render_clips(str(path), split="val", need=20, span=20)
+
+
+def test_quality_render_manifest_wrong_need_rejected(tmp_path):
+    from gamewm.scripts.quality_eval import _load_render_clips
+    data = _committed_manifest()
+    data["need"] = 76
+    path = tmp_path / "wrong_need.json"
+    _write_manifest(path, data)
+    with pytest.raises(SystemExit):
+        _load_render_clips(str(path), split="val", need=20, span=20)
+
+
+def test_quality_render_manifest_out_of_bounds_rejected(tmp_path):
+    from gamewm.scripts.quality_eval import _load_render_clips
+    data = _committed_manifest()
+    data["clips"][0]["start"] = 999999999
+    path = tmp_path / "oob.json"
+    _write_manifest(path, data)
+    with pytest.raises(SystemExit):
+        _load_render_clips(str(path), split="val", need=20, span=20)
+
+
+def test_quality_render_manifest_mask_violation_rejected(tmp_path):
+    import numpy as np
+    from pathlib import Path
+    from gamewm.scripts.quality_eval import _load_render_clips
+    data = _committed_manifest()
+    clip = data["clips"][0]
+    f = Path(clip["file"])
+    root = Path(*f.parts[:f.parts.index("shards")])
+    valid = np.load(root / "valid" / "val" / f.name, mmap_mode="r")
+    span = 20
+    bad = [s0 for s0 in range(0, max(1, len(valid) - span + 1))
+           if not bool(valid[s0:s0 + span].all())]
+    if not bad:
+        pytest.skip("no mask-invalid start available in first clip")
+    data["clips"] = [{"file": clip["file"], "start": int(bad[0]),
+                      "run": clip.get("run", f.stem)}]
+    path = tmp_path / "mask_bad.json"
+    _write_manifest(path, data)
+    with pytest.raises(SystemExit):
+        _load_render_clips(str(path), split="val", need=20, span=20)
 
 
 def test_seeded_shuffle_is_deterministic():

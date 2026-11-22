@@ -59,26 +59,61 @@ def _resolve_clip_file(path):
     return p
 
 
-def _load_render_clips(manifest_path):
-    """Load and STRICTLY validate a short render clip manifest."""
-    man = json.loads(Path(manifest_path).read_text())
+def _split_paths(data_root, split):
+    """(shards split dir, valid dir) for a requested eval split."""
+    shard_split = "train" if split == "val" else "test"
+    return shard_split, data_root / "valid" / split
+
+
+def _load_render_clips(manifest_path, split, need, span):
+    """Load and STRICTLY validate a short render clip manifest.
+
+    Reuses rollout_eval-style checks: manifest metadata (need/split), file in the
+    requested split, in-bounds start, C+T span present, holdout/validity mask,
+    and action length. Any violation raises SystemExit (no silent acceptance).
+    """
+    data = json.loads(Path(manifest_path).read_text())
+    if int(data.get("need", -1)) != int(need):
+        raise SystemExit(f"render manifest need={data.get('need')} != required {need}")
+    if data.get("split") != split:
+        raise SystemExit(f"render manifest split={data.get('split')!r} != requested {split!r}")
     clips = []
-    for c in man["clips"]:
+    for c in data.get("clips", []):
         f = _resolve_clip_file(c["file"])
         if not f.exists():
             raise SystemExit(f"render clip manifest references missing file: {f}")
+        parts = f.parts
+        if "shards" not in parts:
+            raise SystemExit(f"render clip is not under shards/<split>: {f}")
+        i = parts.index("shards")
+        data_root = pathlib.Path(*parts[:i])
+        shard_split = parts[i + 1]
+        expected_split = "train" if split == "val" else "test"
+        if shard_split != expected_split:
+            raise SystemExit(
+                f"render clip shards/{shard_split} does not match split={split} "
+                f"(expected shards/{expected_split}): {f}")
         start = int(c["start"])
         if start < 0:
             raise SystemExit(f"render clip has negative start: {c}")
-        parts = f.parts
-        if "shards" not in parts:
-            raise SystemExit(f"render clip is not under a shards/<split> dir: {f}")
-        i = parts.index("shards")
-        data_root = pathlib.Path(*parts[:i])
-        split = parts[i + 1]
-        act = data_root / "actions" / split / f.name
-        if not act.exists():
-            raise SystemExit(f"render clip missing actions file: {act}")
+        clip = np.load(f, mmap_mode="r")
+        if start + span > len(clip):
+            raise SystemExit(f"render clip start {start}+{span} out of bounds "
+                             f"(len {len(clip)}): {f}")
+        vpath = _split_paths(data_root, split)[1] / f.name
+        if not vpath.exists():
+            raise SystemExit(f"render clip missing validity mask: {vpath}")
+        valid = np.load(vpath, mmap_mode="r")
+        if len(valid) < start + span:
+            raise SystemExit(f"render clip validity mask too short: {vpath}")
+        if not bool(valid[start:start + span].all()):
+            raise SystemExit(f"render clip span [{start}:{start + span}] violates the "
+                             f"{split} holdout/validity mask: {f}")
+        act_path = data_root / "actions" / shard_split / f.name
+        if not act_path.exists():
+            raise SystemExit(f"render clip missing actions file: {act_path}")
+        if len(np.load(act_path, mmap_mode="r")) < start + span:
+            raise SystemExit(f"render clip actions too short: {act_path}")
         clips.append({"file": str(f), "start": start,
                       "run": c.get("run", f.stem)})
     if not clips:
@@ -248,7 +283,8 @@ def main():
     stab_clips = _list_clips(need, args.limit)
     render_clips = stab_clips
     if args.render_clips_file:
-        render_clips = _load_render_clips(args.render_clips_file)
+        render_clips = _load_render_clips(args.render_clips_file,
+                                          split=args.split, need=C + T, span=C + T)
     print(f"{len(render_clips)} render clips | {len(stab_clips)} stability clips | "
           f"stability span {need} frames ({need / 20:.1f}s)")
 
