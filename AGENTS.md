@@ -50,6 +50,20 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
 - M5 Pro plan: `gamewm/docs/M5_PRO_PLAN.md`; status: `gamewm/docs/STATUS.md`
 - Codex review session (same session for all reviews): `01a200a8-009d-7280-a9ed-dbb5baf3858b`
 
+## Investigation log (mandatory)
+
+`docs/investigations/` is the scientific chain of thought of this project: hypotheses,
+experiments, results, decisions, failures, metrics ledger, and current state. It must be kept
+**current** — another model must be able to resume from the repository alone.
+
+- Update it whenever you finish a significant experiment, make a decision, discover a bug/failure,
+  or change the current plan. Append to the relevant file and refresh
+  `docs/investigations/10_current_state_and_next.md` + `08_metrics_ledger.md` with new numbers.
+- Record the *why* (hypothesis, evidence, alternative rejected), not just the *what*.
+- Never leave a claim in the repo that is withdrawn; mark withdrawn numbers as withdrawn.
+- Keep `docs/investigations/README.md` reading order accurate.
+- Docs-only changes do not require the codex review loop; code/config changes do.
+
 ## Copy-paste command blocks
 
 The user's interactive shell is **zsh with comments disabled** — inline `#` comments in a

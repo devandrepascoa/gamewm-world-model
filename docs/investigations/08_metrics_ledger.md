@@ -1,0 +1,70 @@
+# 08 — Metrics ledger (with evaluator provenance)
+
+Only cite a number with its evaluator/protocol. If the protocol is not listed, treat it as unknown.
+
+## Checkpoints of the lineage
+
+| name | init | steps | recipe | notes |
+|---|---|---|---|---|
+| `l1_clean60k` | scratch | 60,000 | 64-frame windows, depth-11 gen-context, lr 2e-4 cosine, batch 8 | pinned 30k EMA; final.pt = 60k |
+| `l1_seam_postconv` | 30k EMA | 15,000 | 116f/depth-24, post_conv | seam A/B arm |
+| `l1_seam_noconv` | 30k EMA | 15,000 | 116f/depth-24, no post_conv | seam A/B arm |
+| `l1_long5s60k` | 60k final | 15,000 | 116f/depth-24, 2 bank slots, lr 5e-5 | current best short-horizon base; h20 flat |
+
+All from this run's lineage only. Old chained warm starts are forbidden.
+
+## clean60k (routine trainer metrics, 8-step sampler for val/test; fixed-clip 1-step for quality)
+
+- Final val PSNR 24.8, test 23.6 (8-step sampler, arbitrary windows).
+- Quality (fixed 12-clip cohort, 1-step): PSNR 27.23, SSIM 0.922, LPIPS 0.027, moving-edge
+  0.0747. Cohort caveat: all `enemies_*`; old cohort.
+- Action (invalid scorer, withdrawn): JUMP 98.1%, LEFT/RIGHT 0%.
+- Drift (15-chunk): free 0.0953, reset 0.0136, ratio 7.02; absolute free MSE worsened vs 30k
+  (0.0919 → 0.0953, +0.00335, CI [0.00198, 0.00505]).
+
+## Seam A/B (corrected evaluator, representative 12-clip manifest)
+
+| metric | postconv | noconv |
+|---|---|---|
+| 1-step PSNR | 25.90 | 25.85 |
+| SSIM | 0.8778 | 0.8763 |
+| LPIPS | 0.0467 | 0.0477 |
+| h1–h4 edge-L1 | 0.0288 | 0.0290 |
+| moving grad-ratio | 0.6385 | 0.6413 |
+| 3 s free MSE (free/reset ratio) | 0.0897 (7.82) | 0.0898 (8.08) |
+| 5 s free MSE (ratio) | 0.0640 (3.55) | 0.0625 (3.46) |
+
+Decision: drop post-conv (differences within noise).
+
+## long5s60k pilot (routine trainer metrics)
+
+- Final (15k): val 24.51, test 23.68; h1–h4 27.23/25.38/23.95/22.73.
+- roll5 PSNR: h4 24.62, h8 21.28, h12 19.57, h16 17.99, h20 16.53 (60k baseline h20 16.56).
+
+## Action probes (legacy bank, 12 states, shared noise; diagnostic only)
+
+| ckpt | steps | jump |dy| vs noop | LR contrast (right−left bg dx) | first-chunk dx |
+|---|---|---|---|---|---|
+| 60k | 1 | 3.39 vs 0.27 (+3.12) | −2.71 (wrong sign) | ~+0.03/−0.08 |
+| 60k | 4 | 0.14 vs 0.36 (−0.21) | +4.75 (drift) | — |
+| long5s | 1 | 3.08 vs 0.46 (+2.62) | −3.95 | — |
+| long5s | 4 | 0.21 vs 0.15 (+0.06) | +1.72 | — |
+
+Real engine (legacy bank): left ~−0.33 px (broken footage), right +13.66 px.
+
+## Bank data
+
+- Legacy: 58 states, ~19 visually distinct, all branches sliced at LEFT onset → unusable for
+  certification.
+- v10 aligned banks (train/fresh): built with fork-pause onsets, per-branch slicing, audited
+  `audit_group`, ≥50 distinct target; used by the action pilot and certified gate.
+
+## Gate/evaluator provenance rules
+
+- Every number must name: ckpt, split, protocol (sampler steps, chunk/horizon bands, clip manifest),
+  noise/seed, cohort, and evaluator version.
+- No accuracy claim without `action_gate_v2` EVALUATED (real PC PASS, ≥50 measurable groups,
+  per-direction ≥0.5 displacement floors) and a frozen manifest.
+- Render numbers must come from `quality_eval` with `--render-clips-file reports/clips_short_12.json`
+  and paired repeat-last delta CI.
+- Stability numbers must include absolute free MSE + gain CI + late-band (h80–h100) values.
