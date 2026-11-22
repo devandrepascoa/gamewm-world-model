@@ -1,0 +1,21 @@
+{
+ "need": 116,
+ "split": "val",
+ "clips": [
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_flyingsnowball_7120_3.npy",
+   "run": "runs_l1_enemies_flyingsnowball_7120_3",
+   "start": 285
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_jumpy_8608_2.npy",
+   "run": "runs_l1_enemies_jumpy_8608_2",
+   "start": 386
+  },
+  {
+   "file": "/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm/data/supertux_l1_48/shards/train/runs_l1_enemies_smartball_1632_1.npy",
+   "run": "runs_l1_enemies_smartball_1632_1",
+   "start": 98
+  }
+ ]
+}
