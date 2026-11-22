@@ -16,12 +16,14 @@ slides the context. One chunk = 200 ms budget = 4 frames at 50 ms deadlines.
 | space | JUMP |
 | ↑ / ↓ | UP / DOWN |
 | a | ACTION |
+| r | restart generation (same seed clip/start/noise sequence) |
 | q / esc | quit |
 
 OpenCV `waitKeyEx` exposes key **presses only** (no reliable key-up), so each press **toggles**
 the corresponding bit: tap once for LEFT, tap again to release. Arrow keys use the full
 `waitKeyEx` codes to avoid the classic `'Q'=81` collision with the masked arrow codes.
-Window close is detected each presented frame and exits cleanly.
+Window close is detected each presented frame and exits cleanly. Press `r` to reset the
+context/mask/noise sequence (same as relaunching with the same `--clip-file/--start/--seed`).
 
 ## Interactive (laptop graphical session only)
 
