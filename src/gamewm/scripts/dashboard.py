@@ -344,8 +344,8 @@ function refresh(){
     if(cur && RUNS.find(r=>r.name===cur)) sel.value=cur;
     if(!SEL && RUNS.length) SEL=RUNS.findIndex(r=>r.name===sel.value);
     window.__gpuHist=(d.gpu_history||[]).map(p=>[p[0],p[1]]);
-    window.__gpuMemHist=(d.gpu_history||[]).map(p=>[p[0],p[2]||0]);
-    window.__gpuPwrHist=(d.gpu_history||[]).map(p=>[p[0],p[3]||0]);
+    window.__gpuMemHist=(d.gpu_history||[]).filter(p=>p[2]!=null).map(p=>[p[0],p[2]]);
+    window.__gpuPwrHist=(d.gpu_history||[]).filter(p=>p[3]!=null).map(p=>[p[0],p[3]]);
     drawAll();
     const g=d.gpu;
     window.__gpuSource=g?g.source:null;
@@ -367,6 +367,14 @@ function refresh(){
     document.getElementById('probe').textContent=g?(g.status+(g.age!=null?' · '+g.age+'s':'')):'–';
   }).catch(e=>{document.getElementById('status').textContent='error: '+e;});
   setTimeout(refresh, 3000);
+}
+function drawMaybe(canvas, series, color, label, waiting){
+  if(series&&series.length){ draw(canvas, series, color, label); return; }
+  const c=canvas.getContext('2d'); const W=canvas.width,H=canvas.height;
+  c.clearRect(0,0,W,H); c.fillStyle='#161b22'; c.fillRect(0,0,W,H);
+  c.fillStyle='#8b949e'; c.font='11px monospace';
+  c.fillText(label,8,14);
+  c.fillText(waiting,8,34);
 }
 function draw2(canvas, s1, c1, l1, s2, c2, l2){
   const c=canvas.getContext('2d'); const W=canvas.width,H=canvas.height;
@@ -408,12 +416,10 @@ function drawAll(){
     const gl=(window.__gpuSource==='macos-probe')?'GPU active residency % (history)':'GPU utilization % (history)';
     draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', gl, 0, 100);
   }
-  if(window.__gpuMemHist&&window.__gpuMemHist.length){
-    draw(document.getElementById('gpuMemChart'), window.__gpuMemHist, '#58a6ff', 'GPU mem MB (history)');
-  }
-  if(window.__gpuPwrHist&&window.__gpuPwrHist.length){
-    draw(document.getElementById('gpuPwrChart'), window.__gpuPwrHist, '#d29922', 'GPU power mW (history)');
-  }
+  drawMaybe(document.getElementById('gpuMemChart'), window.__gpuMemHist, '#58a6ff',
+            'GPU mem MB (history)', 'waiting for GPU memory stats (trainer runtime.json)');
+  drawMaybe(document.getElementById('gpuPwrChart'), window.__gpuPwrHist, '#d29922',
+            'GPU power mW (history)', 'waiting for GPU power (macOS probe)');
   const rc=document.getElementById('rollChart').getContext('2d');
   if(r.roll_series&&r.roll_series.length){
     draw2(document.getElementById('rollChart'),
@@ -498,8 +504,8 @@ def gpu_sampler():
             g = gpu_info()
             if g is not None and g.get("util") is not None:
                 with GPU_LOCK:
-                    GPU_HIST.append([time.time(), g["util"], g.get("mem_used") or 0,
-                                     g.get("gpu_mw") or 0])
+                    GPU_HIST.append([time.time(), g["util"], g.get("mem_used"),
+                                     g.get("gpu_mw")])
         except Exception:
             pass
         time.sleep(5)
