@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("GAMEWM_ROOT", Path(__file__).resolve().parent.parent))
 GAME = ROOT / "vendor/supertux/build/supertux2"
 DATA = ROOT / "vendor/supertux/data"
 
@@ -89,6 +89,12 @@ def main():
     ap.add_argument("--script-file", default="")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
+    if os.environ.get("SUPERTUX_WIDTH"):
+        args.width = int(os.environ["SUPERTUX_WIDTH"])
+    if os.environ.get("SUPERTUX_HEIGHT"):
+        args.height = int(os.environ["SUPERTUX_HEIGHT"])
+    if os.environ.get("SUPERTUX_FPS"):
+        args.fps = int(os.environ["SUPERTUX_FPS"])
 
     logdir = Path(args.logdir) if args.logdir else ROOT / "supertux_bot" / "runs" / Path(args.level).stem
     logdir.mkdir(parents=True, exist_ok=True)
@@ -124,6 +130,9 @@ def main():
                     fifo.unlink()
                 os.mkfifo(fifo)
                 env["SUPERTUX_CAPTURE_FIFO"] = str(fifo)
+                env["SUPERTUX_CAPTURE_EVERY"] = os.environ.get("SUPERTUX_CAPTURE_EVERY", "3")
+                if not env.get("SUPERTUX_CAPTURE_TICKS"):
+                    env["SUPERTUX_CAPTURE_TICKS"] = str(logdir / "capture_ticks.txt")
                 out = Path(args.capture)
                 out.parent.mkdir(parents=True, exist_ok=True)
                 ffmpeg = subprocess.Popen(
