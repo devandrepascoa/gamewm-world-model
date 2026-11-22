@@ -9,11 +9,12 @@ Headless smoke (scripted actions, writes mp4 + applied-mask log):
 
 Action scripts (headless): right, left, jump, noop, jumpburst (RIGHT then RIGHT|JUMP bursts).
 
-Controls (toggle mode; OpenCV waitKeyEx cannot report key-up):
-    left/right arrows : LEFT / RIGHT
-    space             : JUMP
+Controls (hold mode; OpenCV waitKeyEx cannot report key-up, only keydown + OS key-repeat):
+    left/right arrows : LEFT / RIGHT   (held while key repeats, + short hold window)
     up/down arrows    : UP / DOWN
     a                 : ACTION
+    space             : JUMP           (momentary: one chunk per press, not auto-repeated)
+    r                 : reset generation (re-seed context/mask/noise)
     q / esc           : quit
 
 Notes:
@@ -51,6 +52,73 @@ KEY_ACTION = {ord("a"), ord("A")}
 KEY_RESET = {ord("r")}
 KEY_QUIT = {27, ord("q"), ord("Q")}
 INTERP = "lanczos"
+
+# --- input latching (OpenCV waitKeyEx never reports key-up: only keydown + key-repeat) ---
+# Movement keys stay held while repeat keydowns keep arriving, and for HOLD_S after the
+# last keydown (so a single tap still acts for at least the next chunk). JUMP is momentary:
+# one chunk per press burst; key-repeat of the same held press cannot re-latch it, and it
+# re-arms only after a quiet gap (i.e. the key was released and pressed again).
+HOLD_S = 0.30          # movement hold window after the last keydown (s)
+JUMP_RELEASE_S = 0.25  # quiet gap that ends a jump press burst / re-arms JUMP (s)
+MOVE_BITS = (LEFT, RIGHT, UP, DOWN, ACTION)
+
+KEY_TO_BIT = {code: bit for codes, bit in (
+    (KEY_LEFT, LEFT), (KEY_RIGHT, RIGHT), (KEY_UP, UP),
+    (KEY_DOWN, DOWN), (KEY_JUMP, JUMP), (KEY_ACTION, ACTION)) for code in codes}
+
+
+def key_to_bit(key):
+    """Map a waitKeyEx code to its action bit (None for non-action keys such as r/q/esc)."""
+    return KEY_TO_BIT.get(key)
+
+
+class InputState:
+    """Latch keydown events into the action mask for the NEXT chunk (hold-to-act).
+
+    OpenCV gives us no key-up event, so:
+    - movement bits (LEFT/RIGHT/UP/DOWN/ACTION): a keydown latches the bit for the next
+      chunk and keeps it latched while repeat keydowns keep arriving, plus HOLD_S after
+      the last keydown. A tap therefore gives one (or a few) acted chunks, then releases.
+    - JUMP: momentary. A keydown starts a press burst and latches JUMP for exactly one
+      chunk; further keydowns of the same still-held key (OS auto-repeat) do not re-latch
+      it. Only a genuinely new press (a quiet gap of JUMP_RELEASE_S) jumps again.
+    """
+
+    def __init__(self, hold_s=HOLD_S, jump_release_s=JUMP_RELEASE_S):
+        self.hold_s = float(hold_s)
+        self.jump_release_s = float(jump_release_s)
+        self._held_until = {bit: float("-inf") for bit in MOVE_BITS}
+        self._jump_pending = False
+        self._jump_last = float("-inf")
+
+    def keydown(self, bit, now):
+        """Register a keydown event for action `bit` at monotonic time `now`."""
+        if bit == JUMP:
+            if now - self._jump_last > self.jump_release_s:
+                self._jump_pending = True  # new press burst -> exactly one momentary jump
+            self._jump_last = now
+        elif bit in self._held_until:
+            self._held_until[bit] = now + self.hold_s
+        else:
+            raise ValueError(f"unknown action bit {bit!r}")
+
+    def next_mask(self, now):
+        """Mask to apply to the next chunk, evaluated at chunk-boundary time `now`."""
+        mask = 0
+        for bit, until in self._held_until.items():
+            if until > now:
+                mask |= bit
+        if self._jump_pending:
+            mask |= JUMP
+            self._jump_pending = False
+        return mask
+
+    def reset(self):
+        """Forget all latched state (used by the 'r' generation reset)."""
+        for bit in MOVE_BITS:
+            self._held_until[bit] = float("-inf")
+        self._jump_pending = False
+        self._jump_last = float("-inf")
 
 
 def to_uint8(x):
@@ -132,7 +200,7 @@ def overlay(frame, mask, latency_ms, capacity_hz, presented_fps, missed, mode):
     img = frame.copy()
     bits = "".join(n for n, b in (("L", LEFT), ("R", RIGHT), ("J", JUMP),
                                   ("A", ACTION), ("D", DOWN), ("U", UP)) if mask & b) or "-"
-    keys_hint = "toggle keys, R=reset" if mode == "interactive" else "toggle keys"
+    keys_hint = "hold keys, R=reset" if mode == "interactive" else "scripted"
     lines = [f"mask={bits} ({mask:02d})  [{mode}, {keys_hint}]",
              f"infer {latency_ms:5.1f} ms ({capacity_hz:5.1f} chunks/s)"]
     if presented_fps is not None:
@@ -212,7 +280,7 @@ def main():
 
     masks_log = []
     lat = deque(maxlen=50)
-    mask = 0
+    inp = InputState()  # interactive: latches keydowns into the NEXT chunk's mask
     restart = False
     n_chunks = args.chunks if args.headless else 10 ** 9
     missed = 0
@@ -225,7 +293,7 @@ def main():
             if restart:
                 ctx, ctx_src = init_context(cfg, dev, args.clip_file, args.start, args.seed,
                                             args.random_context)
-                mask = 0
+                inp.reset()
                 restart = False
                 i = 0
                 lat.clear()
@@ -238,7 +306,8 @@ def main():
             if args.headless:
                 chunk_mask = action_for(args.action_script, i, args.chunks)
             else:
-                chunk_mask = mask
+                # latch everything pressed during the last chunk into this chunk's mask
+                chunk_mask = inp.next_mask(time.monotonic())
             actions = torch.full((1, T), chunk_mask, dtype=torch.long, device=dev)
             t0 = time.time()
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16,
@@ -298,10 +367,11 @@ def main():
                         if key in KEY_RESET:
                             restart = True
                             break
-                        for codes, bit in ((KEY_LEFT, LEFT), (KEY_RIGHT, RIGHT), (KEY_UP, UP),
-                                           (KEY_DOWN, DOWN), (KEY_JUMP, JUMP), (KEY_ACTION, ACTION)):
-                            if key in codes:
-                                mask ^= bit  # toggle per press (no key-up events via OpenCV)
+                        bit = key_to_bit(key)
+                        if bit is not None:
+                            # no key-up events: latch on keydown into the next chunk;
+                            # key-repeat extends movement holds and never toggles off
+                            inp.keydown(bit, time.monotonic())
             if args.headless:
                 print(f"chunk {i + 1:3d} mask={chunk_mask:02d} latency {latency:6.1f} ms")
             i += 1
