@@ -85,11 +85,20 @@ def validate_clips(clips, ds, need, split):
         f = Path(c["file"])
         if f not in ds.files:
             continue
+        start = int(c["start"])
+        clip_len = int(np.load(f, mmap_mode="r").shape[0])
+        # full requested span must exist and pass the split mask
         starts = valid_starts(ds, f, need)
-        if starts is None or int(c["start"]) not in set(int(s) for s in starts):
+        if starts is None or start not in set(int(s) for s in starts):
             continue
+        # clips are full spans, and the shifted target-action slice must exist:
+        # target_actions uses act[start + C - 1 : start + C - 1 + chunks*T]
         ap = ds.actions_root / f.name if ds.actions_root else None
-        if ap is None or not ap.exists() or len(np.load(ap, mmap_mode="r")) < need:
+        if ap is None or not ap.exists():
+            continue
+        act_len = int(np.load(ap, mmap_mode="r").shape[0])
+        need_actions = start + need - 1
+        if act_len < need_actions or act_len < start + need:
             continue
         ok.append(c)
     return ok
@@ -101,6 +110,8 @@ def pick_clips(args, ds, need):
         data = json.loads(cf.read_text())
         if int(data.get("need", -1)) != need:
             sys.exit(f"clips file need={data.get('need')} != {need}; use --regen-clips")
+        if data.get("split") not in (None, args.split):
+            sys.exit(f"clips file split={data.get('split')} != {args.split}")
         clips = validate_clips(data["clips"], ds, need, args.split)
         if len(clips) != len(data["clips"]):
             sys.exit(f"clips file invalid for split={args.split}: "
@@ -209,8 +220,9 @@ def aggregate(per_run, chunks, T):
             out[run] = float(np.mean(g))
         return out
 
-    band1 = list(range(4, min(20, n) + 1))
-    band2 = list(range(40, min(60, n) + 1))
+    # a gate needs its *complete* band: h4..h20 and h40..h60
+    band1 = list(range(4, 21)) if n >= 20 else []
+    band2 = list(range(40, 61)) if n >= 60 else []
     agg = {"h": {}, "bands": {}}
     for h in range(1, n + 1):
         f = [r["h"][str(h)]["free"] for r in per_run]
@@ -289,40 +301,58 @@ def write_preview(clip, free, out, C):
     n = pred.shape[0]
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    # full contact sheet
     bcol = np.full((gt.shape[1], 2, 3), 220, np.uint8)
+    # contact sheet
     top = np.concatenate([strip_imgs(list(seed)), bcol, strip_imgs(list(gt))], axis=1)
     bot = np.concatenate([strip_imgs(list(seed)), bcol, strip_imgs(list(pred))], axis=1)
     sheet = np.concatenate([top, np.full((3, top.shape[1], 3), 30, np.uint8), bot], axis=0)
     cv2.imwrite(str(out.with_suffix(".png")), cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR))
-    # per-frame video: reveal generated frames one at a time
+
+    # fixed-size reveal canvas: allocate the full timeline once
+    fh, fw = seed.shape[1], seed.shape[2]
+    gap = 3
+    seed_strip = strip_imgs(list(seed), gap)
+    seed_w = seed_strip.shape[1]
+    frame_w = fw
+    gen_span = n * (frame_w + gap)  # trailing margin avoids edge slicing
+    W = seed_w + 2 + gen_span
+    H = 2 * fh + 3 + 3  # top row, row gap, bottom row
+    top_canvas = np.full((fh, W, 3), 25, np.uint8)
+    bot_canvas = np.full((fh, W, 3), 25, np.uint8)
+    top_canvas[:, :seed_w] = seed_strip
+    bot_canvas[:, :seed_w] = seed_strip
+    top_canvas[:, seed_w:seed_w + 2] = bcol
+    bot_canvas[:, seed_w:seed_w + 2] = bcol
+    full = np.full((H, W, 3), 25, np.uint8)
+    full[:fh] = top_canvas
+    full[fh + 3:fh + 3 + fh] = bot_canvas
+
     path = out.with_suffix(".mp4")
     scale = 2
-    ff = None
+    gw, gh = W * scale, H * scale
+    ff = subprocess.Popen(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-s", f"{gw + (gw % 2)}x{gh + (gh % 2)}", "-r", "20", "-i", "-",
+         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
+        stdin=subprocess.PIPE)
+    base = full.copy()
+    gc = (W * scale, H * scale)
     for i in range(n):
-        gtop = np.concatenate([strip_imgs(list(seed)), bcol,
-                               strip_imgs(list(gt[:i + 1]))], axis=1)
-        gbot = np.concatenate([strip_imgs(list(seed)), bcol,
-                               strip_imgs(list(pred[:i + 1]))], axis=1)
-        frame = np.concatenate([gtop, np.full((3, gtop.shape[1], 3), 30, np.uint8),
-                                gbot], axis=0)
-        if frame.shape[1] % 2:
-            frame = np.pad(frame, ((0, 0), (0, 1), (0, 0)), mode="edge")
-        if frame.shape[0] % 2:
-            frame = np.pad(frame, ((0, 1), (0, 0), (0, 0)), mode="edge")
-        if ff is None:
-            h, w = frame.shape[:2]
-            ff = subprocess.Popen(
-                ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo",
-                 "-pix_fmt", "rgb24", "-s", f"{w * scale}x{h * scale}", "-r", "20",
-                 "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
-                stdin=subprocess.PIPE)
-        big = np.repeat(np.repeat(frame, scale, axis=0), scale, axis=1)
+        img = base.copy()
+        for j in range(i + 1):
+            x = seed_w + 2 + j * (frame_w + gap)
+            img[:fh, x:x + frame_w] = gt[j]
+            img[fh + 3:fh + 3 + fh, x:x + frame_w] = pred[j]
+        big = np.repeat(np.repeat(img, scale, axis=0), scale, axis=1)
+        if big.shape[0] % 2 or big.shape[1] % 2:
+            big = np.pad(big, ((0, big.shape[0] % 2), (0, big.shape[1] % 2), (0, 0)),
+                         mode="edge")
         ff.stdin.write(big.tobytes())
-    if ff is not None:
-        ff.stdin.close()
-        ff.wait()
+    ff.stdin.close()
+    rc = ff.wait()
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg preview failed with code {rc}")
     return str(path)
 
 
