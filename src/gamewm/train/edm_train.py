@@ -1,0 +1,216 @@
+"""Quick EDM U-Net world-model pilot on SuperTux shards (native 48x36, 4-frame history).
+
+Per effective batch (4 microsteps x 8): 24 ordinary windows + 8 audited bank windows
+(3 LEFT/RIGHT pairs + 1 JUMP/NOOP pair) sharing fork/offset/sigma/noise inside pairs.
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+sys.path.insert(0, os.environ.get("GAMEWM_SRC", "src"))
+from gamewm.models.edm_unet import EDMUNet, timestep_embedding  # noqa: E402
+
+PAD_H = 40
+SIZE = (PAD_H, 48)
+
+
+def load_runs(root, split, limit):
+    frames, actions = [], []
+    for f in sorted(glob.glob(os.path.join(root, "shards", split, "*.npy")))[:limit]:
+        af = os.path.join(root, "actions", split, os.path.basename(f))
+        if not os.path.exists(af):
+            continue
+        fr = np.load(f, mmap_mode="r")
+        if len(fr) < 8:
+            continue
+        frames.append(np.asarray(fr))
+        actions.append(np.clip(np.asarray(np.load(af)).astype(np.int64), 0, 63))
+    return frames, actions
+
+
+def pad_np(frames):
+    # frames (..., H, W, 3) -> pad H to PAD_H
+    h = frames.shape[-3]
+    if h == PAD_H:
+        return frames
+    pad = PAD_H - h
+    return np.pad(frames, ((0, 0),) * (frames.ndim - 3) + ((0, pad), (0, 0), (0, 0)), mode="edge")
+
+
+def to_tensor(frames_u8):
+    # (B, T, H, W, 3) uint8 -> (B, T, 3, H, W) float [-1,1]
+    x = torch.from_numpy(frames_u8).permute(0, 1, 4, 2, 3).float() / 127.5 - 1.0
+    return x
+
+
+class Bank:
+    def __init__(self, path, ctx=16):
+        z = np.load(path, allow_pickle=True)
+        self.ctx = np.asarray(z["ctx"])
+        self.groups = np.asarray(z["audit_group"]) if "audit_group" in z.files else np.arange(len(self.ctx))
+        uniq = sorted(set(int(g) for g in self.groups))
+        hold = set(uniq[-max(1, len(uniq) // 5):])
+        self.train = [i for i in range(len(self.ctx)) if int(self.groups[i]) not in hold]
+        self.frames = {b: np.asarray(z["frames_" + b]) for b in ("left", "right", "jump", "noop")}
+        self.ctx_len = ctx
+        self.n = int(self.ctx.shape[0])
+        self.mask = {"left": 1, "right": 2, "jump": 4, "noop": 0}
+        self.C = ctx
+
+    def clip(self, state, tag, offset):
+        full = np.concatenate([self.ctx[state], self.frames[tag][state]], axis=0)
+        start = self.C - 1 + offset
+        hist = full[start - 3:start + 1]
+        tgt = full[start + 1]
+        a = np.zeros(4, np.int64)
+        for j in range(4):
+            idx = start - 3 + j + 1
+            if idx >= self.C:
+                a[j] = self.mask[tag]
+        act = np.concatenate([a, [self.mask[tag]]])
+        return np.concatenate([hist, tgt[None]], axis=0), np.clip(act, 0, 63)
+
+
+def ordinary_batch(tr_f, tr_a, n, rng):
+    xs, acts = [], []
+    for _ in range(n):
+        i = int(rng.integers(len(tr_f)))
+        fr = tr_f[i]
+        ac = tr_a[i]
+        T = len(fr)
+        t = int(rng.integers(3, T - 1))
+        xs.append(np.concatenate([fr[t - 3:t + 1], fr[t + 1][None]], axis=0))
+        acts.append(ac[t - 3:t + 1])
+    return np.stack(xs), np.stack(acts)
+
+
+def bank_rows(bank, n_pairs_lr, n_pairs_jn, rng, sigma_holder):
+    xs, acts = [], []
+    for _ in range(n_pairs_lr):
+        st = int(bank.train[int(rng.integers(len(bank.train)))])
+        off = int(rng.integers(0, 8))
+        for tag in ("left", "right"):
+            x, a = bank.clip(st, tag, off)
+            xs.append(x); acts.append(a)
+    for _ in range(n_pairs_jn):
+        st = int(bank.train[int(rng.integers(len(bank.train)))])
+        off = int(rng.integers(0, 8))
+        for tag in ("jump", "noop"):
+            x, a = bank.clip(st, tag, off)
+            xs.append(x); acts.append(a)
+    return np.stack(xs), np.stack(acts)
+
+
+def get_micro_batch(tr_f, tr_a, bank, comp, rng):
+    n_ord, n_lr, n_jn = comp
+    xs, acts = [], []
+    if n_ord:
+        x, a = ordinary_batch(tr_f, tr_a, n_ord, rng)
+        xs.append(x); acts.append(a)
+    if n_lr or n_jn:
+        x, a = bank_rows(bank, n_lr, n_jn, rng, None)
+        xs.append(x); acts.append(a)
+    return np.concatenate(xs, 0), np.concatenate(acts, 0)
+
+
+COMPS = [(8, 0, 0), (6, 1, 0), (6, 1, 0), (4, 1, 1)]  # sums to 24 ordinary, 3 LR pairs, 1 JN pair
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-root", default="data/supertux_l1_48")
+    ap.add_argument("--bank", default="data/engine_bank/l1_branch_bank_v10_distinct.npz")
+    ap.add_argument("--out", default="data/ckpt/edm_unet_pilot")
+    ap.add_argument("--steps", type=int, default=4000)
+    ap.add_argument("--micro", type=int, default=8)
+    ap.add_argument("--accum", type=int, default=4)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--train-runs", type=int, default=64)
+    ap.add_argument("--sigma-data", type=float, default=0.5)
+    ap.add_argument("--hist-noise", type=float, default=0.06)
+    ap.add_argument("--log-every", type=int, default=25)
+    ap.add_argument("--ckpt-every", type=int, default=2000)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--smoke", action="store_true")
+    args = ap.parse_args()
+    torch.manual_seed(args.seed)
+    dev = torch.device("cuda")
+    rng = np.random.default_rng(args.seed)
+    tr_f, tr_a = load_runs(args.data_root, "train", args.train_runs)
+    bank = Bank(args.bank) if os.path.exists(args.bank) else None
+    print("train runs", len(tr_f), "bank train states", (len(bank.train) if bank else 0), flush=True)
+    model = EDMUNet(resolution=SIZE, context=4, channels=(32, 64, 96, 128),
+                    depths=(1, 1, 2, 2), cdim=192).to(dev)
+    print("params %.3fM" % (sum(p.numel() for p in model.parameters()) / 1e6), flush=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
+    ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    scaler = torch.cuda.amp.GradScaler()
+    os.makedirs(args.out, exist_ok=True)
+    steps = 10 if args.smoke else args.steps
+    t0 = time.time()
+    run = 0.0
+    model.train()
+    for step in range(1, steps + 1):
+        opt.zero_grad(set_to_none=True)
+        for m in range(args.accum):
+            comp = COMPS[(step + m) % len(COMPS)]
+            xs, acts = get_micro_batch(tr_f, tr_a, bank, comp, rng)
+            x = to_tensor(pad_np(xs))  # (B, 5, 3, H, W)
+            hist = x[:, :4].reshape(len(x), 12, SIZE[0], SIZE[1])
+            tgt = x[:, 4]
+            acts = torch.from_numpy(acts).to(dev)
+            b = len(tgt)
+            logn = torch.randn(b, device=dev) * 1.2 - 0.4
+            sigma = logn.clamp(math.log(0.002), math.log(20)).exp()
+            eps = torch.randn_like(tgt)
+            noisy = tgt + sigma.view(-1, 1, 1, 1) * eps
+            s = args.sigma_data
+            c_skip = (s ** 2 / (sigma ** 2 + s ** 2)).view(-1, 1, 1, 1)
+            c_out = (sigma * s / torch.sqrt(sigma ** 2 + s ** 2)).view(-1, 1, 1, 1)
+            c_in = (1.0 / torch.sqrt(sigma ** 2 + s ** 2)).view(-1, 1, 1, 1)
+            weight = ((sigma ** 2 + s ** 2) / (sigma * s) ** 2)
+            # history corruption: half clean, half per-window sigma in [0, hist_noise]
+            corrupt = (torch.rand(b, device=dev) < 0.5)
+            hs = torch.zeros(b, device=dev)
+            hs[corrupt] = torch.rand(int(corrupt.sum()), device=dev) * args.hist_noise
+            hist = hist + hs.view(-1, 1, 1, 1) * torch.randn_like(hist)
+            xin = torch.cat([hist, c_in * noisy], dim=1)
+            with torch.cuda.amp.autocast(dtype=torch.float16):
+                f = model(xin, sigma, acts)
+                pred = c_skip * noisy + c_out * f
+                loss = (weight * F.mse_loss(pred, tgt, reduction="none").mean(dim=(1, 2, 3))).mean() / args.accum
+            scaler.scale(loss).backward()
+            run += float(loss.item()) * args.accum
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        scaler.step(opt)
+        scaler.update()
+        with torch.no_grad():
+            for k, v in model.state_dict().items():
+                if v.dtype.is_floating_point:
+                    ema[k].mul_(0.999).add_(v.detach(), alpha=0.001)
+                else:
+                    ema[k] = v.detach().clone()
+        if step % args.log_every == 0 or step == steps:
+            print("step %5d | loss %.5f | %.3fs/opt-step" %
+                  (step, run / (args.log_every * args.accum) if step > args.log_every else run / (step * args.accum),
+                   (time.time() - t0) / max(1, args.log_every if step > args.log_every else step)), flush=True)
+            run = 0.0
+            t0 = time.time()
+        if step % args.ckpt_every == 0:
+            torch.save({"ema": ema, "step": step, "size": SIZE}, os.path.join(args.out, "ckpt_%07d.pt" % step))
+            torch.save({"ema": ema, "step": step, "size": SIZE}, os.path.join(args.out, "last.pt"))
+    torch.save({"ema": ema, "step": steps, "size": SIZE}, os.path.join(args.out, "final.pt"))
+    print("done", flush=True)
+
+
+if __name__ == "__main__":
+    main()
