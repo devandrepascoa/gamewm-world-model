@@ -13,6 +13,8 @@ check which goal version was active then — acceptance criteria changed over ti
 | v3 | `2026-11-22_03_mandatory-long-run.md` | 2026-11-22 | added mandatory ≥6–10 h run deliverable (multi-day if slope positive) | long-run planning became mandatory; short pilots only for recipe validation |
 | v4 (ACTIVE) | `2026-11-22_04_action-first-gating.md` | 2026-11-22 | mandatory long run hard-gated on **visible jump + walking** and certified action gate; defined certified gate + deployed-sampler/demo requirements | current work: fix LEFT/RIGHT measurement (bank/tracker/loader) and train action-conditioned motion before any long run |
 
+| v5 (ACTIVE) | `2026-11-22_05_edm-architecture.md` | 2026-11-22 | sharp turn to DIAMOND-style 96×64/16 Hz/12-ID EDM U-Net on the existing dataset; sol+user approval gates; pilot claims withdrawn until corrected | current work: adapt dataset/code, sol review, user approval, then pilot/long run |
+
 ## What changed in practice
 
 - **v1 → v2:** Mac runs (throughput pilot, auto-commit, R2 uploads) are ignored in decisions. Any
@@ -28,7 +30,7 @@ check which goal version was active then — acceptance criteria changed over ti
 
 ## How to use this
 
-1. Read `docs/goals/` newest file first (currently `2026-11-22_04_action-first-gating.md`).
+1. Read `docs/goals/` newest file first (currently `2026-11-22_05_edm-architecture.md`).
 2. For any old report/claim, check the timestamp against the versions above and prefer the
    measurement rules in `01_method.md`.
 3. If requirements change again, add a new file to `docs/goals/` (never edit past goals) and add a
