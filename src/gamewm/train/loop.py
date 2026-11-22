@@ -452,7 +452,20 @@ def train(cfg, resume=False, stop_at=None):
     if init_from and Path(init_from).exists() and not resume:
         ic = torch.load(init_from, map_location="cpu", weights_only=False)
         sd = ic.get("ema") or ic.get("model")
-        model.load_state_dict(sd)
+        try:
+            model.load_state_dict(sd)
+        except RuntimeError:
+            # allow newly added params (e.g. post_conv) to start from their init
+            res = model.load_state_dict(sd, strict=False)
+            missing = set(res.missing_keys)
+            unexpected = set(res.unexpected_keys)
+            allowed = {"post.weight", "post.bias"}
+            if not missing.issubset(allowed) or unexpected:
+                raise RuntimeError(
+                    f"checkpoint mismatch: missing={sorted(missing)} "
+                    f"unexpected={sorted(unexpected)}")
+            print(f"init from {init_from} (step {ic.get('step')}); "
+                  f"new params init: {sorted(missing)}")
         print(f"init from {init_from} (step {ic.get('step')})")
     ema = EMA(model, tn["ema"])
 
