@@ -1,0 +1,9 @@
+# Quality evaluation
+
+- ckpt `data/ckpt/l1_clean60k/ckpt_0007000.pt` | 12 clips | span 116 frames (5.8s)
+- h1-h4 PSNR 25.43 | SSIM 0.788 | LPIPS 0.173 | grad-ratio 0.494 | edge-L1 0.0419
+- moving-region grad-ratio 0.3461140821323458 | edge-L1 0.13251152324179807 | coverage 0.4955471994148361
+
+- 1.0s: free 18.57 dB / repeat 17.98 dB / reset 19.32 dB | free/reset 1.19
+- 3.0s: free 18.38 dB / repeat 17.23 dB / reset 19.57 dB | free/reset 1.32
+- 5.0s: free 17.11 dB / repeat 16.39 dB / reset 17.95 dB | free/reset 1.21

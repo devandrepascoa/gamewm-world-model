@@ -35,7 +35,7 @@ train:
   dedup: true
   dedup_factor: 0.5
   dedup_threshold: 0.3
-  ema: 0.999
+  ema: 0.998001
   eval_every: 2500
   eval_steps: 1
   event_weights: true
@@ -53,13 +53,13 @@ train:
   sample_every_steps: 1500
   sched_sampling:
     p_max: 0.25
-    ramp_steps: 2000
+    ramp_steps: 1000
     weight: 0.5
     control: gen
-    start: 2500
+    start: 1250
     max_prev_chunks: 11
   seed: 0
   steps: 60000
   t1_frac: 0.25
-  warmup: 500
+  warmup: 250
   weight_decay: 0.01
