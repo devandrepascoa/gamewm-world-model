@@ -85,6 +85,11 @@ def _macos_gpu_info():
         out["error"] = "bad json"
         out["age"] = mtime_age()
         return out
+    if not isinstance(data, dict):
+        out["status"] = "error"
+        out["error"] = "probe JSON is not an object"
+        out["age"] = mtime_age()
+        return out
     ts = data.get("ts")
     try:
         age = round(time.time() - float(ts), 1)

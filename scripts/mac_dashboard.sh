@@ -44,7 +44,7 @@ PROBE_PID=$!
 DASH_PID=$!
 READY=0
 for _ in $(seq 1 100); do
-  if curl -sf -o /dev/null "http://127.0.0.1:$PORT/"; then READY=1; break; fi
+  if curl -sf --max-time 1 -o /dev/null "http://127.0.0.1:$PORT/"; then READY=1; break; fi
   if ! kill -0 "$DASH_PID" 2>/dev/null; then echo "dashboard exited before answering on port $PORT" >&2; exit 1; fi
   sleep 0.2
 done
