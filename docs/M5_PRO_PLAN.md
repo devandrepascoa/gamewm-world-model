@@ -87,8 +87,8 @@ Expected last line: `2.x.x True`.
 
 ## 2. Data — one single download link (private Cloudflare R2)
 
-Everything the Mac needs is in **one tarball** (~191 MB): a validation-eligible subset dataset
-(12 train + 8 test runs with shards/valid/actions; the builder reports actual coverage), the required dataset metadata (`event_frames.json`, `manifest.json`,
+Everything the Mac needs is in **one tarball** (~297 MB): a validation-eligible subset dataset
+(20 train + 12 test runs with shards/valid/actions; 5 s and 10 s Mac manifests included; the builder reports actual coverage), the required dataset metadata (`event_frames.json`, `manifest.json`,
 `novelty/`), the cached engine bank, and the frozen clip manifest. The bucket is private; the
 link below is a **presigned URL** (committed here at the user's request; expires
 **2026-11-29** — regenerate with `rclone link r2:gamewm-mac/gamewm_mac_kit.tar --expire 168h`
@@ -96,8 +96,8 @@ and update this file + its sha256).
 
 ```bash
 cd ~/IdeaProjects/gamewm-world-model   # ALWAYS extract from the repo root
-curl -fL "https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com/gamewm-mac/gamewm_mac_kit.tar?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=8eb3cfb62490eeb96ec6bd6e6ed2a22a%2F20261122%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261122T144036Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=e0f116497a998b005215ffc58925707ba76ba83c826e6b519b7c4fd5515500ba" -o gamewm_mac_kit.tar
-# integrity: sha256 must equal 0ec504e3cafbab087cf726ad1dd75cd751ef6dd49260cf36bcefd4275a28cfc3
+curl -fL "https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com/gamewm-mac/gamewm_mac_kit.tar?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=8eb3cfb62490eeb96ec6bd6e6ed2a22a%2F20261122%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261122T144313Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=c87d6556a765c37a41efb499c8900ecc029d176fc6bdf803c4b56a538e3da1d9" -o gamewm_mac_kit.tar
+# integrity: sha256 must equal 34a650052851cb46b2a2a40f76f9dbd8edb19f76fd60b539273ba177b8e22f9e
 shasum -a 256 gamewm_mac_kit.tar
 tar -xf gamewm_mac_kit.tar             # creates ./data/ + reports/clips_val_15.json
 ls data/supertux_l1_48                 # shards valid actions novelty + event_frames.json + manifest.json
@@ -163,13 +163,14 @@ python -m gamewm.train --config /tmp/m5_bench.yaml --steps 400 \
 # steady-state = mean s_per_step over /tmp/m5_bench/log.csv rows with step > 250
 ```
 
-Use **measured end-to-end training wall time per step** (include batch retrieval; logged
-`s_per_step` excludes it) and reserve explicit eval/save overhead. Budget formula for a target
-duration `T` seconds:
+Use **measured end-to-end training wall time per step** on the real 384/12 config with the
+**full depth-11 auxiliary schedule** (include batch retrieval; logged `s_per_step` excludes both)
+and reserve explicit eval+save overhead. Budget formula for a target duration `T` seconds:
 
 ```
-overhead  = measured time of one routine eval + one save (× number of evals) + 120 s buffer
-steps     = floor((T - overhead) / wall_s_per_step)   # round down to a multiple of 4
+overhead  = measured time of one routine eval (× evals) + measured checkpoint saves
+            (× saves) + 120 s buffer; measure wall_s_per_step WITH the full auxiliary schedule on
+steps     = floor((T - overhead) / wall_s_per_step)   # round DOWN to a multiple of EVALS
 eval_every = steps // EVALS                          # EVALS = 4..8 (final step included)
 ```
 
@@ -182,9 +183,11 @@ Planned durations (the plan is not limited to one hour):
 | **3 h** | 8 | strongest same-day signal |
 | **day-long** | every 30–60 min (~24–48) | pin best/last, resume-safe; run when a recipe looks promising |
 
-The Mac is expected to be fast (3.1 ms one-step chunk on 256/8), so a 2–3 h run may reach tens
-of thousands of steps. Do not shorten the run just because a smaller model "looked fine" after
-an hour; report the target duration actually achieved.
+For day-long/resumed runs, keep the **same effective `steps` and `eval_every`** (the cosine
+schedule is tied to `steps`; changing it mid-run changes the LR trajectory). The Mac is expected
+to be fast (3.1 ms one-step chunk on 256/8), so 2–3 h may reach tens of thousands of steps. Do
+not shorten the run just because a smaller model "looked fine" after an hour; report the target
+duration actually achieved.
 
 ## 3.5 Smoke-test the validation path on the Mac before going offline
 
@@ -273,15 +276,14 @@ python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
   --split val --chunks 15 --clips-file reports/clips_val_15_mac.json \
   --out reports/rollout_m5_capacity_val15.json
 
-# HORIZON minimum: 10 s (50 chunks) — mandatory when clips are long enough
+# HORIZON actual-minimum: 10 s (50 chunks) on the 216-frame Mac manifest
 python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
-  --split val --chunks 50 --clips-file reports/clips_val_15_mac.json \
-  --out reports/rollout_m5_capacity_10s.json || true
+  --split val --chunks 50 --clips-file reports/clips_val_50_mac.json \
+  --out reports/rollout_m5_capacity_10s.json
 
-# HORIZON ideal: 30 s (150 chunks) only where clips are long enough; report coverage/horizon
-python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
-  --split val --chunks 150 --clips-file reports/clips_val_15_mac.json \
-  --out reports/rollout_m5_capacity_30s.json || true
+# HORIZON ideal: 30 s (150 chunks, need=616). The kit has ZERO 616-frame valid spans, so this
+# is UNEVALUATED on the Mac — run it on the 3060 with the full dataset. Do not use `|| true`:
+# a real eval error must fail the deliverable.
 
 # realtime claim for THIS architecture (256/8 timing does not transfer to 384/12)
 python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_m5_capacity/final.pt --batch 1
@@ -293,7 +295,7 @@ If seams remain the main visual defect after the 384/12 run, the next step is **
 not a jump to 512-wide.
 
 Send back `reports/*m5*` and `results/` via git; optionally upload the final weights to R2 (`rclone copy data/ckpt/l1_m5_capacity/final.pt r2:gamewm-mac/mac_results/`) and note it in the commit (no rsync to
-the 3060 laptop under the same paths).
+the 3060 laptop under the same paths; the final commit must use the SAME canonical block above).
 
 ### Success looks like
 
@@ -387,7 +389,7 @@ python -m gamewm.scripts.quality_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
 python -m gamewm.scripts.engine_bank score --bank data/engine_bank/l1_branch_bank.npz \
   --ckpt data/ckpt/l1_m5_capacity/final.pt --out reports/engine_m5_capacity.md
 python -m gamewm.scripts.rollout_eval --ckpt data/ckpt/l1_m5_capacity/final.pt \
-  --split val --chunks 15 --clips-file reports/clips_val_15.json \
+  --split val --chunks 15 --clips-file reports/clips_val_15_mac.json \
   --out reports/rollout_m5_capacity_val15.json
 cp data/ckpt/l1_m5_capacity/metrics.csv results/l1_m5_capacity/final_metrics.csv
 cp data/ckpt/l1_m5_capacity/log.csv     results/l1_m5_capacity/final_log.csv
