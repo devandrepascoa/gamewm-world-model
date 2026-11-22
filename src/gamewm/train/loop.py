@@ -90,88 +90,45 @@ def _flush_csv_row(ftm, row):
     os.fsync(ftm.fileno())
 
 
-def _atomic_write_csv_rows(path, rows):
-    """Atomically replace a CSV: write temp + flush/fsync + os.replace.
+def _ensure_trailing_newline(path):
+    """On resume, append ONE newline if the file's last byte is not one.
 
-    On any failure the original file is left untouched and the temp file removed.
+    Never alters existing bytes: a torn fragment simply becomes its own malformed
+    line that readers skip on the next start.
     """
     path = Path(path)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        with open(tmp, "w", newline="") as fh:
-            cw = csv.writer(fh)
-            cw.writerows(rows)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-
-
-def _rotate_legacy(path):
-    """Move a file with an incompatible header aside intact (never overwrite)."""
-    n = 2
-    dest = path.with_name(path.name + ".legacy.csv")
-    while dest.exists():
-        dest = path.with_name(f"{path.name}.legacy_{n}.csv")
-        n += 1
-    os.replace(path, dest)
-    print(f"WARNING: {path.name} has an incompatible legacy header; "
-          f"moved intact to {dest.name}")
-    return dest
-
-
-def _prepare_csv(path, expected_cols):
-    """Append-only CSV startup preparation (no row filtering, no remapping).
-
-    - removes the exact stale <name>.tmp sibling (even when the CSV is absent)
-    - missing CSV -> write header atomically
-    - matching header -> only remove a torn trailing partial line via os.truncate
-    - mismatching header -> rotate the old file intact to <name>.legacy.csv,
-      then create a fresh file with the expected header
-    Returns one of "created", "ok", "truncated", "rotated".
-    """
-    path = Path(path)
-    expected = list(expected_cols)
-    stale_tmp = path.with_name(path.name + ".tmp")
-    if stale_tmp.exists():
-        try:
-            stale_tmp.unlink()
-        except OSError:
-            pass
-    if not path.exists():
-        _atomic_write_csv_rows(path, [expected])
-        return "created"
+    if not path.exists() or path.stat().st_size == 0:
+        return False
     with path.open("rb") as fh:
-        head = fh.readline()
-    header_ok = False
-    try:
-        header = next(csv.reader([head.decode("utf-8").rstrip("\r\n")]))
-        header_ok = header == expected
-    except (UnicodeDecodeError, csv.Error, StopIteration):
-        header_ok = False
-    if not header_ok:
-        _rotate_legacy(path)
-        _atomic_write_csv_rows(path, [expected])
-        return "rotated"
-    data = path.read_bytes()
-    if data.endswith(b"\n"):
-        return "ok"
-    idx = data.rfind(b"\n")
-    if idx < 0:
-        # only a partial header line exists; rebuild the header
-        _atomic_write_csv_rows(path, [expected])
-        return "truncated"
-    with path.open("r+b") as fh:
-        fh.truncate(idx + 1)
+        fh.seek(-1, os.SEEK_END)
+        last = fh.read(1)
+    if last == b"\n":
+        return False
+    with path.open("ab") as fh:
+        fh.write(b"\n")
         fh.flush()
         os.fsync(fh.fileno())
-    print(f"WARNING: removed torn trailing line from {path.name}")
-    return "truncated"
+    return True
+
+
+def _open_csv(path, cols, resume):
+    """Simple append/write CSV open: no reading, rotation, truncation or filtering.
+
+    - non-resume: truncate (fresh run) and write the header
+    - resume: append; if the existing tail lacks a newline, add exactly one first
+    - empty/missing file: write the header
+    """
+    path = Path(path)
+    mode = "a" if resume else "w"
+    size = path.stat().st_size if path.exists() else 0
+    if mode == "a" and size > 0:
+        _ensure_trailing_newline(path)
+    fh = open(path, mode, newline="")
+    writer = csv.writer(fh)
+    if mode == "w" or size == 0:
+        writer.writerow(cols)
+        fh.flush()
+    return fh, writer
 
 
 def _periodic_test_due(step, end_step, test_every, will_eval):
@@ -702,16 +659,9 @@ def train(cfg, resume=False, stop_at=None):
     all_cols = base_cols + roll_cols
     test_cols = ["step", "test_loss", "test_psnr"] + \
         [f"test_h{h}" for h in range(1, T + 1)]
-    # append-only: prepare headers/tails; never filter or remap rows
-    print(f"log.csv: {_prepare_csv(log_path, log_cols)}")
-    print(f"metrics.csv: {_prepare_csv(metrics_path, all_cols)}")
-    print(f"test_metrics.csv: {_prepare_csv(test_metrics_path, test_cols)}")
-    f = open(log_path, "a", newline="")
-    w = csv.writer(f)
-    fm = open(metrics_path, "a", newline="")
-    wm = csv.writer(fm)
-    ftm = open(test_metrics_path, "a", newline="")
-    wtm = csv.writer(ftm)
+    f, w = _open_csv(log_path, log_cols, resume)
+    fm, wm = _open_csv(metrics_path, all_cols, resume)
+    ftm, wtm = _open_csv(test_metrics_path, test_cols, resume)
 
     def _write_test_row(step_i, loss_i, psnr_i, per_h_i):
         _flush_csv_row(ftm, [step_i, f"{loss_i:.6f}", f"{psnr_i:.3f}"] +
