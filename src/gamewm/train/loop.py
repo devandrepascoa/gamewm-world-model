@@ -164,6 +164,19 @@ class EMA:
         return {k: v.detach().cpu() for k, v in self.shadow.items()}
 
 
+def _motion_loss(pred, target):
+    """Temporal-difference (motion) loss: encourages actual frame-to-frame change.
+
+    A static (mean-collapse) prediction has zero temporal difference, which pixel
+    MSE tolerates when motion is small; this term penalizes that directly and keeps
+    the direction because the difference is signed.
+    """
+    if pred.shape[2] < 2:
+        return pred.new_zeros(())
+    return torch.nn.functional.mse_loss(pred[:, :, 1:] - pred[:, :, :-1],
+                                        target[:, :, 1:] - target[:, :, :-1])
+
+
 def lr_at(step, base_lr, warmup, total):
     if step < warmup:
         return base_lr * (step + 1) / warmup
@@ -911,6 +924,7 @@ def train(cfg, resume=False, stop_at=None):
                 pred = model(inp, t, grad_ckpt=grad_ckpt, act=bits_model)[:, :, -T:]
                 loss = F.mse_loss(pred.float(), x0_target.float())
                 gw = float(tn.get("grad_loss", 0.0))
+                mw = float(tn.get("motion_loss", 0.0))
                 if gw > 0.0:
                     # edge/anti-blur loss: L1 on horizontal + vertical RGB gradients
                     pf, tf = pred.float(), x0_target.float()
@@ -972,6 +986,8 @@ def train(cfg, resume=False, stop_at=None):
                     with torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
                         pred2 = model(inp2, t2, grad_ckpt=grad_ckpt, act=bits2)[:, :, -T:]
                         aux = F.mse_loss(pred2.float(), gt2.float())
+                        if mw > 0.0:
+                            aux = aux + mw * _motion_loss(pred2.float(), gt2.float())
                         loss = loss + float(sched.get("weight", 0.5)) * aux
                     aux_sum = locals().get("aux_sum", 0.0) + float(aux.item())
                     aux_cnt = locals().get("aux_cnt", 0) + 1
