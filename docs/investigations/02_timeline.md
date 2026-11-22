@@ -2,6 +2,12 @@
 
 Dates are 2026-11-22 unless noted. Commits are on branch `master` unless stated.
 
+## Goal changes (binding)
+
+- v1 initial three-requirement goal; v2 Mac out of scope; v3 mandatory 6–10 h run; **v4 (active)
+  action-first gating** — see `docs/goals/` and `11_goal_history.md`. Experiments below are tagged
+  by the goal version in force at the time.
+
 ## Phase A — dataset + first training
 
 - SuperTux engine vendored (`vendor/supertux`), bot + session capture (`supertux_bot`), 48×36

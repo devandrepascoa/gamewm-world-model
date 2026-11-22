@@ -1,14 +1,20 @@
 # 10 — Current state and exact next actions
 
-Last updated 2026-11-22 ~17:15 (Europe/Lisbon). Update this file whenever state changes.
+Last updated 2026-11-22 ~17:35 (Europe/Lisbon). Active goal: `docs/goals/2026-11-22_04_action-first-gating.md` (action-first gating; see `11_goal_history.md`). Update this file whenever state changes.
 
 ## What is running
 
-- **Aligned v10 bank rebuild** (main worktree temporarily on branch `bank-build` at commit
-  `c3ed33c`): `scripts/build_banks_final.sh` detached, log `/tmp/build_banks_final.log`. Builds
-  58-state train bank → audit → 60-state fresh bank → audit into
-  `data/engine_bank/l1_branch_bank_v10*.npz` / `*_fresh_v10*.npz`.
-- GPU: idle (pilots finished). Thermal: firmware fans, 90 W limit, gaming profile.
+- **Walking pilot, gen arm**: `l1_act5s_gen_v2` (init `l1_long5s60k/final.pt`, 116f/depth-24,
+  matched-pair action bank, 2 bank slots), detached, log `/tmp/act5s_gen_v2.log`, 15k steps,
+  eval every 1.5k. This is the first training attempt whose success = visible LEFT/RIGHT motion.
+- **Bigger aligned bank rebuild**: `/tmp/build_banks_v2.sh` detached, log
+  `/tmp/build_banks_v2.log`, using `--prefix-min` disjoint prefix grids (train grid 60+4k, fresh
+  grid 22+4k; level-end rejections previously capped accepted states at ~25). Builds 100-state
+  train and fresh banks + audits into `data/engine_bank/l1_branch_bank_v10*`.
+- GPU ~43% (training) + CPU engine workers (bank build); thermal firmware fans / 90 W / gaming.
+- Earlier small bank: `l1_branch_bank_v10_distinct.npz` has 25 audited states (used by this pilot);
+  its positive control currently FAILS (LR 12%, JUMP 10%) — tracker needs debugging before
+  certification (see below).
 
 ## What is done
 
@@ -19,6 +25,13 @@ Last updated 2026-11-22 ~17:15 (Europe/Lisbon). Update this file whenever state 
 - `fix/bank-scorer` has: round-7/8 gate work, matched-pair loader, builder fork-pause onset fix
   (`c3ed33c`). **Not yet approved/merged.**
 - Demo input fix `fix/play-input` in progress (subagent; latch semantics + tests).
+
+## Active goal (binding)
+
+`docs/goals/2026-11-22_04_action-first-gating.md`: jump + walking must visibly work and the
+certified action gate must pass **before** the mandatory 6–10 h run. The gate's real positive
+control currently fails on new real footage (LR 12%, JUMP 10%), so certification is blocked until
+the tracker is fixed; pilot training can proceed meanwhile (only the long run is gated).
 
 ## Blocked / in review (sol medium)
 

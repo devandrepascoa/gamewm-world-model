@@ -50,6 +50,20 @@ Laptop conventions: long jobs **must** be detached (`/home/andrepascoa/Documents
 - M5 Pro plan: `gamewm/docs/M5_PRO_PLAN.md`; status: `gamewm/docs/STATUS.md`
 - Codex review session (same session for all reviews): `01a200a8-009d-7280-a9ed-dbb5baf3858b`
 
+## Goals (binding)
+
+`docs/goals/` holds the versioned, binding project goal. **The active goal is the
+highest-numbered file in that folder** (latest by name, e.g. `2026-11-22_04_action-first-gating.md`).
+
+- Read the active goal file before planning any run/evaluation. Requirements in it (render, certified
+  action gates, 3–5 s stability thresholds, mandatory long run, scope exclusions, checkpoint lineage,
+  measurement rules) are acceptance criteria, not suggestions.
+- When goals change, ADD a new file to `docs/goals/` (never rewrite/delete past goals) with date,
+  status, what changed and why, and the full current goal text.
+- Record the change in `docs/investigations/11_goal_history.md` and reference the active goal version
+  in current investigations/experiments.
+- Docs-only; no codex review needed for goal documents, but they must stay consistent with reality.
+
 ## Investigation log (mandatory)
 
 `docs/investigations/` is the scientific chain of thought of this project: hypotheses,

@@ -36,6 +36,8 @@ the timestep embedding, one-step sampler for rollouts. ~10.31 M params.
 
 ## Reading order
 
+0. **`docs/goals/`** — binding goal (newest file is active; currently
+   `2026-11-22_04_action-first-gating.md`).
 1. `01_method.md` — measurement philosophy, gate definitions, review process, rules.
 2. `02_timeline.md` — chronological phases, runs, commits, what each experiment concluded.
 3. `03_data_and_banks.md` — dataset, engine bank construction, the bugs that made banks unusable.
@@ -46,6 +48,7 @@ the timestep embedding, one-step sampler for rollouts. ~10.31 M params.
 8. `08_metrics_ledger.md` — all numbers with their evaluator/manifest version.
 9. `09_decisions.md` — ADR-style decisions (D1, D2, …) and the reasoning.
 10. `10_current_state_and_next.md` — what is running, what is blocked, exact next actions.
+11. `11_goal_history.md` — how/why the goal changed over time (link to `docs/goals/`).
 
 ## Ground rules for a new model
 
