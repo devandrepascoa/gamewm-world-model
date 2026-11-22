@@ -66,10 +66,9 @@ command per line. Heredocs (`<<'PY'`) are fine; inline comments are not.
    `ssh laptop 'pgrep -af "<job>"'` / log tails — do not assume a job died.
 1. GPU or nothing for gamewm training/evals (CUDA or Apple MPS; CPU raises).
 2. Every gamewm code/config change goes through the codex review loop until approved.
-   EXCEPTION (user instruction 2026-11-22): all **trainer/eval/bank correctness fix** reviews
-   (branches `fix/trainer-eval`, `fix/bank-scorer`, and follow-ups) must be reviewed by a
-   **fresh `gpt-6.2-astra`, reasoning medium** session — not the standing sol session. Other
-   setup/plan reviews keep using gpt-6.2-sol medium in the same session.
+   User instruction 2026-11-22: **never spawn gpt-6.2-astra** sessions (usage-limit churn);
+   all reviews, including trainer/eval/bank correctness fixes, use **gpt-6.2-sol, reasoning
+   medium** in the standing session.
    Codex invocation (same session) must be explicitly `gpt-6.2-sol`, reasoning effort
    `medium`: `codex exec resume 01a200a8-009d-7280-a9ed-dbb5baf3858b \
    -c model=gpt-6.2-sol -c model_reasoning_effort=medium - < prompt.txt`.
