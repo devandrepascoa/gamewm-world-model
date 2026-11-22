@@ -44,4 +44,27 @@ for arm in ("gen","ctl"):
           f"mov_edge {(q['motion']['edge_l1'] or 0):.4f} | free {d['free_mse']:.4f} reset {d['reset_mse']:.4f} "
           f"ratio {d['free_over_reset']:.2f}")
 PY
+log "fresh held-out bank (60 states, disjoint prefixes) + action-arm scoring"
+if [ ! -f data/engine_bank/l1_branch_bank_fresh.npz ]; then
+  .venv/bin/python -m gamewm.scripts.engine_bank build --states 60 --workers 12 \
+    --prefix-start 100 --out data/engine_bank/l1_branch_bank_fresh.npz
+fi
+for arm in gen ctl; do
+  .venv/bin/python -m gamewm.scripts.engine_bank score \
+    --bank data/engine_bank/l1_branch_bank_fresh.npz \
+    --ckpt data/ckpt/l1_act_$arm/ckpt_015000.pt \
+    --out reports/engine_act_${arm}_fresh.md
+done
+.venv/bin/python - <<'PY'
+import json
+for arm in ("gen","ctl"):
+    for tag,path in (("bank","reports/engine_act_%s.json"),("fresh","reports/engine_act_%s_fresh.json")):
+        try:
+            d=json.load(open(path%arm))
+        except Exception as e:
+            print(arm,tag,"missing",e); continue
+        print(f"{arm} {tag}: LR {d['lr_accuracy']:.1%} ({d['lr_states']} states) "
+              f"JUMP {d['jump_accuracy']:.1%} ({d['jump_states']} states) "
+              f"gates={d['gates']}")
+PY
 echo PIPELINE3_DONE $(date)
