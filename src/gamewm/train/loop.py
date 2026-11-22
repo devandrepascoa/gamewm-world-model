@@ -706,12 +706,12 @@ def train(cfg, resume=False, stop_at=None):
                           f" n={locals()['aux_cnt']} depths={dict(sorted(locals().get('depth_counts', {}).items()))}",
                           end="")
                 print()
-                aux_sum, aux_cnt, depth_counts = 0.0, 0, {}
-                gpu_mb = torch.cuda.max_memory_allocated() / 1e6 if dev.type == "cuda" else 0.0
                 _an = locals().get("aux_cnt", 0)
                 _al = locals().get("aux_sum", 0.0) / _an if _an else ""
                 _dc = locals().get("depth_counts", {})
                 _dm = max(_dc) if _dc else ""
+                aux_sum, aux_cnt, depth_counts = 0.0, 0, {}
+                gpu_mb = torch.cuda.max_memory_allocated() / 1e6 if dev.type == "cuda" else 0.0
                 w.writerow([step, f"{run_loss / n_run:.6f}", f"{lr:.3e}", f"{dt:.4f}",
                             f"{gnorm:.3f}", f"{gpu_mb:.1f}", f"{loss_ema:.6f}",
                             f"{_al:.6f}" if _al != "" else "", _an, _dm])
