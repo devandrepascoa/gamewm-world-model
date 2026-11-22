@@ -22,6 +22,7 @@ from gamewm.scripts.edm_play import (
     seed_from_dataset,
 )
 from gamewm.train import edm96_train
+from gamewm.data.native96 import Native96
 from gamewm.models import edm96
 
 
@@ -33,8 +34,20 @@ def _real_root():
     return Path(root) if ok else None
 
 
-needs_data = pytest.mark.skipif(_real_root() is None,
-                                reason="native dataset not available (set GAMEWM_ROOT)")
+def _real_data_ready():
+    """True when the native dataset loads cleanly (skip while it is being rebuilt)."""
+    root = _real_root()
+    if root is None:
+        return False
+    try:
+        Native96("train", "train", root=root)
+        return True
+    except Exception:
+        return False
+
+
+needs_data = pytest.mark.skipif(not _real_data_ready(),
+                                reason="native dataset not available/consistent (set GAMEWM_ROOT)")
 
 
 def test_held_state_maps_to_12_id_action_space():

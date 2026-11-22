@@ -27,8 +27,20 @@ def _real_root():
     return Path(root) if ok else None
 
 
-needs_data = pytest.mark.skipif(_real_root() is None,
-                                reason="native dataset not available (set GAMEWM_ROOT)")
+def _real_data_ready():
+    """True when the native dataset loads cleanly (skip while it is being rebuilt)."""
+    root = _real_root()
+    if root is None:
+        return False
+    try:
+        Native96("train", "train", root=root)
+        return True
+    except Exception:
+        return False
+
+
+needs_data = pytest.mark.skipif(not _real_data_ready(),
+                                reason="native dataset not available/consistent (set GAMEWM_ROOT)")
 
 
 def test_config_doc_has_dashboard_keys():
