@@ -84,9 +84,9 @@ def find_clips(ds, need, per_run=1, max_runs=None):
         if not len(starts):
             continue
         take = min(per_run, len(starts))
-        # distinct, evenly spread starts
+        # distinct, evenly spread POSITIONS into the starts array
         if take <= 1:
-            idx = [int(starts[len(starts) // 2])]
+            pos = [len(starts) // 2]
         else:
             pos = sorted(set(int(round(v)) for v in
                              np.linspace(0, len(starts) - 1, take)))
@@ -96,9 +96,11 @@ def find_clips(ds, need, per_run=1, max_runs=None):
                         pos.append(p)
                         break
                 pos = sorted(pos)
-            idx = [int(starts[p]) for p in pos[:take]]
-        for j in idx:
-            clips.append({"file": str(f), "run": f.stem, "start": int(starts[j])})
+            pos = pos[:take]
+        for p in pos:
+            clips.append({"file": str(f), "run": f.stem, "start": int(starts[p])})
+            if max_runs is not None and len(clips) >= max_runs:
+                break
         if max_runs is not None and len(clips) >= max_runs:
             break
     return clips
@@ -106,8 +108,13 @@ def find_clips(ds, need, per_run=1, max_runs=None):
 
 def validate_clips(clips, ds, need, split):
     ok = []
+    seen = set()
     for c in clips:
         f = Path(c["file"])
+        key = (str(f), int(c["start"]))
+        if key in seen:
+            continue
+        seen.add(key)
         if f not in ds.files:
             continue
         start = int(c["start"])
