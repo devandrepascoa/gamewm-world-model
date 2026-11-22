@@ -145,11 +145,15 @@ def build(args):
                 branches[tag] = np.ascontiguousarray(vids[b_l:b_l + K])
             if len(branches) != 4:
                 continue
+            settled = tel_l[b_l - 1] if b_l - 1 < len(tel_l) else tel_l[-1]
+            vel = float(tel_l[b_l - 1, 0] - tel_l[max(0, b_l - 6), 0]) / 5.0
             results.append({
                 "id": item["id"], "prefix": P, "branch": b_l,
                 "prefix_err": pref_err,
                 "gt_dx_left": gt_dx_l, "gt_dx_right": gt_dx_r,
                 "gt_jump": gt_jump, "gt_noop": gt_noop,
+                "state_x": float(settled[0]), "state_y": float(settled[1]),
+                "on_ground": float(settled[2]), "vel_x": vel,
                 "ctx": ctx,
                 "frames": {k: v for k, v in branches.items()},
             })
@@ -165,6 +169,10 @@ def build(args):
         "prefix": np.array([r["prefix"] for r in results], np.int32),
         "branch": np.array([r["branch"] for r in results], np.int32),
         "prefix_err": np.array([r["prefix_err"] for r in results], np.float32),
+        "state_x": np.array([r["state_x"] for r in results], np.float32),
+        "state_y": np.array([r["state_y"] for r in results], np.float32),
+        "on_ground": np.array([r["on_ground"] for r in results], np.float32),
+        "vel_x": np.array([r["vel_x"] for r in results], np.float32),
         "gt_dx_left": np.array([r["gt_dx_left"] for r in results], np.float32),
         "gt_dx_right": np.array([r["gt_dx_right"] for r in results], np.float32),
         "gt_jump": np.array([r["gt_jump"] for r in results], np.float32),

@@ -12,6 +12,25 @@ import cv2
 import numpy as np
 
 
+def state_key(bank, i, x_tol=6.0):
+    """Engine-state key: settled x quantised + grounded flag."""
+    if "state_x" not in bank.files:
+        return None
+    x = round(float(bank["state_x"][i]) / x_tol)
+    g = round(float(bank["on_ground"][i]))
+    return (x, g)
+
+
+def load_state(bank):
+    if "state_x" not in bank.files:
+        return None
+    return list(zip(np.asarray(bank["state_x"], np.float32),
+                    np.asarray(bank["state_y"], np.float32),
+                    np.asarray(bank["on_ground"], np.float32),
+                    np.asarray(bank.get("vel_x", np.zeros(len(bank["state_x"]))),
+                               np.float32)))
+
+
 def signatures(bank, size=8):
     """Tiny grayscale signature of the settled context (last context frame)."""
     ctx = bank["ctx"]  # (N,16,36,48,3)
@@ -41,17 +60,20 @@ def main():
     bank = np.load(args.bank, allow_pickle=True)
     sigs = signatures(bank)
     n = len(sigs)
+    keys = [state_key(bank, i) for i in range(n)]
     keep = []
     for i in range(n):
         dup = False
         for j in keep:
             d = float(np.linalg.norm(sigs[i].reshape(-1) - sigs[j].reshape(-1)))
-            if d <= args.dup_thresh:
+            same_state = keys[i] == keys[j] if keys[i] is not None else True
+            if same_state and d <= args.dup_thresh:
                 dup = True
                 break
         if not dup:
             keep.append(i)
-    print(f"internal duplicates: {n - len(keep)} / {n} -> {len(keep)} distinct states")
+    print(f"internal duplicates (same engine state + near-identical frame): "
+          f"{n - len(keep)} / {n} -> {len(keep)} distinct states")
 
     overlap = 0
     if args.ref:
