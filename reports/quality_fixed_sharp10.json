@@ -1,0 +1,9 @@
+# Quality evaluation
+
+- ckpt `data/ckpt/l1_sharp10/best.pt` | 12 clips | span 116 frames (5.8s)
+- h1-h4 PSNR 28.48 | SSIM 0.942 | LPIPS 0.014 | grad-ratio 0.940 | edge-L1 0.0206
+- moving-region grad-ratio 0.8572887082954307 | edge-L1 0.06594466035150819 | coverage 0.4955471994148361
+
+- 1.0s: free 20.27 dB / repeat 17.98 dB / reset 25.23 dB | free/reset 3.13
+- 3.0s: free 17.44 dB / repeat 17.23 dB / reset 28.55 dB | free/reset 12.90
+- 5.0s: free 16.35 dB / repeat 16.39 dB / reset 21.89 dB | free/reset 3.58

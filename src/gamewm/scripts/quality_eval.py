@@ -251,7 +251,7 @@ def main():
         lines.append(f"- {int(h[1:]) / 20:.1f}s: free {v['free_psnr']:.2f} dB / "
                      f"repeat {psnr_mse(v['repeat_mse']):.2f} dB / reset "
                      f"{psnr_mse(v['reset_mse']):.2f} dB | free/reset {v['free_over_reset']:.2f}")
-    op.write_text("\n".join(lines) + "\n")
+    op.with_suffix(".md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
 
