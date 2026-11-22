@@ -190,7 +190,7 @@ def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/
     import numpy as np
     try:
         from gamewm.models.edm_unet import EDMUNet
-        from gamewm.scripts.edm_probe import to_model, roll, bg_shift, tux_template, track
+        from gamewm.scripts.edm_probe import to_model, roll, bg_shift, tux_template, track, sample_frame
         em = EDMUNet(resolution=(PAD_H, 48), context=4).to(dev)
         em.load_state_dict({k: v for k, v in ema.items()})
         em.eval()
@@ -233,7 +233,7 @@ def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/
                 a0 = int(ac[st + 3]) & 63
                 hist = to_model(h4)
                 x = sample_frame(em, hist, torch.tensor([[a0] * 5], device=dev), steps, dev, seed=7919)
-                pred = x.clamp(-1, 1).to(torch.uint8).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
+                pred = ((x.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
                 os_psnr.append(_psnr(pred, gt))
                 # free rollout with GT actions
                 hist_t = to_model(h4).to(dev)
@@ -241,12 +241,12 @@ def checkpoint_eval(model, ema, bank, out_dir, dev, step=0, clips_path="reports/
                 for i in range(20):
                     act = int(ac[st + 3 + i]) & 63
                     xi = sample_frame(em, cur, torch.tensor([[act] * 5], device=dev), steps, dev, seed=9000 + i)
-                    pi = xi.clamp(-1, 1).to(torch.uint8).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
+                    pi = ((xi.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
                     gi = np.asarray(fr[st + 4 + i]) if st + 4 + i < len(fr) else gt
                     h = i + 1
                     if h in roll:
                         roll[h].append(_psnr(pi, gi))
-                    nxt = (xi.clamp(-1, 1))
+                    nxt = xi.clamp(-1, 1).to(torch.float32)
                     cur = pad_t(torch.cat([cur[0, 1:], nxt.permute(0, 3, 1, 2)[0]], dim=0)[None]).clamp(-1, 1)
             one_step = float(np.mean(os_psnr)) if os_psnr else 0.0
             rh = {h: (float(np.mean(v)) if v else 0.0) for h, v in roll.items()}

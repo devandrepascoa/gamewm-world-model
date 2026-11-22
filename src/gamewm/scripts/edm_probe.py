@@ -64,7 +64,7 @@ def sample_frame(model, hist, act_ids, steps, dev, seed=7919, sigma_data=0.5):
         f = model(xin, sig, act_ids)
         x0 = (c_skip * x + c_out * f).clamp(-1, 1)
         x = x0 + (ss[i + 1] / ss[i]) * (x0 - x)
-    return (x0 + 1) * 127.5
+    return x0
 
 
 def mask_ids(frames_mask):
@@ -81,11 +81,11 @@ def roll(model, hist_u8, mask, steps, n_frames, dev, seed=7919):
     act = torch.tensor([[mask] * 5], dtype=torch.long, device=dev)
     for i in range(n_frames):
         x = sample_frame(model, hist, act, steps, dev, seed=seed + i)
-        fr = x.clamp(-1, 1).to(torch.uint8).permute(0, 2, 3, 1)[0].cpu().numpy()
+        fr = ((x.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
+        fr = fr.permute(0, 2, 3, 1)[0].cpu().numpy()
         outs.append(fr[:36])  # crop pad
         h = hist[0, 1:]
-        nxt = x.clamp(-1, 1).to(torch.float32)[0]  # (3,H,W)
-        h = torch.cat([h, nxt[None]], dim=0)[-4:]
+        h = torch.cat([h, x.clamp(-1, 1).to(torch.float32)[0][None]], dim=0)[-4:]
         hist = pad_t(h)[None].clamp(-1, 1).to(dev)
     return np.stack(outs)
 
@@ -215,7 +215,7 @@ def probe(args, dev):
         act = int(np.load(clip["file"].replace("/shards/", "/actions/"))[s + 3]) & 63
         hist = to_model(h4)
         x = sample_frame(model, hist, torch.tensor([[act] * 5], device=dev), 3, dev, seed=7919)
-        pred = x.clamp(-1, 1).permute(0, 2, 3, 1)[0, :36].cpu().numpy() / 127.5 - 1
+        pred = x.clamp(-1, 1).permute(0, 2, 3, 1)[0, :36].cpu().numpy()
         g = gt / 127.5 - 1
         mse = float(np.mean((pred - g) ** 2))
         psnrs.append(10 * math.log10(4.0 / max(mse, 1e-12)))
