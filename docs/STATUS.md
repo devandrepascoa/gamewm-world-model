@@ -42,6 +42,24 @@ finite-LPIPS enforcement. Older numbers are not comparable.
 | clean 20k | 25.25 | 0.873 | 0.046 | 0.732 | 0.103 | 19.64 | 18.33 | 17.58 |
 | clean 24.5k | 25.71 | 0.887 | 0.042 | 0.794 | 0.091 | 19.78 | 18.04 | 17.83 |
 
+## Drift / 3–5 s gate at clean ~37k (15-chunk, 234 frozen val clips)
+
+- prediction gates: **pass**
+- late free MSE **0.0933** (target ≤ 0.0875 — close, not passed)
+- reset MSE 0.0197 → free/reset **4.73×** (target ≤ 1.5)
+- late free-vs-reset gain CI **[+0.0268, +0.0364]** > 0 (improving; was ~12× earlier)
+
+## Dashboard & repo hygiene
+
+- dashboard galleries capped at **10 videos each** (long rollouts + step previews), picked
+  uniformly over the full list (first/middle/last included); helper moved above `main()`.
+- `.gitignore` bare `data/` was hiding `src/gamewm/data/` — anchored to `/data/`; the whole
+  `gamewm.data` subpackage (`__init__`, `action_bank`, `dataset`, `download`, `preprocess`)
+  is now tracked and verified importable from a clean clone (commit `c500b1f`).
+- known caveat (pre-existing): `vendor/supertux` is a gitlink without `.gitmodules`, so a fresh
+  clone has an empty `vendor/supertux/` (irrelevant for training/evals; only needed to rebuild
+  the engine/data).
+
 ## Control gate (cached engine bank)
 
 | checkpoint | LEFT/RIGHT | JUMP/NOOP | model dx RIGHT (expected 29.1 px) |

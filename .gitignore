@@ -1,8 +1,8 @@
 # large generated artifacts
 /data/
-out/
-runs/
-runs_*/
+/out/
+/runs/
+/runs_*/
 *.npy
 *.npz
 *.pt
