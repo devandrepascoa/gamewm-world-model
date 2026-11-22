@@ -42,12 +42,16 @@ def _auto_commit_init(cfg):
             print("auto-commit disabled: not a git repository")
             return {}
         branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        if branch in ("", "HEAD", "master", "main"):
-            want = "m5/" + time.strftime("%Y%m%d")
-            exists = _git(repo, "rev-parse", "--verify", want).returncode == 0
-            r = _git(repo, "checkout", want) if exists else _git(repo, "checkout", "-b", want)
+        if not branch.startswith("m5/"):
+            base = "m5/" + time.strftime("%Y%m%d")
+            want = base
+            n = 1
+            while _git(repo, "rev-parse", "--verify", want).returncode == 0:
+                n += 1
+                want = f"{base}-{n}"
+            r = _git(repo, "checkout", "-b", want)
             if r.returncode != 0:
-                print(f"auto-commit disabled: cannot enter {want}: {r.stderr.strip()[:200]}")
+                print(f"auto-commit disabled: cannot create {want}: {r.stderr.strip()[:200]}")
                 return {}
             branch = want
         elif not branch.startswith("m5/"):
@@ -89,13 +93,20 @@ def _auto_commit_results(out, cfg, step, state, final=False):
         (res / "env.txt").write_text(
             f"python {sys.version.split()[0]}\ntorch {torch.__version__}\n")
         (res / "checkpoint_step.txt").write_text(f"step {step}\n")
-        paths = [f"results/{run}"]
+        artifacts = ("metrics.csv", "log.csv", "config.yaml", "runtime.json",
+                     "source_sha.txt", "env.txt", "checkpoint_step.txt")
+        paths = [f"results/{run}/{name}" for name in artifacts if (res / name).exists()]
         if final:
             tag = run.replace("l1_", "")
-            reports_dir = repo / "reports"
-            for f in sorted(reports_dir.glob("*")):
-                if f.is_file() and tag in f.name and f.suffix in (".json", ".md"):
-                    paths.append(str(f.relative_to(repo)))
+            report_names = (
+                f"quality_{tag}.json", f"quality_{tag}.md",
+                f"engine_{tag}.json", f"engine_{tag}.md",
+                f"rollout_{tag}_val15.json", f"rollout_{tag}_10s.json",
+                f"rollout_{tag}_30s.json",
+            )
+            for name in report_names:
+                if (repo / "reports" / name).is_file():
+                    paths.append(f"reports/{name}")
         add_rc = 0
         for path in paths:
             r = _git(repo, "add", "--", path)
@@ -114,8 +125,13 @@ def _auto_commit_results(out, cfg, step, state, final=False):
             state["last_step"] = step
         status = "committed locally"
         if state.get("push") and final and not state.get("pushed"):
-            P = _git(repo, "push", "-u", "origin", state["branch"], timeout=240)
-            if P.returncode == 0:
+            pushed_ok = False
+            try:
+                P = _git(repo, "push", "-u", "origin", state["branch"], timeout=240)
+                pushed_ok = P.returncode == 0
+            except subprocess.TimeoutExpired:
+                pushed_ok = False
+            if pushed_ok:
                 state["pushed"] = True
                 status = "committed + pushed"
             else:
