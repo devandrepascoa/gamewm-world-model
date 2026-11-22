@@ -65,47 +65,29 @@ Expected last line: `2.x.x True`.
 
 ---
 
-## 2. Data + checkpoints — via private Cloudflare R2 (presigned links)
+## 2. Data — one single download link (private Cloudflare R2)
 
-The R2 bucket is **private**. Ask the 3060 side for **presigned URLs** (they are sent in chat,
-never committed). The compact pilot bundle is `gamewm_mac_bundle.tar` (~101 MB): 8 training
-runs + 4 test runs (shards/valid/actions), the cached engine bank, and the frozen clip
-manifest — enough to validate the MPS pipeline and run a short capacity pilot. The full
-dataset and the pinned 30k checkpoint are published on request (larger, slower upload).
+Everything the Mac needs is in **one tarball**: a subset dataset (8 train + 4 test runs with
+shards/valid/actions), the required dataset metadata (`event_frames.json`, `manifest.json`,
+`novelty/`), the cached engine bank, and the frozen clip manifest. The bucket is private; the
+link below is a **presigned URL** (committed here at the user's request; expires
+**2026-11-29** — regenerate with `rclone link r2:gamewm-mac/gamewm_mac_kit.tar --expire 168h`
+and update this file + its sha256).
 
 ```bash
 cd ~/IdeaProjects/gamewm-world-model   # ALWAYS extract from the repo root
-curl -fL "<presigned-url-for-gamewm_mac_bundle.tar>" -o gamewm_mac_bundle.tar
-curl -fL "<presigned-url-for-gamewm_mac_metadata.tar>" -o gamewm_mac_metadata.tar
-tar -xf gamewm_mac_bundle.tar          # creates ./data/ + reports/clips_val_15.json
-tar -xf gamewm_mac_metadata.tar        # adds event_frames.json, manifest.json, novelty/
+curl -fL "https://4c52a530606031af4f6ca06e32ca1ec5.r2.cloudflarestorage.com/gamewm-mac/gamewm_mac_kit.tar?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=8eb3cfb62490eeb96ec6bd6e6ed2a22a%2F20261122%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261122T143259Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=ed5e59f4dcebf63e80be3f21014eb2f4594de3d5c4d64ac3e86a6e8675287831" -o gamewm_mac_kit.tar
+# integrity: sha256 must equal 7da2f937d3866fba162466baf2a6445e4a44c62a0c9b0d0a85b8ef861a478377
+shasum -a 256 gamewm_mac_kit.tar
+tar -xf gamewm_mac_kit.tar             # creates ./data/ + reports/clips_val_15.json
 ls data/supertux_l1_48                 # shards valid actions novelty + event_frames.json + manifest.json
 ```
 
-Both tars store repo-relative `./data/...` paths — do **not** use `tar -C ...` (it would create
-a doubled `data/data/...` layout). If `data/` was deleted, re-download both tars.
+The tar stores repo-relative `./data/...` paths — extract from the repo root and do **not**
+use `tar -C ...` (that would create a doubled `data/data/...` layout). `scripts/make_mac_bundle.sh`
+reproduces this kit locally (including metadata).
 
-If the bundle predates the metadata fix (no `event_frames.json`), fetch the small metadata
-tarball (presigned link in chat) and merge it:
-
-```bash
-curl -fL "<presigned-url-for-gamewm_mac_metadata.tar>" -o gamewm_mac_metadata.tar
-tar -xf gamewm_mac_metadata.tar -C data/supertux_l1_48
-```
-
-`scripts/make_mac_bundle.sh` now builds bundles that already include this metadata.
-
-**The checkpoint is optional.** The capacity/patch configs train **from scratch** (an
-architecture change cannot load the 256-wide EMA anyway), so you do **not** need
-`gamewm_mac_ckpt30k.tar` for the 1-hour pilot. It is only useful later for a warm-start
-baseline or a realistic validation smoke test:
-```bash
-# OPTIONAL — skip for the from-scratch pilot
-curl -fL "<presigned-url-for-gamewm_mac_ckpt30k.tar>" -o gamewm_mac_ckpt30k.tar
-tar -xf gamewm_mac_ckpt30k.tar         # data/ckpt/l1_clean60k_keep30k/
-```
-
-Because the bundle is a subset, treat Mac training/validation as a **plumbing + throughput +
+Because the kit is a subset, treat Mac training/validation as a **plumbing + throughput +
 capacity signal**, not a quality claim; the 3060 runs remain the source of truth.
 
 Validation manifest `reports/clips_val_15.json` is now **portable**: scripts resolve
@@ -130,11 +112,11 @@ gate. Do not judge a run on train loss alone.
 ## 3. Benchmark first (10 min) — never guess the step budget
 
 ```bash
-cd ~/gamewm && source .venv/bin/activate
-# 1) inference latency (this also verifies MPS execution): batch 1 (interactive target
-#    is < 200 ms per 4-frame chunk) and the production batch 8/4
-python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --batch 1
-python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --batch 8
+cd ~/IdeaProjects/gamewm-world-model && source .venv/bin/activate
+# 1) inference latency (verifies MPS execution): batch 1 (interactive target is
+#    < 200 ms per 4-frame chunk) and the production batch 8/4 — random-init model is fine
+python -m gamewm.scripts.bench_infer --batch 1
+python -m gamewm.scripts.bench_infer --batch 8
 # bench_infer timings include the deployed one-step sampler (steps=1) and the
 # multi-step variants; report both the 1-step chunk latency and the model forward
 

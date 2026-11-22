@@ -1,0 +1,64 @@
+{
+ "ckpt": "data/ckpt/l1_clean60k/last.pt",
+ "clip": "clip=data/supertux_l1_48/shards/train/runs_l1_back2_jumpleft_6750_1.npy start=120",
+ "seed": 0,
+ "action_script": "noop",
+ "chunks": [
+  {
+   "chunk": 0,
+   "mask": 0
+  },
+  {
+   "chunk": 1,
+   "mask": 0
+  },
+  {
+   "chunk": 2,
+   "mask": 0
+  },
+  {
+   "chunk": 3,
+   "mask": 0
+  },
+  {
+   "chunk": 4,
+   "mask": 0
+  },
+  {
+   "chunk": 5,
+   "mask": 0
+  },
+  {
+   "chunk": 6,
+   "mask": 0
+  },
+  {
+   "chunk": 7,
+   "mask": 0
+  },
+  {
+   "chunk": 8,
+   "mask": 0
+  },
+  {
+   "chunk": 9,
+   "mask": 0
+  },
+  {
+   "chunk": 10,
+   "mask": 0
+  },
+  {
+   "chunk": 11,
+   "mask": 0
+  },
+  {
+   "chunk": 12,
+   "mask": 0
+  },
+  {
+   "chunk": 13,
+   "mask": 0
+  }
+ ]
+}
