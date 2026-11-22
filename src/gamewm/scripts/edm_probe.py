@@ -51,6 +51,7 @@ def sigma_schedule(steps, dev):
 def sample_frame(model, hist, act_ids, steps, dev, seed=7919, sigma_data=0.5):
     # hist: (1, 4, 3, H, W) [-1,1]; act_ids: (1,5) long
     g = torch.Generator(device="cpu").manual_seed(seed)
+    hist = hist.to(dev)
     x = torch.randn(1, 3, PAD_H, 48, generator=g).to(dev) * 5.0
     ss = sigma_schedule(steps, dev)
     for i in range(steps):
@@ -59,7 +60,7 @@ def sample_frame(model, hist, act_ids, steps, dev, seed=7919, sigma_data=0.5):
         c_skip = (s ** 2 / (sig ** 2 + s ** 2)).view(-1, 1, 1, 1)
         c_out = (sig * s / torch.sqrt(sig ** 2 + s ** 2)).view(-1, 1, 1, 1)
         c_in = (1.0 / torch.sqrt(sig ** 2 + s ** 2)).view(-1, 1, 1, 1)
-        xin = torch.cat([hist.reshape(1, 12, PAD_H, 48), c_in * x], dim=1)
+        xin = torch.cat([hist.reshape(1, 12, PAD_H, 48).to(dev), c_in * x], dim=1)
         f = model(xin, sig, act_ids)
         x0 = (c_skip * x + c_out * f).clamp(-1, 1)
         x = x0 + (ss[i + 1] / ss[i]) * (x0 - x)

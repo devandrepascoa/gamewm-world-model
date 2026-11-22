@@ -126,6 +126,35 @@ def get_micro_batch(tr_f, tr_a, bank, comp, rng):
 COMPS = [(8, 0, 0), (6, 1, 0), (6, 1, 0), (4, 1, 1)]  # sums to 24 ordinary, 3 LR pairs, 1 JN pair
 
 
+
+def gen_videos(model, ema, bank, out_dir, dev, n_ctx=2, frames=20, steps=3):
+    """Roll LEFT/RIGHT/JUMP/NOOP from fixed bank contexts and save mp4s for the dashboard."""
+    try:
+        from gamewm.models.edm_unet import EDMUNet
+        from gamewm.scripts.edm_probe import to_model, roll
+        import cv2
+        em = EDMUNet(resolution=(PAD_H, 48), context=4).to(dev)
+        em.load_state_dict({k: v for k, v in ema.items()})
+        em.eval()
+        if bank is None or not bank.train:
+            return
+        for i, state in enumerate(bank.train[:n_ctx]):
+            hist = bank.ctx[state][-4:]
+            for tag, m in bank.mask.items():
+                fr = roll(em, hist, m, steps, frames, dev, seed=7919)
+                vp = os.path.join(out_dir, "edm_%s_%dstep_ctx%d.mp4" % (tag, steps, i))
+                vw = cv2.VideoWriter(vp, cv2.VideoWriter_fourcc(*"mp4v"), 20,
+                                     (fr.shape[2] * 4, fr.shape[1] * 4))
+                for f in fr:
+                    vw.write(cv2.cvtColor(cv2.resize(f, None, fx=4, fy=4,
+                                                     interpolation=cv2.INTER_NEAREST),
+                                          cv2.COLOR_RGB2BGR))
+                vw.release()
+        print("wrote videos for", out_dir, flush=True)
+    except Exception as exc:  # never let video gen break training
+        print("video gen failed:", exc, flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", default="data/supertux_l1_48")
@@ -252,6 +281,7 @@ def main():
         if step % args.ckpt_every == 0:
             torch.save({"ema": ema, "step": step, "size": SIZE}, os.path.join(args.out, "ckpt_%07d.pt" % step))
             torch.save({"ema": ema, "step": step, "size": SIZE}, os.path.join(args.out, "last.pt"))
+            gen_videos(model, ema, bank, args.out, dev, n_ctx=2, frames=20, steps=3)
     torch.save({"ema": ema, "step": steps, "size": SIZE}, os.path.join(args.out, "final.pt"))
     print("done", flush=True)
 
