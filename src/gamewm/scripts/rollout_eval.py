@@ -34,7 +34,7 @@ import torch.nn.functional as F
 from gamewm.data.dataset import WindowDataset
 from gamewm.diffusion.flow import action_bits, sample_chunk, target_actions
 from gamewm.train.loop import build_model
-from gamewm.platform import get_device
+from gamewm.platform import describe, get_device, require_accelerator
 
 ROOT = Path(__file__).resolve().parents[3]
 PX = 3 * 36 * 48  # pixels per generated frame
@@ -399,7 +399,7 @@ def main():
     if args.limit is not None and args.limit < 1:
         sys.exit("--limit must be >= 1")
 
-    dev = get_device()
+    dev = require_accelerator("rollout_eval")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = load_cfg(ck)
     if cfg.get("train", {}).get("objective", "x0") != "x0":

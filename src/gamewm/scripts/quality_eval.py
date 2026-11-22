@@ -24,7 +24,7 @@ from gamewm.diffusion.flow import sample_chunk, target_actions
 from gamewm.eval.metrics import lpips as lpips_fn
 from gamewm.eval.metrics import psnr, ssim
 from gamewm.train.loop import build_model
-from gamewm.platform import get_device
+from gamewm.platform import describe, get_device, require_accelerator
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -135,7 +135,7 @@ def main():
     ap.add_argument("--out", default="reports/quality.json")
     args = ap.parse_args()
 
-    dev = get_device()
+    dev = require_accelerator("quality_eval")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     model = build_model(cfg).to(dev)

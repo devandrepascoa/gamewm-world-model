@@ -13,7 +13,7 @@ import torch
 from gamewm.data.dataset import load_clip
 from gamewm.diffusion.flow import rollout
 from gamewm.train.loop import build_model
-from gamewm.platform import get_device
+from gamewm.platform import describe, get_device, require_accelerator
 
 
 def to_uint8(x):
@@ -32,7 +32,7 @@ def main():
     ap.add_argument("--out", default="samples/rollout.mp4")
     args = ap.parse_args()
 
-    dev = get_device()
+    dev = require_accelerator("sample")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     model = build_model(cfg).to(dev)

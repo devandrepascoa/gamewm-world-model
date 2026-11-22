@@ -24,6 +24,24 @@ slower than CUDA per step), so the goal is **capacity/quality evidence in ~1 h c
 
 ---
 
+## 0.5 GPU policy (codex + user requirement)
+
+**GPU or nothing.** The code refuses to run on CPU: `gamewm.platform.require_accelerator()`
+raises `RuntimeError` unless a CUDA or Apple **MPS** accelerator is present. The trainer and
+all torch-based eval scripts call it, so a CPU fallback is impossible by accident.
+`GAMEWM_ALLOW_CPU=1` exists only for unit tests and must not be set for these runs.
+
+Verify the Mac is using its GPU before anything else:
+
+```bash
+source .venv/bin/activate
+python -c "import gamewm.platform as p; print(p.get_device(), p.describe(p.get_device()))"
+# must print: mps mps (apple silicon)
+```
+
+FP32 on MPS (Apple fp16/autocast is unreliable). `PYTORCH_ENABLE_MPS_FALLBACK` may be used
+only after a missing-op error is identified, and then only with that exact setting benchmarked.
+
 ## 1. What to install (one-time, ~15 min)
 
 ```bash
@@ -61,6 +79,13 @@ rsync -av --progress LAPTOP:~/Documents/deepseek-harness/default-workspace/gamew
 rsync -av --progress LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/reports/clips_val_15.json ./reports/
 ```
 
+Validation manifest `reports/clips_val_15.json` is now **portable**: scripts resolve
+absolute Linux paths by rebasing on the local `data/` root (fallback: matching shard
+filename under `shards/train`). Quality eval now uses unit-range PSNR for one-chunk metrics,
+LPIPS on `[-1,1]` inputs, and **shared noise between free and reset rollouts**, and records
+the 12 clip IDs/starts. Old 3060 numbers will be re-run with this fixed evaluator before
+comparison.
+
 Validation data comes inside `data/supertux_l1_48`:
 - `shards/val`, `valid/val`, `actions/val` → **val band x ∈ [1600, 2400)** (held-out runs)
 - `shards/test`, `valid/test`, `actions/test` → **test band x ∈ [4200, 6000)** (held-out runs)
@@ -77,14 +102,26 @@ gate. Do not judge a run on train loss alone.
 
 ```bash
 cd ~/gamewm && source .venv/bin/activate
-# 1) inference bench: batch 8 vs 16, fp16 on MPS is unreliable -> fp32
-python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --batch 8
-python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --batch 16
+# 1) inference latency (this also verifies MPS execution): batch 1 (interactive target
+#    is < 200 ms per 4-frame chunk) and the production batch 8/4
+python -m gamewm.scripts.bench_infer --ckpt data/ckpt/l1_clean60k_keep30k/ckpt_030000.pt --batch 1
+python -m gamewm.scripts.bench_infer --batch 8 --dim 384 --depth 12   # if supported
+# (or just use the train-step benchmark below for throughput)
 
-# 2) training-step bench: 200 steps, measure s/step from log.csv
-MPS_FALLBACK=1 PYTORCH_ENABLE_MPS_FALLBACK=1 \
-python -m gamewm.train --config configs/m5_capacity_384.yaml --steps 200 \
+# 2) steady-state train bench: production batch + SHORT aux ramp so the generated-context
+#    path is actually exercised; measure s/step from log.csv AFTER the ramp
+python - <<'PY'
+import yaml
+c = yaml.safe_load(open("configs/m5_capacity_384.yaml"))
+c["train"]["steps"] = 400
+c["train"]["sched_sampling"]["start"] = 100
+c["train"]["sched_sampling"]["ramp_steps"] = 100
+c["train"]["out"] = "/tmp/m5_bench"
+yaml.safe_dump(c, open("/tmp/m5_bench.yaml", "w"), sort_keys=False)
+PY
+python -m gamewm.train --config /tmp/m5_bench.yaml --steps 400 \
   --eval-every 100000 --ckpt-every 100000 --workers 2
+# steady-state = mean s_per_step for log.csv rows with step > 250
 ```
 
 Take `s_per_step` from `data/ckpt/l1_m5_capacity/metrics.csv` (or the printed
@@ -107,18 +144,21 @@ Set `train.steps` in the config to the computed value (round down), and keep
 - Architecture: **dim 384 / depth 12 / heads 6**, patch 6×6 (capacity test, same seams)
 - Data: 64-frame windows, C=16, T=4, depth-11 generated-context aux, mirror 0.5,
   edge loss 0.10, action dropout 0.10, t=1 25 % (identical recipe to the 3060 clean run)
-- Warm start: pinned **30k EMA** (`data/ckpt/l1_clean60k_keep30k/ema_030000.pt`)
-- Optimizer: fresh, peak LR **5e-5**, warmup 500, cosine over the measured budget
-- Batch: 8 (or 16 if the bench shows ≥1.5× examples/sec at batch 16)
-- MPS settings: `fp16: false`, `workers: 4`, `preload: true`, `seed: 0`
-- Validation: `eval_every = steps/8`, saving `last.pt`/`ema.pt`; final `final.pt`
+- Train **from scratch** (no warm start): dim 384/depth 12 cannot load the 256-wide
+  depth-8 EMA; the loader will (correctly) reject it.
+- Optimizer: clean-run recipe, peak LR **2e-4**, warmup 500, cosine over the measured budget
+- Batch: **8** (try 16 only if the bench shows ≥1.5× examples/sec without memory pressure)
+- MPS settings: `fp16: false`, `workers: 2`, **`preload: false`** (macOS spawn workers would
+  copy the 7 GB preload instead of sharing it), `seed: 0`
+- Validation: **4 evenly spaced evals including the final step**
+  (`eval_every = steps // 4`), saving `last.pt`/`ema.pt`; final `final.pt`
 
-Command (after setting `train.steps`):
+Command (after setting `train.steps` and `eval_every = steps // 4`):
 
 ```bash
 cd ~/gamewm && source .venv/bin/activate
-PYTORCH_ENABLE_MPS_FALLBACK=1 python -m gamewm.train \
-  --config configs/m5_capacity_384.yaml --eval-every <computed> --ckpt-every 1000 --workers 4
+python -m gamewm.train \
+  --config configs/m5_capacity_384.yaml --eval-every <computed> --ckpt-every 1000 --workers 2
 ```
 
 ### Deliverable checklist
@@ -154,9 +194,8 @@ the 3060 laptop under the same paths).
 
 ## 5. Optional second run (only if run 1 shows capacity helps)
 
-`configs/m5_patch4.yaml`: **dim 256 / depth 8 / patch 4×4** (540 tokens vs 240), warm start
-from the same 30k EMA, 1 h budget, same validation/deliverables renamed
-`l1_m5_patch4`. Purpose: test whether smaller patches cut 6×6 seams. Gate: moving-edge
+`configs/m5_patch4.yaml`: **dim 256 / depth 8 / patch 4×4** (540 tokens vs 240), from
+scratch, 1 h budget, batch 4, same validation/deliverables renamed `l1_m5_patch4`. Purpose: test whether smaller patches cut 6×6 seams. Gate: moving-edge
 error and seam-band error lower, engine/control and 3–5 s rollouts no worse, inference
 still < 200 ms per 4-frame chunk (report `bench_infer` timings).
 
@@ -177,6 +216,18 @@ still < 200 ms per 4-frame chunk (report `bench_infer` timings).
 ---
 
 ## 7. Reporting: commit partial + final results (Mac side)
+
+Use a dedicated experiment branch so main history stays clean:
+
+```bash
+cd ~/gamewm
+git switch -c m5/$(date +%Y%m%d)
+```
+
+Every partial commit should include the **effective config**, the **source commit sha**
+(`git rev-parse HEAD` of the code being run), environment (`python -V`, `uv pip freeze |
+grep -Ei 'torch|numpy|opencv|pyyaml'`, device string), **timings** (`s_per_step`, evals
+included), and the **checkpoint step** (`metrics.csv` last row) — not just the CSV.
 
 `data/` is git-ignored; **`reports/` and `results/` are tracked**, so this is how the 3060
 side sees your progress.
@@ -226,6 +277,8 @@ git push origin master
 # 2) checkpoint is too big for git -> rsync it back to the 3060 laptop
 rsync -av --progress data/ckpt/l1_m5_capacity/final.pt \
   LAPTOP:~/Documents/deepseek-harness/default-workspace/gamewm/data/ckpt/l1_m5_capacity/final.pt
+# record the checksum for the transfer
+shasum -a 256 data/ckpt/l1_m5_capacity/final.pt | tee results/l1_m5_capacity/final_sha256.txt
 ```
 
 If rsync is not possible, install git-lfs and push the checkpoint (optional):

@@ -9,7 +9,7 @@ import time
 import torch
 
 from gamewm.train.loop import build_model
-from gamewm.platform import get_device
+from gamewm.platform import describe, get_device, require_accelerator
 
 
 def main():
@@ -21,7 +21,7 @@ def main():
     ap.add_argument("--batch", type=int, default=1)
     args = ap.parse_args()
 
-    dev = get_device()
+    dev = require_accelerator("bench_infer")
     if args.ckpt:
         ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
         cfg = ck["cfg"]

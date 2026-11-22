@@ -1,4 +1,5 @@
-"""Device selection + synchronization helpers (CUDA / Apple MPS / CPU)."""
+"""Device selection + synchronization helpers (CUDA / Apple MPS only)."""
+import os
 import torch
 
 
@@ -27,3 +28,13 @@ def describe(dev):
     if t == "mps":
         return "mps (apple silicon)"
     return "cpu"
+
+
+def require_accelerator(component="run"):
+    """Return CUDA/MPS device; raise on CPU unless explicitly overridden for tests."""
+    dev = get_device()
+    if dev.type == "cpu" and os.environ.get("GAMEWM_ALLOW_CPU", "0") != "1":
+        raise RuntimeError(
+            f"[{component}] GPU required (CUDA or Apple MPS) but none is available. "
+            "CPU is disabled by policy; set GAMEWM_ALLOW_CPU=1 only for unit tests.")
+    return dev
