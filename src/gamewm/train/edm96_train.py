@@ -709,6 +709,9 @@ def main(argv=None):
     ap.add_argument("--micro-batch", type=int, default=None)
     ap.add_argument("--grad-accum", type=int, default=None)
     ap.add_argument("--lr", type=float, default=None)
+    ap.add_argument("--gen-frac", type=float, default=None,
+                    help="share of post-boundary updates on the generated-history branch "
+                         "(default 0.25; 0.0 = ordinary-only preliminary run)")
     ap.add_argument("--log-every", type=int, default=None)
     ap.add_argument("--ckpt-every", type=int, default=None)
     ap.add_argument("--val-every", type=int, default=None)
@@ -727,7 +730,7 @@ def main(argv=None):
     cli = {"out": args.out, "steps": args.steps, "micro_batch": args.micro_batch,
            "grad_accum": args.grad_accum, "lr": args.lr, "log_every": args.log_every,
            "ckpt_every": args.ckpt_every, "val_every": args.val_every, "seed": args.seed,
-           "device": args.device, "amp": args.amp}
+           "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac}
     cli = {k: v for k, v in cli.items() if v is not None}
     overrides.update(cli)
     cfg = TrainConfig(**overrides)
