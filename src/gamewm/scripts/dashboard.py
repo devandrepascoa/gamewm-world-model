@@ -114,8 +114,8 @@ def discover():
                 m = _re.search(r"long_(\d+)", n)
                 step = int(m.group(1)) if m else 0
                 return (step, 0 if "_gt" in n else 1)  # GT left, model right
-            longs = sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key)
-            videos = sorted([f.name for f in sd.glob("*.mp4") if not f.name.startswith("long_")])
+            longs = _uniform_pick(sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key), 10)
+            videos = _uniform_pick(sorted([f.name for f in sd.glob("*.mp4") if not f.name.startswith("long_")]), 10)
             media_sig = "|".join(f"{n}:{int(f.stat().st_mtime)}"
                                  for n in samples + longs + videos
                                  for f in [sd / n])
@@ -391,3 +391,14 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def _uniform_pick(items, n=10):
+    """At most n items spread uniformly over the sorted list: first, last, evenly between."""
+    items = list(items)
+    if len(items) <= n:
+        return items
+    if n <= 1:
+        return items[:1]
+    idx = [round(i * (len(items) - 1) / (n - 1)) for i in range(n)]
+    return [items[i] for i in idx]
