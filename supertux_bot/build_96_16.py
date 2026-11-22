@@ -1,10 +1,3 @@
-#!/usr/bin/env python3
-"""Hashed L0 audit for the 96x64 / 16 Hz / 12-ID adaptation of data/supertux_l1_48.
-
-Writes reports/dataset96_audit.json + .md. Read-only over the dataset.
-Launch-blocking gate (plan v5): clean L0 train intervals >=100k, every ID >=500 clean
-intervals, jump/reversal clean intervals >=5k each, all split files present.
-"""
 import argparse
 import glob
 import hashlib
@@ -16,30 +9,37 @@ from collections import Counter
 import numpy as np
 
 sys.path.insert(0, os.environ.get("GAMEWM_SRC", "src"))
-from gamewm.data.dataset96 import (SRC_SPLIT, audit_run, map_action_ids,
-                                   map_frames, validity_only_support)  # noqa: E402
-
-RAW_MASK_DOC = {i: int(i) for i in range(64)}
+from gamewm.data.dataset96 import (EXPECTED_INVENTORY, SRC_SPLIT, interval_flags,
+                                   map_action_ids, map_frames, run_horizon_support)
 
 
-def sha256_content(root, src, names):
+def sha256_files(paths):
     h = hashlib.sha256()
-    for name in sorted(names):
-        for sub, key in (("valid", None), ("actions", None), ("shards", None)):
-            if sub == "valid":
-                fp = os.path.join(root, "valid", "PLACEHOLDER", name)
-                continue
-        fp_v = glob.glob(os.path.join(root, "valid", "*", name))
-        fp_a = os.path.join(root, "actions", src, name)
-        fp_s = os.path.join(root, "shards", src, name)
-        h.update(name.encode())
-        if fp_v:
-            h.update(hashlib.sha256(open(fp_v[0], "rb").read()).digest())
-        else:
-            h.update(b"MISSING_VALID")
-        h.update(hashlib.sha256(open(fp_a, "rb").read()).digest() if os.path.exists(fp_a) else b"MISSING_ACTIONS")
-        h.update(str(os.path.getsize(fp_s)).encode() if os.path.exists(fp_s) else b"MISSING_SHARD")
+    for p in sorted(paths):
+        h.update(os.path.basename(p).encode())
+        h.update(hashlib.sha256(open(p, "rb").read()).digest())
     return h.hexdigest()
+
+
+def clip_length_events(clean, lo, ids):
+    """Jump/reversal event counts on eligible supervised transitions for clip length 5/6/7."""
+    out = {}
+    for L in (5, 6, 7):
+        if len(clean) < L:
+            out[str(L)] = {"jump": 0, "reversal": 0, "windows": 0}; continue
+        jump = rev = windows = 0
+        for s in range(0, len(clean) - L + 1):
+            if not clean[s:s + L].all():
+                continue
+            windows += 1
+            for j in range(s, s + L - 1):
+                a, b = int(ids[lo[j]]), int(ids[lo[j + 1]])
+                if ((a ^ b) & 2) != 0:
+                    jump += 1
+                if {a >> 2, b >> 2} == {1, 2}:
+                    rev += 1
+        out[str(L)] = {"jump": jump, "reversal": rev, "windows": windows}
+    return out
 
 
 def main():
@@ -48,96 +48,79 @@ def main():
     ap.add_argument("--out", default="reports/dataset96_audit")
     args = ap.parse_args()
     root = args.data_root
-    report = {"data_root": root, "mapping": "i(k)=floor((4k+1)/3)",
-              "action_ids": "h*4 + jump*2 + action (both dirs -> none; UP/DOWN ignored)",
-              "splits": {}, "gate": {}}
-    tri = {"train": [], "val": [], "test": []}
+    report = {"data_root": root, "mapping": "i(k)=floor((4k+1)/3); labels [lo,hi); validity [lo,hi]",
+              "splits": {}, "gate": {}, "expected_inventory": EXPECTED_INVENTORY}
+    inv_paths = {}
     for split, src in SRC_SPLIT.items():
         inv = sorted(p for p in glob.glob(os.path.join(root, "valid", split, "*.npy"))
                      if os.path.isfile(os.path.join(root, "shards", src, os.path.basename(p))))
-        id_clean = Counter()
-        jump_clean = reversal_clean = gap3 = gap6 = clean_total = valid_total = 0
+        inv_paths[split] = inv
         support = {"1s": 0, "3s": 0, "5s": 0, "30s": 0}
         esupport = {"1s": 0, "3s": 0, "5s": 0, "30s": 0}
-        masks_present = set()
+        id_clean = Counter()
+        ev = {str(L): {"jump": 0, "reversal": 0, "windows": 0} for L in (5, 6, 7)}
+        clean_total = valid_total = jump_total = 0
         for p in inv:
             name = os.path.basename(p)
             v = np.load(p)
             a = np.load(os.path.join(root, "actions", src, name))
-            res, clean, ids, i = audit_run(v, a)
-            clean_total += res["clean_intervals"]
-            valid_total += res["valid_intervals"]
-            for k_, c in enumerate(clean):
-                if not c:
-                    continue
-                id_clean[int(ids[i[k_]])] += 1
-                masks_present.add(int(a[i[k_]]))
-                gap = int(i[k_ + 1] - i[k_]) * 3
-                gap3 += int(gap == 3)
-                gap6 += int(gap == 6)
-                # events relative to previous interval
-                if k_ > 0:
-                    prev = int(ids[i[k_ - 1]])
-                    cur = int(ids[i[k_]])
-                    if (prev & 1) != (cur & 1):
-                        jump_clean += 1
-                    hprev, hcur = prev >> 2, cur >> 2
-                    if {hprev, hcur} == {1, 2}:
-                        reversal_clean += 1
-            for h in ("1s", "3s", "5s", "30s"):
-                support[h] += int(res[h])
-            v = np.asarray(v)
+            ids = map_action_ids(a)
+            clean, valid_span, i, lo, hi = interval_flags(v, ids)
+            clean_total += int(clean.sum())
+            valid_total += int(valid_span.sum())
+            for k in np.flatnonzero(clean):
+                id_clean[int(ids[lo[k]])] += 1
+                if k > 0 and ((int(ids[lo[k]]) ^ int(ids[lo[k - 1]])) & 2):
+                    jump_total += 1
             for tag, h in (("1s", 16), ("3s", 48), ("5s", 80), ("30s", 480)):
-                esupport[tag] += int(validity_only_support(v, h))
+                support[tag] += int(run_horizon_support(clean, h))
+                esupport[tag] += int(run_horizon_support(valid_span, h))
+            for L, d in clip_length_events(clean, lo, ids).items():
+                ev[L]["jump"] += d["jump"]; ev[L]["reversal"] += d["reversal"]
+                ev[L]["windows"] += d["windows"]
         report["splits"][split] = {
             "runs_inventory": len(inv), "runs_with_horizon": support,
             "runs_with_horizon_validity_only": esupport,
             "valid_intervals": valid_total, "clean_intervals": clean_total,
-            "clean_ratio": (clean_total / valid_total) if valid_total else 0.0,
-            "clean_per_id": {str(k): int(v) for k, v in sorted(id_clean.items())},
+            "clean_ratio": clean_total / valid_total if valid_total else 0.0,
+            "clean_per_id": {str(k): int(x) for k, x in sorted(id_clean.items())},
             "missing_ids": [str(k) for k in range(12) if k not in id_clean],
-            "jump_clean_intervals": int(jump_clean),
-            "reversal_clean_intervals": int(reversal_clean),
-            "gap3_intervals": int(gap3), "gap6_intervals": int(gap6),
-            "raw_masks_present": len(masks_present),
+            "jump_clean_intervals": jump_total,
+            "event_counts_by_clip_length": ev,
+            "content_sha": sha256_files(inv),
+            "inventory_ok": len(inv) == EXPECTED_INVENTORY[split],
         }
-        tri[split] = inv
-    # blocking gate
     tr = report["splits"]["train"]
-    ids_ok = all(int(tr["clean_per_id"].get(str(k), 0)) >= 500 for k in range(12))
-    gate = {"clean_train_intervals_ge_100k": tr["clean_intervals"] >= 100_000,
-            "every_id_ge_500_clean": ids_ok,
-            "jump_clean_ge_5k": tr["jump_clean_intervals"] >= 5_000,
-            "reversal_clean_ge_5k": tr["reversal_clean_intervals"] >= 5_000,
-            "split_files_present": all(len(tri[s]) > 0 for s in tri)}
+    gate = {
+        "inventory_matches_pinned": all(report["splits"][s]["inventory_ok"] for s in SRC_SPLIT),
+        "clean_train_intervals_ge_100k": tr["clean_intervals"] >= 100_000,
+        "every_id_ge_500_clean": all(int(tr["clean_per_id"].get(str(k), 0)) >= 500 for k in range(12)),
+    }
+    for L in ("5", "6", "7"):
+        d = tr["event_counts_by_clip_length"][L]
+        gate[f"clip{L}_jump_ge_5k"] = d["jump"] >= 5_000
+        gate[f"clip{L}_reversal_ge_5k"] = d["reversal"] >= 5_000
     report["gate"] = gate
     report["launch_blocked"] = not all(gate.values())
-    report["hashes"] = {
-        "train_content_sha": sha256_content(root, "train", [os.path.basename(p) for p in tri["train"]]),
-        "val_content_sha": sha256_content(root, "train", [os.path.basename(p) for p in tri["val"]]),
-        "test_content_sha": sha256_content(root, "test", [os.path.basename(p) for p in tri["test"]]),
-        "inventory": {s: len(tri[s]) for s in tri}}
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     open(args.out + ".json", "w").write(json.dumps(report, indent=1, default=str))
-    lines = ["# 96x64/16Hz dataset L0 audit", "",
-             f"data_root `{root}` | mapping `{report['mapping']}`", ""]
-    for split in ("train", "val", "test"):
+    lines = ["# 96x64/16Hz dataset L0 audit (v8 rule)", "", report["mapping"], ""]
+    for split in SRC_SPLIT:
         s = report["splits"][split]
-        lines += [f"## {split}",
-                  f"- runs {s['runs_inventory']} | valid intervals {s['valid_intervals']} | "
-                  f"clean L0 {s['clean_intervals']} ({s['clean_ratio']:.1%})",
-                  f"- horizons supported: {s['runs_with_horizon']}",
-                  f"- clean per ID: {s['clean_per_id']} | missing IDs: {s['missing_ids']}",
-                  f"- jump clean {s['jump_clean_intervals']} | reversal clean "
-                  f"{s['reversal_clean_intervals']} | gap3/gap6 "
-                  f"{s['gap3_intervals']}/{s['gap6_intervals']}", ""]
-    lines += ["## Launch gate", f"- {json.dumps(gate)}",
-              f"- **launch_blocked = {report['launch_blocked']}**", ""]
+        lines += [f"## {split}", f"- inventory {s['runs_inventory']} (ok={s['inventory_ok']}) | "
+                  f"valid intervals {s['valid_intervals']} | clean {s['clean_intervals']} "
+                  f"({s['clean_ratio']:.1%})",
+                  f"- L0-clean horizons {s['runs_with_horizon']} | validity-only horizons "
+                  f"{s['runs_with_horizon_validity_only']}",
+                  f"- clean per ID {s['clean_per_id']} | missing {s['missing_ids']}",
+                  f"- events by clip length {s['event_counts_by_clip_length']}",
+                  f"- content sha {s['content_sha']}", ""]
+    lines += ["## Launch gate", json.dumps(gate, indent=1),
+              f"- **launch_blocked = {report['launch_blocked']}**"]
     open(args.out + ".md", "w").write("\n".join(lines))
-    print(json.dumps({k: report["splits"]["train"][k] for k in
-                      ("runs_inventory", "clean_intervals", "runs_with_horizon",
-                       "jump_clean_intervals", "reversal_clean_intervals")}, indent=1))
-    print("gate:", json.dumps(gate), "| launch_blocked:", report["launch_blocked"])
+    print(json.dumps({k: tr[k] for k in ("clean_intervals", "runs_with_horizon",
+                                         "event_counts_by_clip_length")}, indent=1))
+    print("gate:", json.dumps(gate), "blocked:", report["launch_blocked"])
 
 
 if __name__ == "__main__":
