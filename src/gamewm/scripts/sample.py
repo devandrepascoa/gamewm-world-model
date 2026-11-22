@@ -1,6 +1,6 @@
 """Generate a rollout from a seed clip and write an mp4.
 
-    python -m gamewm.scripts.sample --ckpt data/ckpt/base32/ema.pt --chunks 30
+    python -m gamewm.scripts.sample --ckpt data/ckpt/l1_clean60k/final.pt --chunks 30
 """
 
 import argparse
@@ -24,7 +24,7 @@ def to_uint8(x):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default="data/ckpt/base32/ema.pt")
+    ap.add_argument("--ckpt", default="data/ckpt/l1_clean60k/final.pt")
     ap.add_argument("--clip", default=None, help="path to a .npy shard to seed the rollout")
     ap.add_argument("--chunks", type=int, default=30)
     ap.add_argument("--steps", type=int, default=15)
