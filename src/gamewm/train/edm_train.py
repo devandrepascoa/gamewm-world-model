@@ -165,13 +165,19 @@ def _psnr(pred_u8, gt_u8):
 
 
 def _save_video(frames, path, fps=20, scale=4):
+    """H.264 mp4 (browser-playable for the dashboard) via an ffmpeg rawvideo pipe."""
     import cv2
-    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps,
-                         (frames[0].shape[1] * scale, frames[0].shape[0] * scale))
+    import subprocess
+    h, w = frames[0].shape[:2]
+    W, H = w * scale, h * scale
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", "%dx%d" % (W, H), "-r", str(fps), "-i", "-",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     for f in frames:
-        vw.write(cv2.cvtColor(cv2.resize(f, None, fx=scale, fy=scale,
-                                         interpolation=cv2.INTER_NEAREST), cv2.COLOR_RGB2BGR))
-    vw.release()
+        proc.stdin.write(cv2.resize(f, (W, H), interpolation=cv2.INTER_NEAREST).astype("uint8").tobytes())
+    proc.stdin.close()
+    proc.wait()
 
 
 def _save_grid(frames, path, scale=4):
