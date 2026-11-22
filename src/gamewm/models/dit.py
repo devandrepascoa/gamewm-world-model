@@ -135,6 +135,13 @@ class DiT(nn.Module):
         self.head = nn.Linear(dim, out_ch)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
+        # optional learned 3x3 residual conv after patch assembly (seam fix)
+        self.post_conv = bool(cfg.get("post_conv", False))
+        self.post = None
+        if self.post_conv:
+            self.post = nn.Conv2d(channels, channels, 3, padding=1)
+            nn.init.zeros_(self.post.weight)
+            nn.init.zeros_(self.post.bias)
 
     def forward(self, x, t, grad_ckpt=False, act=None):
         b = x.shape[0]
@@ -159,6 +166,12 @@ class DiT(nn.Module):
         gt, gh, gw = self.grid
         x = x.view(b, gt, gh, gw, self.channels, self.pt, self.p_h, self.p_w)
         x = x.permute(0, 4, 1, 5, 2, 6, 3, 7).contiguous()
-        return x.view(
+        out = x.view(
             b, self.channels, gt * self.pt, gh * self.p_h, gw * self.p_w
         )
+        if self.post_conv:
+            bb, cc, nn_, hh, ww = out.shape
+            y = out.permute(0, 2, 1, 3, 4).reshape(bb * nn_, cc, hh, ww)
+            y = self.post(y).view(bb, nn_, cc, hh, ww).permute(0, 2, 1, 3, 4)
+            out = out + y
+        return out
