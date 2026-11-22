@@ -59,8 +59,11 @@ def _auto_commit_init(cfg):
             return {}
         sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
         push = bool(cfg["train"].get("auto_commit_push", False))
-        print(f"auto-commit enabled on {branch} (source {sha[:8]}, push_at_end={push})")
-        return {"branch": branch, "source_sha": sha, "push": push, "last_step": None}
+        push_every = bool(cfg["train"].get("auto_commit_push_every", False))
+        print(f"auto-commit enabled on {branch} (source {sha[:8]}, "
+              f"push_at_end={push}, push_every={push_every})")
+        return {"branch": branch, "source_sha": sha, "push": push,
+                "push_every": push_every, "last_step": None}
     except Exception as exc:
         print(f"auto-commit disabled: {exc}")
         return {}
@@ -124,7 +127,8 @@ def _auto_commit_results(out, cfg, step, state, final=False):
         else:
             state["last_step"] = step
         status = "committed locally"
-        if state.get("push") and final and not state.get("pushed"):
+        want_push = bool(state.get("push")) and (final or bool(state.get("push_every")))
+        if want_push:
             pushed_ok = False
             try:
                 P = _git(repo, "push", "-u", "origin", state["branch"], timeout=240)
@@ -132,7 +136,8 @@ def _auto_commit_results(out, cfg, step, state, final=False):
             except subprocess.TimeoutExpired:
                 pushed_ok = False
             if pushed_ok:
-                state["pushed"] = True
+                if final:
+                    state["pushed"] = True
                 status = "committed + pushed"
             else:
                 status = "committed locally, push pending"
