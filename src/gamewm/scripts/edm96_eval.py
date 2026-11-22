@@ -137,7 +137,13 @@ def main():
     model, step = load_model(args.ckpt, dev)
     sampler = build_sampler(model, steps=args.steps)
     man = json.loads((DATA / "manifest.json").read_text())
-    runs = [e["name"] for e in man["levels"] if e["split"] == "test"]
+    cohorts = DATA / "cohorts.json"
+    if cohorts.is_file():
+        runs = list(json.loads(cohorts.read_text()).get("eval") or [])
+    else:
+        runs = []
+    if not runs:
+        runs = [e["name"] for e in man["levels"] if e["split"] == "test"]
     rng = np.random.default_rng(args.seed)
     horizons = [int(x) for x in args.horizons.split(",")]
     H = max(horizons)

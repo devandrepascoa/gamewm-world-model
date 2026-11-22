@@ -492,7 +492,14 @@ def choose_media_contexts(cfg, root, horizon):
                          % (mixed_mode,))
     rng = np.random.default_rng(MEDIA_RANDOM_SEED)   # fixed: never seeded with ``step``
     man = json.loads((root / "manifest.json").read_text())
-    names = sorted(e["name"] for e in man["levels"] if e["split"] == "test")
+    # dashboard media draws ONLY from the reserved preview cohort, never the quantitative test set
+    cohorts = root / "cohorts.json"
+    if cohorts.is_file():
+        names = list(json.loads(cohorts.read_text()).get("preview") or [])
+    else:
+        names = []
+    if not names:
+        names = sorted(e["name"] for e in man["levels"] if e["split"] == "test")
     if mode == "random":
         rng.shuffle(names)
     picked = []
