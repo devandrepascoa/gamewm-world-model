@@ -16,7 +16,8 @@ import subprocess
 import threading
 import time
 from collections import deque
-from urllib.parse import urlparse
+from datetime import datetime, timezone
+from urllib.parse import unquote, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,10 +25,14 @@ from pathlib import Path
 # falls back to the repo this file lives in.
 ROOT = Path(os.environ.get("GAMEWM_ROOT") or Path(__file__).resolve().parents[3])
 CKPT = ROOT / "data" / "ckpt"
+REPORTS = ROOT / "reports"
 MAX_POINTS = 1500
 GPU_HIST = deque(maxlen=720)  # ~1h at one sample / 5s
 RAM_HIST = deque(maxlen=720)
 GPU_LOCK = threading.Lock()
+EVAL_GLOB = "edm96_eval_*"
+_EVAL_CACHE = {}
+_EVAL_LOCK = threading.Lock()
 
 
 def read_csv(path):
@@ -241,6 +246,126 @@ def discover():
     return runs
 
 
+def _iso_mtime(mtime):
+    """UTC ISO-8601 (seconds) so the API is stable and sorts lexicographically."""
+    return (datetime.fromtimestamp(mtime, timezone.utc)
+            .isoformat(timespec="seconds").replace("+00:00", "Z"))
+
+
+def _mean(vals):
+    vals = [v for v in vals if v is not None]
+    return round(sum(vals) / len(vals), 3) if vals else None
+
+
+def _eval_videos(d, windows):
+    """All mp4s in an eval dir, joined to their results.json window (if any)."""
+    try:
+        files = {f.name for f in d.iterdir()
+                 if f.is_file() and not f.is_symlink() and f.suffix.lower() == ".mp4"}
+    except OSError:
+        files = set()
+    by_name = {w.get("name"): w for w in windows if isinstance(w, dict) and w.get("name")}
+    ordered = []
+    for w in windows:
+        if not isinstance(w, dict):
+            continue
+        fn = "compare_%s.mp4" % w.get("name")
+        if fn in files:
+            ordered.append((fn, w))
+            files.discard(fn)
+    for fn in sorted(files):  # videos without a matching results window still get shown
+        w = next((ww for wn, ww in by_name.items() if wn in fn), None)
+        ordered.append((fn, w))
+    out = []
+    for fn, w in ordered:
+        item = {"file": fn}
+        if w:
+            item["window_name"] = w.get("name")
+            item["start"] = w.get("start")
+            for key in ("cum_1s_psnr", "cum_3s_psnr", "cum_5s_psnr",
+                        "band_0_16_psnr", "band_16_48_psnr", "band_48_80_psnr"):
+                if w.get(key) is not None:
+                    item[key] = w[key]
+        else:
+            item["window_name"] = fn[:-4]
+            item["start"] = None
+        out.append(item)
+    return out
+
+
+def _eval_entry(d, mtime):
+    data = json.loads((d / "results.json").read_text())
+    windows = [w for w in (data.get("windows") or []) if isinstance(w, dict)]
+    # mean cumulative PSNR per horizon (1 s / 3 s / 5 s from the windows[] fields)
+    mean_cum = {}
+    horizons = []
+    for w in windows:
+        for key, val in w.items():
+            m = re.match(r"^cum_(\d+)s_psnr$", key)
+            if m and _f(val) is not None:
+                horizons.append(int(m.group(1)))
+                mean_cum.setdefault("%ss" % m.group(1), []).append(_f(val))
+    mean_cum = {k: _mean(v) for k, v in sorted(mean_cum.items(),
+                                                key=lambda kv: int(kv[0][:-1]))}
+    summary = {
+        "mean_cum_psnr": mean_cum,
+        "n_windows": len(windows),
+        "horizons": data.get("horizons") or sorted(set(horizons)),
+    }
+    if isinstance(data.get("stability_summary"), dict):
+        summary["stability"] = data["stability_summary"]
+    step = data.get("step")
+    step = int(step) if _f(step) is not None else None
+    return {
+        "id": d.name,
+        "mtime": _iso_mtime(mtime),
+        "step": step,
+        "n_windows": len(windows),
+        "summary": summary,
+        "videos": _eval_videos(d, windows),
+    }
+
+
+def _eval_dirs():
+    if not REPORTS.is_dir():
+        return []
+    try:
+        return [d for d in REPORTS.glob(EVAL_GLOB)
+                if d.is_dir() and (d / "results.json").is_file()]
+    except OSError:
+        return []
+
+
+def evals_api():
+    """Scan reports/edm96_eval_*/results.json, newest first, caching per dir mtime.
+
+    The page polls this every 3 s; a cached entry is reused until results.json or
+    the directory changes (new/removed videos), so the cost is a handful of stats.
+    """
+    out = []
+    for d in _eval_dirs():
+        rp = d / "results.json"
+        try:
+            mtime = max(d.stat().st_mtime, rp.stat().st_mtime)
+        except OSError:
+            continue
+        key = str(d)
+        with _EVAL_LOCK:
+            cached = _EVAL_CACHE.get(key)
+        if cached and cached[0] == mtime:
+            entry = cached[1]
+        else:
+            try:
+                entry = _eval_entry(d, mtime)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                continue
+            with _EVAL_LOCK:
+                _EVAL_CACHE[key] = (mtime, entry)
+        out.append((mtime, entry))
+    out.sort(key=lambda me: me[0], reverse=True)
+    return [entry for _, entry in out]
+
+
 PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8"><title>World model training</title>
 <style>
@@ -274,8 +399,22 @@ details.hist{margin-top:12px}
 details.hist summary{cursor:pointer;color:#8b949e;font-size:12px;font-weight:600;margin:10px 0 0}
 small{color:#8b949e}
 select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:4px}
+#evals{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px;margin:0 0 14px}
+#evals h2{font-size:13px;margin:0 0 8px;color:#c9d1d9}
+#evaltabs{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}
+.evaltab{background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:5px 9px;font:inherit;font-size:11px;cursor:pointer;text-align:left}
+.evaltab.on{border-color:#58a6ff;color:#58a6ff;background:#1f2a37}
+.evaltab small{color:#8b949e;display:block;font-size:9px;margin-top:2px}
+#evalsum{color:#8b949e;font-size:11px;line-height:1.5;margin:0 0 8px}
+#evalgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media(min-width:900px){#evalgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(min-width:1300px){#evalgrid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.evalfig{margin:0;display:flex;flex-direction:column;gap:2px;min-width:0}
+.evalfig video{width:100%;height:auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
+.evalfig figcaption{font-size:10px;color:#8b949e;overflow-wrap:anywhere}
 </style></head><body>
 <h1>World model — live training</h1>
+<div id="evals"><h2>Evaluations</h2><div id="evaltabs"></div><div id="evalsum">loading evals…</div><div id="evalgrid"></div></div>
 <div style="margin-bottom:10px">run <select id="runsel"></select> <small id="cfg"></small> <small id="status" style="margin-left:12px"></small></div>
 <div class="grid">
 <div class="card"><div class="k">step</div><div class="v" id="step">–</div></div>
@@ -475,9 +614,101 @@ function drawAll(){
     }).join('');
   }
 }
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function fmtDate(iso){
+  const d=new Date(iso);
+  if(isNaN(d)) return iso||'';
+  return d.toLocaleString([], {month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit'});
+}
+function stabilityText(st){
+  if(!st) return '';
+  const ratio=(k)=>{const a=st['free_over_reset_'+k]; if(a!=null) return a;
+                    const r=st['ratio_'+k]; return (r!=null&&r!==0)?1/r:null;};
+  const bits=[];
+  const a3=ratio('16_48'), a5=ratio('48_80');
+  if(a3!=null) bits.push('@3s ×'+(+a3).toFixed(2));
+  if(a5!=null) bits.push('@5s ×'+(+a5).toFixed(2));
+  return bits.join(' · ');
+}
+function renderEvalTabs(){
+  const box=document.getElementById('evaltabs');
+  const sig=EVALS.map(e=>e.id+'|'+e.mtime+'|'+e.step).join(',');
+  if(window.__sigET===sig) return;
+  window.__sigET=sig;
+  if(!EVALS.length){ box.innerHTML='<small>no evaluations found</small>'; return; }
+  if(!EVALSEL || !EVALS.some(e=>e.id===EVALSEL)) EVALSEL=EVALS[0].id;
+  box.innerHTML=EVALS.map(e=>`<button class="evaltab${e.id===EVALSEL?' on':''}" data-id="${esc(e.id)}">${esc(e.id)}<small>step ${e.step} · ${esc(fmtDate(e.mtime))}</small></button>`).join('');
+  box.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+    EVALSEL=b.dataset.id;
+    box.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x.dataset.id===EVALSEL));
+    renderEvalDetail();
+  }));
+}
+function renderEvalDetail(){
+  const sum=document.getElementById('evalsum');
+  const box=document.getElementById('evalgrid');
+  const e=EVALS.find(x=>x.id===EVALSEL)||EVALS[0];
+  if(!e){ sum.textContent='no evaluations found'; box.innerHTML=''; window.__sigEG=''; return; }
+  const sig=e.id+'|'+e.mtime+'|'+(e.videos||[]).map(v=>v.file).join(',');
+  if(window.__sigEG===sig) return;
+  window.__sigEG=sig;
+  const mean=(e.summary&&e.summary.mean_cum_psnr)||{};
+  const ps=['1s','3s','5s'].filter(k=>mean[k]!=null).map(k=>k+' '+(+mean[k]).toFixed(2)+' dB').join(' / ');
+  let line=`step ${e.step} · ${e.n_windows} windows`+(ps?` · mean PSNR ${ps}`:'');
+  const st=stabilityText(e.summary&&e.summary.stability);
+  if(st) line+=` · stability free/reset ${st}`;
+  sum.textContent=line;
+  box.innerHTML=(e.videos||[]).map(v=>{
+    const psvals=[['1s',v.cum_1s_psnr],['3s',v.cum_3s_psnr],['5s',v.cum_5s_psnr]]
+      .filter(p=>p[1]!=null).map(p=>p[0]+' '+(+p[1]).toFixed(2)+' dB').join(' · ');
+    const cap=`${esc(v.window_name||v.file)} · start ${v.start!=null?esc(v.start):'–'}${psvals?' · PSNR '+psvals:''}`;
+    return `<figure class="evalfig"><video src="/eval/${encodeURIComponent(e.id)}/${encodeURIComponent(v.file)}" autoplay muted loop playsinline controls></video><figcaption>${cap}</figcaption></figure>`;
+  }).join('');
+}
+function refreshEvals(){
+  fetch('/api/evals',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+    EVALS=d.evals||[];
+    renderEvalTabs();
+    renderEvalDetail();
+  }).catch(e=>{const s=document.getElementById('evalsum'); if(s) s.textContent='evals error: '+e;})
+   .finally(()=>setTimeout(refreshEvals, 3000));
+}
 document.getElementById('runsel').addEventListener('change', drawAll);
 refresh();
+refreshEvals();
 </script></body></html>"""
+
+
+def _parse_range(header, size):
+    """Parse one ``bytes=start-end`` range. Return (start, end) or raise ValueError.
+
+    Multi-range requests are rejected (video players use a single range).
+    """
+    if not header:
+        return None
+    h = header.strip()
+    if not h.lower().startswith("bytes="):
+        raise ValueError("bad range unit")
+    spec = h[6:].strip()
+    if not spec or "," in spec:
+        raise ValueError("multi/invalid range")
+    first, sep, last = spec.partition("-")
+    if not sep:
+        raise ValueError("bad range")
+    if first == "":
+        if last == "":
+            raise ValueError("empty range")
+        n = int(last)
+        if n <= 0 or size <= 0:
+            raise ValueError("invalid suffix range")
+        start, end = max(0, size - n), size - 1
+    else:
+        start = int(first)
+        end = int(last) if last else size - 1
+        if start < 0 or end < start or size <= 0 or start >= size:
+            raise ValueError("unsatisfiable range")
+        end = min(end, size - 1)
+    return start, end
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -495,8 +726,77 @@ class Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
 
+    def _send_file(self, p, ctype="video/mp4"):
+        """Stream a file with single-range support (video seeking / phone playback)."""
+        try:
+            size = p.stat().st_size
+        except OSError:
+            self._send(404, b"not found", "text/plain")
+            return
+        rng = self.headers.get("Range")
+        try:
+            parsed = _parse_range(rng, size) if rng else None
+        except (TypeError, ValueError):
+            self.send_response(416)
+            self.send_header("Content-Range", "bytes */%d" % size)
+            self.send_header("Content-Length", "0")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        if parsed:
+            start, end = parsed
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        else:
+            start, end = 0, size - 1
+            self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(max(0, end - start + 1)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if size == 0:
+            return
+        try:
+            with p.open("rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(65536, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _serve_eval(self, rest):
+        """GET /eval/<eval_id>/<filename>: only enumerated mp4s, strictly contained."""
+        if rest.count("/") != 1:
+            self._send(404, b"not found", "text/plain")
+            return
+        eval_id, filename = rest.split("/", 1)
+        if (not eval_id or not filename or ".." in eval_id or ".." in filename
+                or eval_id in (".", "..") or filename in (".", "..")
+                or not filename.lower().endswith(".mp4")):
+            self._send(404, b"not found", "text/plain")
+            return
+        entry = next((e for e in evals_api() if e["id"] == eval_id), None)
+        if entry is None or filename not in {v["file"] for v in entry["videos"]}:
+            self._send(404, b"not found", "text/plain")
+            return
+        root = REPORTS.resolve()
+        base = (REPORTS / eval_id).resolve()
+        p = (base / filename).resolve()
+        if (base.parent != root or p.parent != base or root not in p.parents
+                or p.suffix.lower() != ".mp4" or not p.is_file()):
+            self._send(404, b"not found", "text/plain")
+            return
+        self._send_file(p, "video/mp4")
+
     def do_GET(self):
-        path = urlparse(self.path).path
+        path = unquote(urlparse(self.path).path)
         if path in ("/", "/index.html"):
             self._send(200, PAGE.encode())
         elif path == "/api/metrics":
@@ -508,15 +808,20 @@ class Handler(BaseHTTPRequestHandler):
                                "gpu_history": hist, "ram_history": ram_hist,
                                "time": time.time()}).encode()
             self._send(200, body, "application/json")
+        elif path == "/api/evals":
+            body = json.dumps({"evals": evals_api(), "time": time.time()}).encode()
+            self._send(200, body, "application/json")
         elif path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
+        elif path.startswith("/eval/"):
+            self._serve_eval(path[len("/eval/"):])
         elif path.startswith("/sample/"):
             parts = path.strip("/").split("/", 2)
             if len(parts) == 3:
                 p = (CKPT / parts[1] / "samples" / parts[2]).resolve()
-                if p.exists() and p.suffix in (".png", ".mp4") and CKPT in p.parents:
+                if p.is_file() and p.suffix in (".png", ".mp4") and CKPT in p.parents:
                     ctype = "image/png" if p.suffix == ".png" else "video/mp4"
-                    self._send(200, p.read_bytes(), ctype)
+                    self._send_file(p, ctype)
                     return
             self._send(404, b"not found", "text/plain")
         else:
