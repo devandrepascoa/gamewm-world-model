@@ -444,7 +444,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <details class="hist"><summary>history — older steps (3 s clips + contact sheets)</summary>
 <div id="longs"></div><div id="videos"></div><div id="samples"></div></details>
 <script>
-let RUNS=[], SEL=0;
+let RUNS=[], SEL=0, EVALS=[], EVALSEL=null;
 function draw(canvas, series, color, label, ymin=null, ymax=null){
   const c=canvas.getContext('2d'); const W=canvas.width,H=canvas.height;
   c.clearRect(0,0,W,H);

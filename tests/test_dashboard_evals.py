@@ -141,5 +141,5 @@ def test_page_has_evaluations_tab_container(live_server):
     assert resp.status == 200
     html = body.decode()
     for marker in ('id="evals"', 'id="evaltabs"', 'id="evalgrid"', 'id="evalsum"',
-                   "Evaluations", "/api/evals", "/eval/"):
+                   "Evaluations", "/api/evals", "/eval/", "EVALSEL=null"):
         assert marker in html
