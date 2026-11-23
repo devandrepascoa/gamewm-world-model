@@ -109,6 +109,7 @@ class TrainConfig:
     smoke: bool = False
     resume: Optional[str] = None
     resume_allow_config_change: bool = False
+    init_from: Optional[str] = None   # warm start: load weights only, fresh optimizer/schedule
     device: Optional[str] = None
     amp: str = "auto"                 # auto | bf16 | fp16 | none
     keep_last: int = 0                # 0 = keep every periodic checkpoint
@@ -985,6 +986,24 @@ def train(cfg: TrainConfig):
         eval_model.load_state_dict(ema)
         append_csv = (out / "log.csv").is_file() and start_step > 0
         print("[edm96] resumed %s at step %d" % (ckpt_path, start_step), flush=True)
+    elif cfg.init_from:
+        # Warm start for a deliberate new stage (e.g. action fine-tune): weights (model + EMA)
+        # come from an earlier run, but the optimizer, RNGs, step counter and schedule are new.
+        ckpt_path = Path(str(cfg.init_from))
+        if not ckpt_path.is_file():
+            raise SystemExit("init checkpoint not found: %s" % ckpt_path)
+        ckpt = load_checkpoint(ckpt_path, dev)
+        want_model = config_doc(cfg)["model"]
+        got_model = (ckpt.get("config") or {}).get("model")
+        if got_model is not None and got_model != want_model:
+            raise SystemExit("init checkpoint/config mismatch: model differs from %s" % ckpt_path)
+        model.load_state_dict(ckpt["model"])
+        ema = ({k: v.to(dev) for k, v in ckpt["ema"].items()} if ckpt.get("ema")
+               else _ema_on_device(model))
+        eval_model.load_state_dict(ema)
+        start_step = 0
+        append_csv = False
+        print("[edm96] warm start from %s (weights only, step reset to 0)" % ckpt_path, flush=True)
     writers = CsvWriters(out, append=append_csv)
     model.train()
 
@@ -1248,6 +1267,10 @@ def main(argv=None):
     ap.add_argument("--amp", default=None, choices=["auto", "bf16", "fp16", "none"])
     ap.add_argument("--resume", nargs="?", const="", default=None,
                     help="resume from <path> (bare flag: <out>/last.pt)")
+    ap.add_argument("--init-from", default=None,
+                    help="warm-start weights (model + EMA) from <path> without resuming the"
+                         " optimizer/step/schedule; used for a deliberate new stage, e.g. the"
+                         " action fine-tune on top of a render run")
     ap.add_argument("--allow-config-change", action="store_true",
                     help="allow --resume to continue with a changed dataset/schedule "
                          "(deliberate new experiment only)")
@@ -1266,6 +1289,7 @@ def main(argv=None):
            "media_start_mode": args.media_start_mode, "media_mixed": args.media_mixed,
            "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac,
            "phase_frac": args.phase_frac,
+           "init_from": args.init_from,
            "stratified_sample": (True if args.stratified_sample else None),
            "strata_weights": (tuple(float(x) for x in args.strata_weights.split(","))
                                 if args.strata_weights else None)}
