@@ -143,7 +143,10 @@ def discover():
         if not d.is_dir():
             continue
         logs = read_csv(d / "log.csv")
-        vals = read_csv(d / "metrics.csv")
+        # metrics.csv may have been rotated when the column set changed; merge every generation
+        vals = []
+        for mp in sorted(d.glob("metrics*.csv")):
+            vals.extend(read_csv(mp))
         if not logs and not vals:
             continue
         cfg = {}
@@ -219,6 +222,21 @@ def discover():
             if st is not None and h4 is not None and h20 is not None:
                 roll_map[int(st)] = [int(st), h4, h8 if h8 is not None else h4, h20]
         roll_series = [roll_map[k] for k in sorted(roll_map)]
+        act_map = {}
+        for r in vals:
+            st = _f(r.get("step"))
+            dl = _f(r.get("act_dx_left")); dr = _f(r.get("act_dx_right"))
+            if st is None or dl is None or dr is None:
+                continue
+            act_map[int(st)] = [int(st), dl, dr,
+                                _f(r.get("act_noop_dx")) or 0.0,
+                                _f(r.get("act_effect")) or 0.0,
+                                _f(r.get("act_respect")) or 0.0,
+                                _f(r.get("act_jump1_up")) or 0.0,
+                                _f(r.get("act_jump_effect")) or 0.0,
+                                _f(r.get("act_jump_respect")) or 0.0,
+                                _f(r.get("act_jump_ok")) or 0.0]
+        act_series = [act_map[k] for k in sorted(act_map)]
         runs.append({
             "name": d.name,
             "step": step,
@@ -240,6 +258,7 @@ def discover():
             "media_all": media_all,
             "media_sig": media_sig,
             "roll_series": roll_series,
+            "act_series": act_series,
             "cfg": {
                 "context": cfg.get("data", {}).get("context"),
                 "target": cfg.get("data", {}).get("target"),
@@ -384,6 +403,8 @@ h1{font-size:18px;margin:0 0 12px}
 .grid,.charts{min-width:0}
 .charts>canvas{min-width:0;max-width:100%}
 canvas{background:#161b22;border:1px solid #30363d;border-radius:8px;width:100%;height:220px}
+.plot{width:100%;height:250px;background:#161b22;border:1px solid #30363d;border-radius:8px}
+.plot.wide{height:290px}
 .mhead{font-size:12px;color:#8b949e;margin:10px 0 0 0;font-weight:600}#samples{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;max-width:100%}
 #samples a{display:inline-block;cursor:zoom-in}
 #samples img{height:84px;max-width:100%;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated}
@@ -434,15 +455,16 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <div class="card"><div class="k">lr</div><div class="v" id="lr">–</div></div>
 </div>
 <div class="charts">
-<canvas id="lossChart" width="900" height="220"></canvas>
-<canvas id="psnrChart" width="900" height="220"></canvas>
-<canvas id="speedChart" width="900" height="220"></canvas>
-<canvas id="trainChart" width="900" height="220"></canvas>
-<canvas id="gpuChart" width="900" height="220"></canvas>
-<canvas id="gpuMemChart" width="900" height="220"></canvas>
-<canvas id="gpuPwrChart" width="900" height="220"></canvas>
-<canvas id="ramChart" width="900" height="220"></canvas>
-<canvas id="rollChart" width="900" height="220"></canvas>
+<div class="plot" id="psnrChart"></div>
+<div class="plot" id="lossChart"></div>
+<div class="plot wide" id="actChart"></div>
+<div class="plot wide" id="actRespectChart"></div>
+<div class="plot" id="rollChart"></div>
+<div class="plot" id="speedChart"></div>
+<div class="plot" id="gpuChart"></div>
+<div class="plot" id="gpuMemChart"></div>
+<div class="plot" id="gpuPwrChart"></div>
+<div class="plot" id="ramChart"></div>
 </div>
 <h3 class="mhead">All 3 s rollouts — step <span id="allstep">–</span> (10 per step)</h3><div id="roll10"></div>
 <h3 class="mhead">Single-rollout loops — 0.75 s (10 per step)</h3><div id="short10"></div>
@@ -450,6 +472,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <h3 class="mhead">Single rollout — GT (left) v model (right) · 0.75 s</h3><div id="short"></div>
 <details class="hist"><summary>history — older steps (3 s clips + contact sheets)</summary>
 <div id="longs"></div><div id="videos"></div><div id="samples"></div></details>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
 <script>
 let RUNS=[], SEL=0, EVALS=[], EVALSEL=null;
 function draw(canvas, series, color, label, ymin=null, ymax=null){
@@ -534,6 +557,37 @@ function draw2(canvas, s1, c1, l1, s2, c2, l2){
   plot(s1,c1); plot(s2,c2);
 }
 
+const PL={paper_bgcolor:'#161b22',plot_bgcolor:'#161b22',
+  font:{color:'#8b949e',size:10,family:'ui-monospace,SFMono-Regular,Menlo,monospace'},
+  margin:{l:48,r:12,t:30,b:28},hovermode:'x unified',
+  xaxis:{gridcolor:'#21262d',zeroline:false,color:'#8b949e'},
+  yaxis:{gridcolor:'#21262d',zeroline:false,color:'#8b949e'},
+  showlegend:true,legend:{orientation:'h',y:1.18,x:0,font:{size:9},bgcolor:'rgba(0,0,0,0)'},
+  title:{font:{size:11,color:'#c9d1d9'},x:0.01,xanchor:'left'}};
+
+function line(name, pts, color, dash){
+  pts=pts||[];
+  return {x:pts.map(p=>p[0]),y:pts.map(p=>p[1]),name:name,mode:'lines',
+          line:{color:color,width:1.7,dash:dash||'solid'},connectgaps:true,
+          hovertemplate:'%{x}<br>'+name+': %{y:.4f}<extra></extra>'};
+}
+
+function plot(id, traces, title, layout){
+  const el=document.getElementById(id);
+  if(!el) return;
+  if(!window.Plotly){
+    el.innerHTML='<div style="padding:16px;color:#f85149;font:11px monospace">plotly.js could not be loaded (CDN blocked?)</div>';
+    return;
+  }
+  const lay=Object.assign({},PL,{title:Object.assign({},PL.title,{text:title})},layout||{});
+  Plotly.react(el, traces||[], lay, {displayModeBar:false,responsive:true});
+}
+
+function plotWaiting(id, title, msg){
+  plot(id, [], title, {annotations:[{text:msg,x:0.5,y:0.5,xref:'paper',yref:'paper',
+        showarrow:false,font:{color:'#8b949e',size:11}}]});
+}
+
 function drawAll(){
   const sel=document.getElementById('runsel');
   const r=RUNS.find(x=>x.name===sel.value)||RUNS[0];
@@ -545,31 +599,52 @@ function drawAll(){
   document.getElementById('speed').textContent=(r.s_per_step||0).toFixed(3)+'s'+(r.eta_min?(' · '+r.eta_min.toFixed(0)+'m'):'');
   document.getElementById('lr').textContent=(r.lr||0).toExponential(2);
   document.getElementById('cfg').textContent=`C=${r.cfg.context} T=${r.cfg.target} batch=${r.cfg.batch}`;
-  draw(document.getElementById('lossChart'), r.loss_series, '#58a6ff', 'train loss');
-  draw(document.getElementById('speedChart'), r.speed_series, '#d29922', 's/step');
-  draw2(document.getElementById('psnrChart'),
-        r.val_series.map(v=>[v[0],v[2]]), '#3fb950', 'val PSNR pooled (dB)',
-        (r.test_series||[]).map(v=>[v[0],v[2]]), '#39c5cf', 'test PSNR pooled (dB)');
-  draw(document.getElementById('trainChart'), r.loss_series.map(p=>[p[0],Math.log(p[1]+1e-6)]), '#bc8cff', 'log(loss)');
+  const emaSeries=(function(){
+    const out=[]; let e=null;
+    for(const p of r.loss_series){ e = e===null ? p[1] : 0.995*e + 0.005*p[1]; out.push([p[0], e]); }
+    return out;
+  })();
+  plot('psnrChart',[line('val PSNR',r.val_series.map(v=>[v[0],v[2]]),'#3fb950'),
+                    line('test PSNR',(r.test_series||[]).map(v=>[v[0],v[2]]),'#39c5cf','dot')],
+       'PSNR pooled (dB)');
+  plot('lossChart',[line('train loss',r.loss_series,'#58a6ff'),
+                    line('ema (0.995)',emaSeries,'#8b949e','dot')],'loss');
+  plot('speedChart',[line('s/step',r.speed_series,'#d29922')],'step time (s)');
+
+  const A=r.act_series||[];
+  plot('actChart',[
+      line('LEFT dx',A.map(a=>[a[0],a[1]]),'#d29922'),
+      line('RIGHT dx',A.map(a=>[a[0],a[2]]),'#3fb950'),
+      line('noop drift',A.map(a=>[a[0],a[3]]),'#8b949e','dot'),
+      line('single-jump lift',A.map(a=>[a[0],a[6]]),'#58a6ff','dash'),
+    ],'action probe: world displacement at 1 s (positive = right / up)');
+  plot('actRespectChart',[
+      line('L/R respect',A.map(a=>[a[0],a[5]]),'#bc8cff'),
+      line('jump respect',A.map(a=>[a[0],a[8]]),'#f0883e'),
+    ],'conditioning strength: action effect / drift  (higher = action dominates)');
   if(window.__gpuHist&&window.__gpuHist.length){
-    const gl='GPU utilization % (history)';
-    draw(document.getElementById('gpuChart'), window.__gpuHist, '#f0883e', gl, 0, 100);
-  }
-  drawMaybe(document.getElementById('gpuMemChart'), window.__gpuMemHist, '#58a6ff',
-            'GPU mem MB (history)', 'waiting for GPU memory stats (trainer runtime.json)');
-  drawMaybe(document.getElementById('gpuPwrChart'), window.__gpuPwrHist, '#d29922',
-            'GPU power mW (history)', 'waiting for GPU power samples');
-  drawMaybe(document.getElementById('ramChart'), window.__ramHist, '#3fb950',
-            'RAM used MB (history)', 'waiting for RAM stats');
-  const rc=document.getElementById('rollChart').getContext('2d');
-  if(r.roll_series&&r.roll_series.length){
-    draw2(document.getElementById('rollChart'),
-      r.roll_series.map(v=>[v[0],v[1]]), '#3fb950', 'rollout h4 PSNR (dB)',
-      r.roll_series.map(v=>[v[0],v[3]]), '#f0883e', 'rollout h20 PSNR (dB)');
+    plot('gpuChart',[line('GPU utilization %',window.__gpuHist,'#f0883e')],'GPU utilization %',
+         {yaxis:{range:[0,100],gridcolor:'#21262d'}});
   } else {
-    rc.clearRect(0,0,900,220); rc.fillStyle='#161b22'; rc.fillRect(0,0,900,220);
-    rc.fillStyle='#8b949e'; rc.font='11px monospace';
-    rc.fillText('no rollout metrics for this run',12,22);
+    plotWaiting('gpuChart','GPU utilization %','waiting for GPU stats');
+  }
+  if(window.__gpuMemHist&&window.__gpuMemHist.length)
+    plot('gpuMemChart',[line('GPU mem MB',window.__gpuMemHist,'#58a6ff')],'GPU memory (MB)');
+  else plotWaiting('gpuMemChart','GPU memory (MB)','waiting for GPU memory stats');
+  if(window.__gpuPwrHist&&window.__gpuPwrHist.length)
+    plot('gpuPwrChart',[line('GPU power mW',window.__gpuPwrHist,'#d29922')],'GPU power (mW)');
+  else plotWaiting('gpuPwrChart','GPU power (mW)','waiting for GPU power samples');
+  if(window.__ramHist&&window.__ramHist.length)
+    plot('ramChart',[line('RAM used MB',window.__ramHist,'#3fb950')],'RAM used (MB)');
+  else plotWaiting('ramChart','RAM used (MB)','waiting for RAM stats');
+  if(r.roll_series&&r.roll_series.length){
+    plot('rollChart',[
+      line('rollout h4 PSNR',r.roll_series.map(v=>[v[0],v[1]]),'#3fb950'),
+      line('rollout h8 PSNR',r.roll_series.map(v=>[v[0],v[2]]),'#39c5cf','dot'),
+      line('rollout h20 PSNR',r.roll_series.map(v=>[v[0],v[3]]),'#f0883e'),
+    ],'rollout PSNR (dB)');
+  } else {
+    plotWaiting('rollChart','rollout PSNR (dB)','no rollout metrics for this run');
   }
   const lat=document.getElementById('latest');
   const L=r.latest||{};

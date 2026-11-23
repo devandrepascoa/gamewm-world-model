@@ -136,10 +136,12 @@ def test_eval_traversal_and_unknowns_404(live_server):
         assert resp.status in (400, 404), (path, resp.status)
 
 
-def test_page_has_evaluations_tab_container(live_server):
+def test_page_has_no_evaluations_tab_but_api_stays(live_server):
+    """The Evaluations browser was removed on purpose (commit 50fda0d); the API/routes remain."""
     resp, body = _get(live_server, "/")
     assert resp.status == 200
     html = body.decode()
-    for marker in ('id="evals"', 'id="evaltabs"', 'id="evalgrid"', 'id="evalsum"',
-                   "Evaluations", "/api/evals", "/eval/", "EVALSEL=null"):
-        assert marker in html
+    for gone in ('id="evals"', 'id="evaltabs"', 'id="evalgrid"', 'id="evalsum"'):
+        assert gone not in html
+    api, _ = _get(live_server, "/api/evals")
+    assert api.status == 200
