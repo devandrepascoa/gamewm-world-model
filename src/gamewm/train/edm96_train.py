@@ -50,6 +50,7 @@ from gamewm.models import edm96  # noqa: E402
 from gamewm.data.native96 import Native96  # noqa: E402
 from gamewm.models.edm96 import FiveSlotDenoiser  # noqa: E402
 from gamewm.platform import describe, require_accelerator  # noqa: E402
+from gamewm.scripts import edm96_track as tracker  # noqa: E402
 
 LOG_COLS = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss_ema",
             "phase", "branch", "seq_len", "sigma_h_mean", "gen_k"]
@@ -59,7 +60,9 @@ MET_COLS = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
             # counterfactual action-conditioning probe (same context/noise, held action differs)
             "act_dx_left", "act_dx_right", "act_jump_up", "act_noop_dx",
             "act_effect", "act_respect", "act_dir_ok", "act_pair_l1",
-            "act_jump1_up", "act_jump_effect", "act_jump_respect", "act_jump_ok"]
+            "act_jump1_up", "act_jump_effect", "act_jump_respect", "act_jump_ok",
+            # landmark-tracked world displacement (px/frame): the gate-relevant measurement
+            "act_track_left", "act_track_right", "act_track_noop", "act_track_jump"]
 #: One-step validation PSNR at these sigmas fills metrics.csv ``val_h1..h4``.
 VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
 
@@ -517,9 +520,17 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
         out["act_jump_respect_" + tag] = jump_effect / (abs(ny) + 1e-6)
         out["act_jump_ok_" + tag] = 1.0 if j1y > ny + 1.0 else 0.0
         hh = min(h, frames["left"].shape[0])
+        # one landmark chosen from the shared GT context, reused by every branch
+        _ctx_u8 = edm96.to_uint8(obs0[:1, -1].float())[0].permute(1, 2, 0).cpu().numpy()
+        _box = tracker.pick_landmark(_ctx_u8)
         out["act_pair_l1_" + tag] = float(
             np.abs(frames["left"][:hh].astype(np.int16) - frames["right"][:hh].astype(np.int16)).mean()
             / 255.0)
+        # world px/frame from a static landmark: robust where phase correlation aliases
+        for br in ("left", "right", "noop", "jump1"):
+            m = tracker.measure([_ctx_u8] + list(frames[br][:hh]), box=_box)
+            key = "act_track_%s_%s" % ("jump" if br == "jump1" else br, tag)
+            out[key] = float(m.get("dx_per_frame", 0.0)) if m.get("ok") else 0.0
     return out
 
 
@@ -1108,7 +1119,11 @@ def train(cfg: TrainConfig):
                                 "%.3f" % pr.get("act_jump1_up_1s", 0.0),
                                 "%.3f" % pr.get("act_jump_effect_1s", 0.0),
                                 "%.3f" % pr.get("act_jump_respect_1s", 0.0),
-                                "%.0f" % pr.get("act_jump_ok_1s", 0.0)])
+                                "%.0f" % pr.get("act_jump_ok_1s", 0.0),
+                                "%.3f" % pr.get("act_track_left_1s", 0.0),
+                                "%.3f" % pr.get("act_track_right_1s", 0.0),
+                                "%.3f" % pr.get("act_track_noop_1s", 0.0),
+                                "%.3f" % pr.get("act_track_jump_1s", 0.0)])
                 print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB"
                       " | act L/R respect %.2f dir_ok %d | jump respect %.2f ok %d" %
                       (step, vs["val_loss"], vs["val_psnr"], ts["val_loss"], ts["val_psnr"],
