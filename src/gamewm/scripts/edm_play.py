@@ -477,7 +477,8 @@ def scripted_action(tick):
 
 
 # --------------------------------------------------------------------------- headless loop
-def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0, fps=FPS,
+def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0,
+                 fps=FPS, neutralize_seed_actions=True,
                  scale=4, pace=True, measure=False, checkpoint_step=0, checkpoint_name="-",
                  steps=3, seed=0, device=None, max_ticks=None):
     """Headless demo loop (writes mp4, returns latency/miss stats).
@@ -492,7 +493,10 @@ def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0
         raise SystemExit("--seconds too small")
     hist = np.asarray(seed_frames, dtype=np.uint8).copy()
     act = ActionBuffer(seed_act)
-    act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
+    if neutralize_seed_actions:
+        act.act[:] = 0     # no action information from the seed
+    else:
+        act.set_outgoing(0)   # user drives from tick 0
     warmup(model, sampler, hist, act.act, device)
     writer = Mp4Writer(out_path, fps, (WIDTH * scale, HEIGHT * scale + 64))
     stats = LatencyStats()
@@ -575,6 +579,7 @@ def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0
 
 # --------------------------------------------------------------------------- interactive loop
 def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, seed=0,
+                    neutralize_seed_actions=True,
                     checkpoint_step=0, checkpoint_name="-", device=None, fps=FPS):
     """Pygame loop: one held-state snapshot per 62.5 ms slot, keydown/keyup latches."""
     try:
@@ -597,7 +602,10 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
     held = HeldState()
     hist = np.asarray(seed_frames, dtype=np.uint8).copy()
     act = ActionBuffer(seed_act)
-    act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
+    if neutralize_seed_actions:
+        act.act[:] = 0     # no action information from the seed
+    else:
+        act.set_outgoing(0)   # user drives from tick 0
     warmup(model, sampler, hist, act.act, device)
     stats = LatencyStats()
     tick = 0
@@ -646,7 +654,10 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
                 held.clear()
                 hist = np.asarray(seed_frames, dtype=np.uint8).copy()
                 act = ActionBuffer(seed_act)
-                act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
+                if neutralize_seed_actions:
+                    act.act[:] = 0     # no action information from the seed
+                else:
+                    act.set_outgoing(0)   # user drives from tick 0
                 stats = LatencyStats()
                 tick = 0
                 t0 = time.perf_counter()
@@ -662,7 +673,10 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
                 held.clear()
                 hist = np.asarray(seed_frames, dtype=np.uint8).copy()
                 act = ActionBuffer(seed_act)
-                act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
+                if neutralize_seed_actions:
+                    act.act[:] = 0     # no action information from the seed
+                else:
+                    act.set_outgoing(0)   # user drives from tick 0
                 stats = LatencyStats()
                 tick = 0
                 t0 = time.perf_counter()
@@ -724,6 +738,9 @@ def build_argparser():
     ap.add_argument("--actions-file", default=None, help="action npy for --clip-file")
     ap.add_argument("--start", type=int, default=0, help="seed clip start frame s")
     ap.add_argument("--split", default="train", choices=["train", "test"])
+    ap.add_argument("--keep-seed-actions", action="store_true",
+                    help="keep the dataset action slots in the seed context; by default ALL "
+                         "seed action slots are zeroed (no action information from the seed)")
     ap.add_argument("--seed", type=int, default=0, help="seed clip + per-tick sampler noise")
     ap.add_argument("--steps", type=int, default=3, choices=[2, 3])
     ap.add_argument("--scale", type=int, default=6)
@@ -787,7 +804,8 @@ def main(argv=None):
         res = run_interactive(model, sampler, seed_frames, seed_act, scale=args.scale,
                               steps=args.steps, seed=args.seed,
                               checkpoint_step=ckpt_meta["step"],
-                              checkpoint_name=ckpt_meta["name"], device=dev, fps=args.fps)
+                              checkpoint_name=ckpt_meta["name"], device=dev, fps=args.fps,
+                              neutralize_seed_actions=not args.keep_seed_actions)
     res.update({"ckpt": ckpt_meta["path"], "ckpt_step": ckpt_meta["step"],
                 "seed": args.seed, "seed_meta": seed_meta, "device": str(dev)})
     if args.report_json:
