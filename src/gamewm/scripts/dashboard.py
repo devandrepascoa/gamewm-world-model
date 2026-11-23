@@ -189,13 +189,14 @@ def discover():
         media_sig = ""
         sd = d / "samples"
         if sd.exists():
-            samples = _uniform_pick(sorted([f.name for f in sd.glob("*.png") if not f.name.startswith("long_")]), 8)
+            samples = _recent_pick(sorted([f.name for f in sd.glob("*.png")
+                                            if not f.name.startswith("long_")]), 8)
             def _long_key(n):
                 m = re.search(r"long_(\d+)", n)
                 step = int(m.group(1)) if m else 0
                 return (step, 0 if "_gt" in n else 1)  # GT left, model right
-            longs = _uniform_pick(sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key), 6)
-            videos = _uniform_pick(sorted([f.name for f in sd.glob("*.mp4")
+            longs = _recent_pick(sorted([f.name for f in sd.glob("long_*.mp4")], key=_long_key), 6)
+            videos = _recent_pick(sorted([f.name for f in sd.glob("*.mp4")
                                            if not f.name.startswith(
                                                ("long_", "gt_", "train_gt_", "short_"))]), 6)
             idx = _media_index(sd)
@@ -1031,6 +1032,18 @@ def _media_index(sd):
                 idx.setdefault(int(m.group(1)), _empty_media())[key] = n
                 break
     return idx
+
+
+def _recent_pick(items, n=10):
+    """Clips from the newest steps first.
+
+    The history panels used to spread the pick over every step ever written, so early-checkpoint
+    meltdowns (3k-11k) kept resurfacing next to current output. Prefer the newest steps instead.
+    """
+    def step_of(x):
+        m = re.search(r"(\d{4,})", x)
+        return int(m.group(1)) if m else 0
+    return sorted(items, key=step_of, reverse=True)[:n]
 
 
 def _uniform_pick(items, n=10):
