@@ -304,14 +304,68 @@ class Native96:
         acts = self._actions[name][start - 1:start + length - 1].astype(np.int64)
         return frames, acts
 
-    def sample_clip(self, batch, rng, length=6, val=None):
+    #: Stratified sampling order: (jump onset, no-direction/no-jump, LEFT, RIGHT).
+    #: A window's stratum is the label of its SUPERVISED outgoing action (the one producing the
+    #: target frame), with jump-onset taking priority because it is the rarest event (2.8%).
+    STRATA = ("jump_onset", "noop", "left", "right")
+
+    def _strata_for_pool(self, valid_dir, length, run_ids, starts):
+        """int8 stratum label per pooled window, cached with the pool."""
+        key = ("strata", valid_dir, int(length))
+        if key in self._pools:
+            return self._pools[key]
+        labels = np.full(len(starts), 3, dtype=np.int8)
+        for rid in np.unique(run_ids):
+            m = run_ids == rid
+            acts = self._actions[self.names[int(rid)]]
+            tgt = acts[starts[m] + length - 2]
+            prv = acts[starts[m] + length - 3]
+            jt = (tgt >> 1) & 1
+            jp = (prv >> 1) & 1
+            d = tgt >> 2
+            lab = np.full(int(m.sum()), 3, dtype=np.int8)      # right
+            lab[d == 1] = 2                                    # left
+            lab[(d == 0) & (jt == 0)] = 1                      # noop (no dir, no jump)
+            lab[(jt == 1) & (jp == 0)] = 0                     # jump onset (priority)
+            labels[m] = lab
+        self._pools[key] = labels
+        return labels
+
+    def _stratified_picks(self, run_ids, starts, length, batch, rng, weights, valid_dir):
+        labels = self._strata_for_pool(valid_dir, length, run_ids, starts)
+        w = np.asarray(weights, dtype=np.float64).reshape(-1)
+        if w.shape[0] != len(self.STRATA):
+            raise ValueError("strata_weights must have %d entries %s, got %s"
+                             % (len(self.STRATA), self.STRATA, w))
+        w = np.clip(w, 0.0, None)
+        if w.sum() <= 0:
+            raise ValueError("strata_weights must have a positive sum")
+        w = w / w.sum()
+        counts = rng.multinomial(int(batch), w)
+        picks = []
+        for k, c in enumerate(counts):
+            if c <= 0:
+                continue
+            idx = np.flatnonzero(labels == k)
+            if len(idx) == 0:                    # fail open per stratum, never crash
+                idx = np.arange(len(starts))
+            picks.append(rng.choice(idx, size=int(c), replace=True))
+        out = np.concatenate(picks)
+        rng.shuffle(out)
+        return out
+
+    def sample_clip(self, batch, rng, length=6, val=None, strata_weights=None):
         """Sample ``batch`` eligible aligned ``length``-frame clips. See :class:`NativeClip`."""
         length = int(length)
         run_ids, starts = self._pool(length, self._valid_dir(val))
         if len(starts) == 0:
             raise RuntimeError("no eligible %d-frame windows in %s/%s"
                                % (length, self.split, self._valid_dir(val)))
-        picks = rng.integers(0, len(starts), size=int(batch))
+        if strata_weights is not None:
+            picks = self._stratified_picks(run_ids, starts, length, int(batch), rng,
+                                           strata_weights, self._valid_dir(val))
+        else:
+            picks = rng.integers(0, len(starts), size=int(batch))
         out = np.empty((batch, length, CHANNELS, HEIGHT, WIDTH), dtype=np.float32)
         act = np.empty((batch, length), dtype=np.int64)
         ok = np.ones(batch, dtype=bool)
@@ -327,7 +381,7 @@ class Native96:
         return NativeClip(out, act, ok, starts[picks].astype(np.int64),
                           run_ids[picks].astype(np.int64))
 
-    def sample(self, batch, rng, seq_targets=1, val=None):
+    def sample(self, batch, rng, seq_targets=1, val=None, strata_weights=None):
         """Sample ordinary (``seq_targets=1``) / feedback (``seq_targets=2``) windows.
 
         Returns :class:`NativeWindow`. Deterministic given ``rng``.
@@ -336,7 +390,8 @@ class Native96:
         if seq_targets not in (1, 2):
             raise ValueError("seq_targets must be 1 or 2 (use sample_clip for 6/7-frame clips)")
         length = CONTEXT + seq_targets
-        clip = self.sample_clip(batch, rng, length=length, val=val)
+        clip = self.sample_clip(batch, rng, length=length, val=val,
+                                strata_weights=strata_weights)
         frames = clip.frames.reshape(int(batch), length, CHANNELS, HEIGHT, WIDTH)
         return NativeWindow(
             obs=np.ascontiguousarray(frames[:, :CONTEXT]),

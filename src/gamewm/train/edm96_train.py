@@ -83,6 +83,8 @@ class TrainConfig:
     sigma_min: float = 0.002
     sigma_max: float = 20.0
     history_sigma_max: float = 0.06
+    stratified_sample: bool = False   # draw batches from NOOP/LEFT/RIGHT/jump-onset strata
+    strata_weights: tuple = (0.25, 0.25, 0.25, 0.25)  # jump_onset, noop, left, right
     feedback_frac: float = 0.25       # ordinary: share of 6-frame feedback windows
     gen_frac: float = 0.25            # after boundary: share of generated-history updates
     gen_micro_batch: int = 4
@@ -337,11 +339,15 @@ def history_corruption(obs, rng, torch_gen, cfg, dev):
     return obs, sh
 
 
+def _strata(cfg):
+    return tuple(cfg.strata_weights) if getattr(cfg, "stratified_sample", False) else None
+
+
 def ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev):
     """One ordinary micro-batch: 5-frame (75%) or 6-frame feedback (25%) windows."""
     seq_targets = 2 if rng.random() < float(cfg.feedback_frac) else 1
     b = int(cfg.micro_batch)
-    w = train_ds.sample(b, rng, seq_targets=seq_targets)
+    w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg))
     obs = to_tensor(w.obs, dev)
     targets = to_tensor(w.targets, dev)
     act = to_tensor(w.act, dev)
@@ -367,7 +373,7 @@ def generated_micro_batch(train_ds, cfg, sampler, model, rng, gen_rng, dev, k=No
         k = int(gen_rng.integers(int(cfg.gen_k_min), int(cfg.gen_k_max) + 1))
     length = 4 + k + 1                       # 4 context + k generated + 1 GT target
     b = int(cfg.gen_micro_batch)
-    clip = train_ds.sample_clip(b, rng, length=length)
+    clip = train_ds.sample_clip(b, rng, length=length, strata_weights=_strata(cfg))
     frames = to_tensor(clip.frames, dev)     # (B,L,3,H,W)
     acts = to_tensor(clip.act, dev)          # (B,L) slots a[s-1 .. s+L-2]
     ctx = frames[:, :4]
@@ -1212,6 +1218,13 @@ def main(argv=None):
                     help="media action-slot filter: 'allow' (default) keeps the start of the run "
                          "and records the mixed-slot count; 'require-unmixed' is the old strict "
                          "fail-closed filter")
+    ap.add_argument("--stratified-sample", action="store_true",
+                    help="draw training batches from NOOP/LEFT/RIGHT/jump-onset strata instead of"
+                         " uniform-over-windows (the pool is ~91%% RIGHT, which is why LEFT and"
+                         " jump impulses are ignored)")
+    ap.add_argument("--strata-weights", default=None,
+                    help="comma list of 4 weights in order jump_onset,noop,left,right"
+                         " (default 0.25 each)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--device", default=None, choices=["cuda", "cpu"])
     ap.add_argument("--amp", default=None, choices=["auto", "bf16", "fp16", "none"])
@@ -1234,7 +1247,10 @@ def main(argv=None):
            "media_contexts": args.media_contexts,
            "media_start_mode": args.media_start_mode, "media_mixed": args.media_mixed,
            "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac,
-           "phase_frac": args.phase_frac}
+           "phase_frac": args.phase_frac,
+           "stratified_sample": (True if args.stratified_sample else None),
+           "strata_weights": (tuple(float(x) for x in args.strata_weights.split(","))
+                                if args.strata_weights else None)}
     cli = {k: v for k, v in cli.items() if v is not None}
     overrides.update(cli)
     cfg = TrainConfig(**overrides)
