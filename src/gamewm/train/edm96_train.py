@@ -55,7 +55,10 @@ LOG_COLS = ["step", "loss", "lr", "s_per_step", "grad_norm", "gpu_mem_mb", "loss
             "phase", "branch", "seq_len", "sigma_h_mean", "gen_k"]
 MET_COLS = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
             "val_h1", "val_h2", "val_h3", "val_h4", "test_h1", "test_h2",
-            "test_h3", "test_h4", "eval_steps", "roll5_h4", "roll5_h8", "roll5_h20"]
+            "test_h3", "test_h4", "eval_steps", "roll5_h4", "roll5_h8", "roll5_h20",
+            # counterfactual action-conditioning probe (same context/noise, held action differs)
+            "act_dx_left", "act_dx_right", "act_jump_up", "act_noop_dx",
+            "act_effect", "act_respect", "act_dir_ok", "act_pair_l1"]
 #: One-step validation PSNR at these sigmas fills metrics.csv ``val_h1..h4``.
 VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
 
@@ -422,6 +425,77 @@ def evaluate(eval_model, ema, val_batch, cfg, dev, amp_dtype):
             "val_h": psnrs, "eval_steps": int(b)}
 
 
+
+
+# ------------------------------------------------------------- action probe
+#: 12-ID space: h*4 + jump*2 + action  (LEFT=4, RIGHT=8, JUMP=2, NOOP=0)
+ACTION_PROBE_IDS = {"left": 4, "right": 8, "jump": 2, "noop": 0}
+
+
+def _phase_shift(a, b):
+    ga = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gb = cv2.cvtColor(b, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    (dx, dy), _ = cv2.phaseCorrelate(ga, gb)
+    return float(dx), float(dy)
+
+
+@torch.no_grad()
+def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
+                         steps=None, horizon=32):
+    """Counterfactual action probe: identical context and identical sampler noise per step, only
+    the HELD action differs (LEFT / RIGHT / JUMP / NOOP). Returns signed cumulative phase shift per
+    branch and the conditioning-respect ratios over time.
+
+    ``respect`` = |dx_right - dx_left| / (|dx_noop| + eps): how much the action moves the world
+    relative to the model's own drift. A decaying curve means conditioning fades during rollout.
+    """
+    steps = int(cfg.sampler_steps if steps is None else steps)
+    obs0 = obs0.to(dev)
+    act_ctx = act_ctx.to(dev)
+    B = int(obs0.shape[0])
+    frames = {}
+    shifts = {}
+    for name, aid in ACTION_PROBE_IDS.items():
+        slots = torch.cat([act_ctx[:, :4],
+                           torch.full((B, 1), aid, dtype=torch.long, device=dev)], dim=1)
+        obs = obs0.clone()
+        seq, sx, sy = [], [], []
+        prev = edm96.to_uint8(obs[:1, -1].float())[0].permute(1, 2, 0).cpu().numpy()
+        for i in range(horizon):
+            nxt = edm96.sample_next_frame(eval_model, sampler, obs, slots, noise_seed=7000 + i)
+            arr = edm96.to_uint8(nxt[0].float().cpu()).permute(1, 2, 0).numpy()
+            dx, dy = _phase_shift(prev, arr)
+            sx.append(dx); sy.append(dy); prev = arr
+            seq.append(arr)
+            obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)
+            slots = torch.cat([slots[:, 1:],
+                               torch.full((B, 1), aid, dtype=torch.long, device=dev)], dim=1)
+        frames[name] = np.stack(seq)          # (H, H_px, W_px, 3) uint8
+        shifts[name] = (np.asarray(sx), np.asarray(sy))
+
+    def _cum(name, h):
+        # image shift is opposite to world motion (camera pans with Tux): negate dx
+        return -float(np.sum(shifts[name][0][:h])), -float(np.sum(shifts[name][1][:h]))
+
+    out = {}
+    for h, tag in ((min(16, horizon), "1s"), (min(32, horizon), "2s")):
+        if h <= 0:
+            continue
+        lx, _ = _cum("left", h); rx, _ = _cum("right", h); nx, _ = _cum("noop", h)
+        _, jy = _cum("jump", h)
+        effect = abs(rx - lx)
+        out["act_dx_left_" + tag] = lx
+        out["act_dx_right_" + tag] = rx
+        out["act_jump_up_" + tag] = jy             # already negated: positive = upward
+        out["act_noop_dx_" + tag] = nx
+        out["act_effect_" + tag] = effect
+        out["act_respect_" + tag] = effect / (abs(nx) + 1e-6)
+        out["act_dir_ok_" + tag] = 1.0 if rx > lx else 0.0
+        hh = min(h, frames["left"].shape[0])
+        out["act_pair_l1_" + tag] = float(
+            np.abs(frames["left"][:hh].astype(np.int16) - frames["right"][:hh].astype(np.int16)).mean()
+            / 255.0)
+    return out
 
 
 # --------------------------------------------------------------------------- media artifacts
@@ -969,13 +1043,27 @@ def train(cfg: TrainConfig):
                     return "" if x is None else "%.3f" % x
                 h = vs["val_h"] + [None] * (4 - len(vs["val_h"]))
                 th = ts["val_h"] + [None] * (4 - len(ts["val_h"]))
+                pr = probe_action_respect(eval_model, media_sampler,
+                                          val_batch["obs"][:2], val_batch["act"][:2], cfg, dev)
                 writers.metric([step, "%.6f" % vs["val_loss"], "%.3f" % vs["val_psnr"],
                                 "%.6f" % ts["val_loss"], "%.3f" % ts["val_psnr"],
                                 _fmt(h[0]), _fmt(h[1]), _fmt(h[2]), _fmt(h[3]),
                                 _fmt(th[0]), _fmt(th[1]), _fmt(th[2]), _fmt(th[3]),
-                                vs["eval_steps"], "", "", ""])
-                print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB" %
-                      (step, vs["val_loss"], vs["val_psnr"], ts["val_loss"], ts["val_psnr"]),
+                                vs["eval_steps"], "", "", "",
+                                "%.3f" % pr.get("act_dx_left_1s", 0.0),
+                                "%.3f" % pr.get("act_dx_right_1s", 0.0),
+                                "%.3f" % pr.get("act_jump_up_1s", 0.0),
+                                "%.3f" % pr.get("act_noop_dx_1s", 0.0),
+                                "%.3f" % pr.get("act_effect_1s", 0.0),
+                                "%.3f" % pr.get("act_respect_1s", 0.0),
+                                "%.0f" % pr.get("act_dir_ok_1s", 0.0),
+                                "%.4f" % pr.get("act_pair_l1_1s", 0.0)])
+                print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB"
+                      " | act respect %.2f (dxL %.1f dxR %.1f noop %.1f, dir_ok %d)" %
+                      (step, vs["val_loss"], vs["val_psnr"], ts["val_loss"], ts["val_psnr"],
+                       pr.get("act_respect_1s", 0.0), pr.get("act_dx_left_1s", 0.0),
+                       pr.get("act_dx_right_1s", 0.0), pr.get("act_noop_dx_1s", 0.0),
+                       int(pr.get("act_dir_ok_1s", 0.0))),
                       flush=True)
 
             if (not cfg.probe and int(cfg.media_every) > 0
