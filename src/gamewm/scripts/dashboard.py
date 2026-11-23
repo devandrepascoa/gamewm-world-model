@@ -457,6 +457,7 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <div class="charts">
 <div class="plot" id="psnrChart"></div>
 <div class="plot" id="lossChart"></div>
+<div class="plot" id="logChart"></div>
 <div class="plot wide" id="actChart"></div>
 <div class="plot wide" id="actRespectChart"></div>
 <div class="plot" id="rollChart"></div>
@@ -609,6 +610,9 @@ function drawAll(){
        'PSNR pooled (dB)');
   plot('lossChart',[line('train loss',r.loss_series,'#58a6ff'),
                     line('ema (0.995)',emaSeries,'#8b949e','dot')],'loss');
+  plot('logChart',[line('log10 loss',r.loss_series.map(p=>[p[0],Math.log10(p[1]+1e-9)]),'#bc8cff'),
+                    line('log10 ema',emaSeries.map(p=>[p[0],Math.log10(p[1]+1e-9)]),'#8b949e','dot')],
+       'log10 loss');
   plot('speedChart',[line('s/step',r.speed_series,'#d29922')],'step time (s)');
 
   const A=r.act_series||[];
