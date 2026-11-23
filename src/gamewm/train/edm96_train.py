@@ -837,10 +837,11 @@ class CsvWriters:
         self.met_f = open(self.met_path, "a" if append_met else "w", newline="")
         self.log_w = csv.writer(self.log_f)
         self.met_w = csv.writer(self.met_f)
-        if not append:
+        if not append_log:
             self.log_w.writerow(LOG_COLS)
-            self.met_w.writerow(MET_COLS)
             self.log_f.flush()
+        if not append_met:
+            self.met_w.writerow(MET_COLS)
             self.met_f.flush()
 
     def log(self, row):
