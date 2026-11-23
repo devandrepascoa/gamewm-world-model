@@ -420,7 +420,6 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 .evalfig figcaption{font-size:10px;color:#8b949e;overflow-wrap:anywhere}
 </style></head><body>
 <h1>World model — live training</h1>
-<div id="evals"><h2>Evaluations</h2><div id="evaltabs"></div><div id="evalsum">loading evals…</div><div id="evalgrid"></div></div>
 <div style="margin-bottom:10px">run <select id="runsel"></select> <small id="cfg"></small> <small id="status" style="margin-left:12px"></small></div>
 <div class="grid">
 <div class="card"><div class="k">step</div><div class="v" id="step">–</div></div>
@@ -705,7 +704,6 @@ function refreshEvals(){
 }
 document.getElementById('runsel').addEventListener('change', drawAll);
 refresh();
-refreshEvals();
 </script></body></html>"""
 
 
