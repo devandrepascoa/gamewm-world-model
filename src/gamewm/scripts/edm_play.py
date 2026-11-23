@@ -491,6 +491,7 @@ def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0
         raise SystemExit("--seconds too small")
     hist = np.asarray(seed_frames, dtype=np.uint8).copy()
     act = ActionBuffer(seed_act)
+    act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
     warmup(model, sampler, hist, act.act, device)
     writer = Mp4Writer(out_path, fps, (WIDTH * scale, HEIGHT * scale + 64))
     stats = LatencyStats()
@@ -595,6 +596,7 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
     held = HeldState()
     hist = np.asarray(seed_frames, dtype=np.uint8).copy()
     act = ActionBuffer(seed_act)
+    act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
     warmup(model, sampler, hist, act.act, device)
     stats = LatencyStats()
     tick = 0
@@ -643,6 +645,7 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
                 held.clear()
                 hist = np.asarray(seed_frames, dtype=np.uint8).copy()
                 act = ActionBuffer(seed_act)
+                act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
                 stats = LatencyStats()
                 tick = 0
                 t0 = time.perf_counter()
@@ -658,6 +661,7 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
                 held.clear()
                 hist = np.asarray(seed_frames, dtype=np.uint8).copy()
                 act = ActionBuffer(seed_act)
+                act.set_outgoing(0)   # no inherited GT action: user drives from tick 0
                 stats = LatencyStats()
                 tick = 0
                 t0 = time.perf_counter()
