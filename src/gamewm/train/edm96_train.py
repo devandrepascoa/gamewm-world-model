@@ -90,10 +90,10 @@ class TrainConfig:
     ckpt_every: int = 5000
     media_every: int = 500
     media_horizon: int = 48
-    media_contexts: int = 2
+    media_contexts: int = 5
     media_start_mode: str = "start"   # start | random (debug): media clip start policy
     media_mixed: str = "allow"        # allow | require-unmixed: mixed action-slot filter
-    val_every: int = 5000
+    val_every: int = 1500
     eval_batch: int = 8
     eval_seed: int = 7919
     seed: int = 0
@@ -307,10 +307,10 @@ def to_tensor(x, dev):
     return torch.from_numpy(np.ascontiguousarray(x)).to(dev)
 
 
-def make_val_batch(val_ds, cfg, dev):
+def make_val_batch(val_ds, cfg, dev, val=True):
     """Fixed validation windows (valid_val masks on train runs), reused for every eval."""
     rng = np.random.default_rng(int(cfg.eval_seed))
-    w = val_ds.sample(int(cfg.eval_batch), rng, seq_targets=1, val=True)
+    w = val_ds.sample(int(cfg.eval_batch), rng, seq_targets=1, val=val)
     obs = torch.from_numpy(np.ascontiguousarray(w.obs))
     targets = torch.from_numpy(np.ascontiguousarray(w.targets))
     act = torch.from_numpy(np.ascontiguousarray(w.act))
@@ -621,14 +621,16 @@ def write_media(model, sampler, test_ds, out, step, dev, cfg):
             "grid": "step%07d_ctx%d_3s_grid.png" % (step, ctx),
             "gt": "gt_%07d_ctx%d_3s.mp4" % (step, ctx),
             "short": None,
+            "short_model": None,
         }
         _write_video(comp, smp / files["compare"])
         _write_video(m, smp / files["long"])
         _write_video(g, smp / files["gt"])
-        if ctx == 0:
-            n_short = min(12, horizon)
-            files["short"] = "short_%07d_ctx0_%df.mp4" % (step, n_short)
-            write_short_clip(smp / files["compare"], smp / files["short"], n_frames=n_short)
+        n_short = min(12, horizon)
+        files["short"] = "short_%07d_ctx%d_%df.mp4" % (step, ctx, n_short)
+        write_short_clip(smp / files["compare"], smp / files["short"], n_frames=n_short)
+        files["short_model"] = "short_model_%07d_ctx%d_%df.mp4" % (step, ctx, n_short)
+        write_short_clip(smp / files["long"], smp / files["short_model"], n_frames=n_short)
         idxs = [0, horizon // 3, 2 * horizon // 3, horizon - 1]
         grid = np.concatenate([np.concatenate([g[i], m[i]], axis=1) for i in idxs], axis=0)
         grid = cv2.resize(grid, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
@@ -815,7 +817,9 @@ def train(cfg: TrainConfig):
         "sigma_min": cfg.sigma_min, "sigma_max": cfg.sigma_max}))
     eval_model.eval()
     sampler = edm96.build_sampler(model, steps=cfg.sampler_steps)
+    media_sampler = edm96.build_sampler(eval_model, steps=cfg.sampler_steps)
     val_batch = make_val_batch(val_ds, cfg, dev)
+    test_batch = make_val_batch(test_ds, cfg, dev, val=False)
 
     (out / "config.yaml").write_text(yaml.safe_dump(config_doc(cfg), sort_keys=False))
 
@@ -959,14 +963,20 @@ def train(cfg: TrainConfig):
 
             if not cfg.probe and (step % int(cfg.val_every) == 0 or step == int(cfg.steps)):
                 vs = evaluate(eval_model, ema, val_batch, cfg, dev, amp_dtype)
+                ts = evaluate(eval_model, ema, test_batch, cfg, dev, amp_dtype)
                 final_val = vs
+                def _fmt(x):
+                    return "" if x is None else "%.3f" % x
                 h = vs["val_h"] + [None] * (4 - len(vs["val_h"]))
+                th = ts["val_h"] + [None] * (4 - len(ts["val_h"]))
                 writers.metric([step, "%.6f" % vs["val_loss"], "%.3f" % vs["val_psnr"],
-                                "", "", "%.3f" % h[0], "%.3f" % h[1], "%.3f" % h[2],
-                                "%.3f" % h[3], "", "", "", "", vs["eval_steps"],
-                                "", "", ""])
-                print("[edm96] val step %d loss %.5f psnr %.2f dB" %
-                      (step, vs["val_loss"], vs["val_psnr"]), flush=True)
+                                "%.6f" % ts["val_loss"], "%.3f" % ts["val_psnr"],
+                                _fmt(h[0]), _fmt(h[1]), _fmt(h[2]), _fmt(h[3]),
+                                _fmt(th[0]), _fmt(th[1]), _fmt(th[2]), _fmt(th[3]),
+                                vs["eval_steps"], "", "", ""])
+                print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB" %
+                      (step, vs["val_loss"], vs["val_psnr"], ts["val_loss"], ts["val_psnr"]),
+                      flush=True)
 
             if (not cfg.probe and int(cfg.media_every) > 0
                     and step % int(cfg.media_every) == 0):
@@ -975,7 +985,7 @@ def train(cfg: TrainConfig):
                                     cfg=cfg, rng=rng, gen_rng=gen_rng, torch_gen=torch_gen,
                                     phase=phase_now, amp_label=amp_label, val_stats=final_val)
                 save_checkpoint(out / "last.pt", **payload_args)
-                write_media(model, sampler, test_ds, out, step, dev, cfg)
+                write_media(eval_model, media_sampler, test_ds, out, step, dev, cfg)
 
             if not cfg.probe and (step % int(cfg.ckpt_every) == 0 or step == int(cfg.steps)):
                 phase_now = "ordinary" if step <= boundary else "generated"
@@ -1114,7 +1124,7 @@ def main(argv=None):
             cfg.log_every = 10
         if args.ckpt_every is None and cfg.ckpt_every == 5000:
             cfg.ckpt_every = 10 ** 9  # probe writes no checkpoints
-        if args.val_every is None and cfg.val_every == 5000:
+        if args.val_every is None and cfg.val_every == 1500:
             cfg.val_every = 10 ** 9
     try:
         summary = train(cfg)
