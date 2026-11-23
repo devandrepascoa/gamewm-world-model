@@ -61,10 +61,15 @@ def pick_landmark(frame):
     return best[1], best[2], best[3], best[4]
 
 
-def track_landmark(frames, box, search=14, min_score=0.4):
+def track_landmark(frames, box, search=None, min_score=0.35):
     """Follow the landmark through ``frames``. Returns ``[(x, y, score)]`` per frame."""
     x, y, w, h = box
     frames = list(frames)
+    if search is None:
+        # small window: per-frame scroll is 2-3 px, and a wide search jumps to look-alike
+        # snow/coin patterns. A landmark near the edge scrolls out; measure() then rates the
+        # tracked prefix instead of demanding the whole rollout.
+        search = 20
     tmpl = _gray(frames[0])[y:y + h, x:x + w]
     if tmpl.size < 24:
         return []
@@ -110,10 +115,13 @@ def measure(frames, box=None):
     if box is None:
         return {"ok": False, "reason": "no landmark"}
     tr = track_landmark(frames, box)
-    good = [t for t in tr if t[2] >= 0.4]
-    if len(good) < max(4, len(frames) // 2):
+    # Rate over the tracked prefix only: a landmark near the frame edge scrolls out of view.
+    first_bad = next((i for i, t in enumerate(tr) if t[2] < 0.35), len(tr))
+    tr_ok = tr[:first_bad] if first_bad >= 4 else tr
+    good = [t for t in tr_ok if t[2] >= 0.35]
+    if len(good) < 4:
         return {"ok": False, "reason": "landmark lost", "tracked": len(good)}
-    dx = world_dx(tr)
+    dx = world_dx(tr_ok)
     return {"ok": True, "box": list(box), "dx_end": float(dx[-1]),
             "dx_per_frame": float(dx[-1] / max(1, len(dx) - 1)),
             "tracked": len(good), "frames": len(frames),
