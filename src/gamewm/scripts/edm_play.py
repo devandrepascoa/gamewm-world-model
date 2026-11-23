@@ -410,7 +410,8 @@ def render_headless_image(frame, scale, lines):
     img = scale_rgb(frame, scale)
     bar = 15 * len(lines) + 4
     canvas = np.zeros((img.shape[0] + bar, img.shape[1], 3), dtype=np.uint8)
-    canvas[:img.shape[0]] = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    # keep RGB: the ffmpeg pipe is rgb24; the cv2 fallback converts to BGR in write()
+    canvas[:img.shape[0]] = img
     for i, text in enumerate(lines):
         y = img.shape[0] + 12 + i * 15
         cv2.putText(canvas, text, (2, y), cv2.FONT_HERSHEY_SIMPLEX, 0.36,

@@ -1070,10 +1070,13 @@ def train(cfg: TrainConfig):
                         "total_steps": int(cfg.steps)}))
                 except Exception:
                     pass
+                _mix = getattr(train_ds, "last_strata_mix", None)
+                _mix_s = ("" if _mix is None else
+                          " mix(jump/noop/left/right)=%s" % "/".join(str(int(x)) for x in _mix))
                 print("[edm96] step %6d/%d loss %.5f ema %.5f %s/%s seq=%d sig_h=%.4f "
-                      "gn=%.2f %.3fs/step" % (step, cfg.steps, loss_avg, loss_ema, phase,
+                      "gn=%.2f %.3fs/step%s" % (step, cfg.steps, loss_avg, loss_ema, phase,
                                                last_branch, last_seq_len, last_sigma_h,
-                                               float(grad_norm), s_per_step), flush=True)
+                                               float(grad_norm), s_per_step, _mix_s), flush=True)
                 run_loss = 0.0
                 run_count = 0
                 log_t0 = time.time()

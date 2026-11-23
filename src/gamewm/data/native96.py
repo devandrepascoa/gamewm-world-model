@@ -352,6 +352,10 @@ class Native96:
             picks.append(rng.choice(idx, size=int(c), replace=True))
         out = np.concatenate(picks)
         rng.shuffle(out)
+        try:
+            self.last_strata_mix = np.bincount(labels[out], minlength=len(self.STRATA))
+        except Exception:
+            self.last_strata_mix = None
         return out
 
     def sample_clip(self, batch, rng, length=6, val=None, strata_weights=None):
