@@ -182,6 +182,7 @@ def discover():
         longs = []
         latest = dict(_empty_media(), step=None)
         short = None
+        media_all = {"step": None, "roll3s": [], "shorts": [], "grids": [], "gt": [], "train_gt": []}
         media_sig = ""
         sd = d / "samples"
         if sd.exists():
@@ -199,8 +200,10 @@ def discover():
                 ls = max(idx)
                 latest = dict(idx[ls], step=ls)
                 short = latest.get("short")
+                media_all = _media_bundle(sd, ls)
             # every rendered name + mtime: the 3 s poll only rebuilds media when this changes
-            rendered = samples + longs + videos + [v for v in latest.values() if isinstance(v, str)]
+            rendered = (samples + longs + videos + [v for v in latest.values() if isinstance(v, str)]
+                        + media_all["roll3s"] + media_all["shorts"])
             media_sig = "|".join(f"{n}:{int((sd / n).stat().st_mtime)}"
                                  for n in dict.fromkeys(rendered))
         step = int(float(last.get("step", 0) or 0))
@@ -234,6 +237,7 @@ def discover():
             "longs": longs,
             "latest": latest,
             "short": short,
+            "media_all": media_all,
             "media_sig": media_sig,
             "roll_series": roll_series,
             "cfg": {
@@ -390,6 +394,8 @@ canvas{background:#161b22;border:1px solid #30363d;border-radius:8px;width:100%;
 #longs video{height:220px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 #videos{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;max-width:100%;align-items:flex-start}
 #videos video{height:260px;width:auto;max-width:100%;flex:0 0 auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
+#roll10,#short10{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+#roll10 video,#short10 video{height:140px;width:auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 #latest{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
 #latest video{height:132px;width:auto;border:1px solid #30363d;border-radius:6px;image-rendering:pixelated;background:#000}
 #latest .pending{height:132px;min-width:176px;border:1px dashed #30363d;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;color:#8b949e;font-size:10px;padding:0 6px}
@@ -439,6 +445,8 @@ select{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 <canvas id="ramChart" width="900" height="220"></canvas>
 <canvas id="rollChart" width="900" height="220"></canvas>
 </div>
+<h3 class="mhead">All 3 s rollouts — step <span id="allstep">–</span> (10 per step)</h3><div id="roll10"></div>
+<h3 class="mhead">Single-rollout loops — 0.75 s (10 per step)</h3><div id="short10"></div>
 <h3 class="mhead">Rollouts — 3 s · step <span id="latestep">–</span></h3><div id="latest"></div>
 <h3 class="mhead">Single rollout — GT (left) v model (right) · 0.75 s</h3><div id="short"></div>
 <details class="hist"><summary>history — older steps (3 s clips + contact sheets)</summary>
@@ -585,6 +593,28 @@ function drawAll(){
     sh.innerHTML = r.short
       ? `<figure class="longfig"><video src="/sample/${r.name}/${r.short}" autoplay muted loop playsinline controls></video><figcaption>step ${L.step} · 0.75 s · GT left, model right</figcaption></figure>`
       : `<figure class="longfig"><figcaption>short clip pending — run make_gt_videos --short</figcaption></figure>`;
+  }
+  const all=r.media_all||{};
+  document.getElementById('allstep').textContent=(all.step!=null)?all.step:'–';
+  const r10=document.getElementById('roll10');
+  const sigR='R|'+r.name+'|'+(all.step||'')+'|'+(all.roll3s||[]).join(',');
+  if(window.__sigR!==sigR){
+    window.__sigR=sigR;
+    r10.innerHTML=(all.roll3s||[]).map(f=>{
+      const m=f.match(/_ctx(\d+)_/); const ctx=m?m[1]:'?';
+      const lab=f.startsWith('compare_')?('ctx'+ctx+' · GT v model (3 s)'):('ctx'+ctx+' · model only (3 s)');
+      return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${lab}</figcaption></figure>`;
+    }).join('')||'<figure class="longfig"><figcaption>no 3 s rollouts yet</figcaption></figure>';
+  }
+  const s10=document.getElementById('short10');
+  const sigA='A|'+r.name+'|'+(all.step||'')+'|'+(all.shorts||[]).join(',');
+  if(window.__sigA!==sigA){
+    window.__sigA=sigA;
+    s10.innerHTML=(all.shorts||[]).map(f=>{
+      const m=f.match(/_ctx(\d+)_/); const ctx=m?m[1]:'?';
+      const lab=f.startsWith('short_model_')?('ctx'+ctx+' · model only · 0.75 s'):('ctx'+ctx+' · GT v model · 0.75 s');
+      return `<figure class="longfig"><video src="/sample/${r.name}/${f}" autoplay muted loop playsinline controls></video><figcaption>${lab}</figcaption></figure>`;
+    }).join('')||'<figure class="longfig"><figcaption>no short loops yet</figcaption></figure>';
   }
   const s=document.getElementById('samples');
   const sigS='S|'+r.name+'|'+(r.samples||[]).join(',');
@@ -854,6 +884,56 @@ _MEDIA_PATTERNS = (
     ("short", re.compile(r"^short_(\d+)_ctx0_(\d+)f\.mp4$")),
     ("grid", re.compile(r"^step(\d+)_ctx0_3s_grid\.png$")),
 )
+
+
+_MULTI_PATTERNS = (
+    ("compare", re.compile(r"^compare_step(\d+)_ctx(\d+)_3s\.mp4$")),
+    ("long", re.compile(r"^long_(\d+)_ctx(\d+)_3s\.mp4$")),
+    ("gt", re.compile(r"^gt_(\d+)_ctx(\d+)_3s\.mp4$")),
+    ("train_gt", re.compile(r"^train_gt_(\d+)_ctx(\d+)_3s\.mp4$")),
+    ("short", re.compile(r"^short_(\d+)_ctx(\d+)_(\d+)f\.mp4$")),
+    ("short_model", re.compile(r"^short_model_(\d+)_ctx(\d+)_(\d+)f\.mp4$")),
+    ("grid", re.compile(r"^step(\d+)_ctx(\d+)_3s_grid\.png$")),
+)
+
+
+def _media_bundle(sd, step):
+    """Every artifact of ONE media step, across all contexts: the 10 x 3 s rollouts and the
+    10 x 0.75 s single-rollout loops the media writer emits per 500 steps."""
+    out = {"step": int(step), "roll3s": [], "shorts": [], "grids": [], "gt": [], "train_gt": []}
+    try:
+        names = [f.name for f in sd.iterdir()]
+    except OSError:
+        return out
+    rows = []
+    for n in names:
+        for kind, rx in _MULTI_PATTERNS:
+            m = rx.match(n)
+            if not m:
+                continue
+            if int(m.group(1)) != int(step):
+                break
+            ctx = int(m.group(2))
+            if kind == "compare":
+                rows.append((ctx, 0, kind, n))
+            elif kind == "long":
+                rows.append((ctx, 1, kind, n))
+            elif kind == "short":
+                rows.append((ctx, 2, kind, n))
+            elif kind == "short_model":
+                rows.append((ctx, 3, kind, n))
+            elif kind == "grid":
+                out["grids"].append(n)
+            elif kind == "gt":
+                out["gt"].append(n)
+            else:
+                out["train_gt"].append(n)
+            break
+    rows.sort()
+    out["roll3s"] = [n for _, k, kind, n in rows if kind in ("compare", "long")]
+    out["shorts"] = [n for _, k, kind, n in rows if kind in ("short", "short_model")]
+    out["grids"].sort(); out["gt"].sort(); out["train_gt"].sort()
+    return out
 
 
 def _empty_media():
