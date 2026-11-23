@@ -87,6 +87,7 @@ class TrainConfig:
     sigma_max: float = 20.0
     history_sigma_max: float = 0.06
     stratified_sample: bool = False   # draw batches from NOOP/LEFT/RIGHT/jump-onset strata
+    action_probe: bool = True         # counterfactual action probe at each validation
     strata_weights: tuple = (0.25, 0.25, 0.25, 0.25)  # jump_onset, noop, left, right
     feedback_frac: float = 0.25       # ordinary: share of 6-frame feedback windows
     gen_frac: float = 0.25            # after boundary: share of generated-history updates
@@ -1120,8 +1121,13 @@ def train(cfg: TrainConfig):
                     return "" if x is None else "%.3f" % x
                 h = vs["val_h"] + [None] * (4 - len(vs["val_h"]))
                 th = ts["val_h"] + [None] * (4 - len(ts["val_h"]))
-                pr = probe_action_respect(eval_model, media_sampler,
-                                          val_batch["obs"][:2], val_batch["act"][:2], cfg, dev)
+                pr = (probe_action_respect(eval_model, media_sampler,
+                                           val_batch["obs"][:2], val_batch["act"][:2], cfg, dev)
+                      if getattr(cfg, "action_probe", True) else {})
+                if getattr(cfg, "action_probe", True) and dev.type == "cuda":
+                    # the probe allocates odd-shaped rollout tensors; release the cached blocks so
+                    # the training allocator does not fragment and slow every later step
+                    torch.cuda.empty_cache()
                 writers.metric([step, "%.6f" % vs["val_loss"], "%.3f" % vs["val_psnr"],
                                 "%.6f" % ts["val_loss"], "%.3f" % ts["val_psnr"],
                                 _fmt(h[0]), _fmt(h[1]), _fmt(h[2]), _fmt(h[3]),
@@ -1255,6 +1261,8 @@ def main(argv=None):
                     help="media action-slot filter: 'allow' (default) keeps the start of the run "
                          "and records the mixed-slot count; 'require-unmixed' is the old strict "
                          "fail-closed filter")
+    ap.add_argument("--no-action-probe", action="store_true",
+                    help="skip the counterfactual action probe at validation (isolate its cost)")
     ap.add_argument("--stratified-sample", action="store_true",
                     help="draw training batches from NOOP/LEFT/RIGHT/jump-onset strata instead of"
                          " uniform-over-windows (the pool is ~91%% RIGHT, which is why LEFT and"
@@ -1290,6 +1298,7 @@ def main(argv=None):
            "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac,
            "phase_frac": args.phase_frac,
            "init_from": args.init_from,
+           "action_probe": (False if args.no_action_probe else None),
            "stratified_sample": (True if args.stratified_sample else None),
            "strata_weights": (tuple(float(x) for x in args.strata_weights.split(","))
                                 if args.strata_weights else None)}
