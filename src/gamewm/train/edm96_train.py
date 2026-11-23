@@ -58,7 +58,8 @@ MET_COLS = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
             "test_h3", "test_h4", "eval_steps", "roll5_h4", "roll5_h8", "roll5_h20",
             # counterfactual action-conditioning probe (same context/noise, held action differs)
             "act_dx_left", "act_dx_right", "act_jump_up", "act_noop_dx",
-            "act_effect", "act_respect", "act_dir_ok", "act_pair_l1"]
+            "act_effect", "act_respect", "act_dir_ok", "act_pair_l1",
+            "act_jump1_up", "act_jump_effect", "act_jump_respect", "act_jump_ok"]
 #: One-step validation PSNR at these sigmas fills metrics.csv ``val_h1..h4``.
 VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
 
@@ -429,7 +430,16 @@ def evaluate(eval_model, ema, val_batch, cfg, dev, amp_dtype):
 
 # ------------------------------------------------------------- action probe
 #: 12-ID space: h*4 + jump*2 + action  (LEFT=4, RIGHT=8, JUMP=2, NOOP=0)
-ACTION_PROBE_IDS = {"left": 4, "right": 8, "jump": 2, "noop": 0}
+#: ``jump`` holds JUMP (re-jumps on landing), ``jump1`` presses it once then NOOPs: the latter is
+#: the honest single-impulse test of jump conditioning.
+ACTION_PROBE_IDS = {"left": 4, "right": 8, "jump": 2, "jump1": 2, "noop": 0}
+
+
+def _probe_action(name, i):
+    """Action to hold at rollout step ``i`` for a probe branch."""
+    if name == "jump1":
+        return 2 if i == 0 else 0
+    return ACTION_PROBE_IDS[name]
 
 
 def _phase_shift(a, b):
@@ -455,7 +465,8 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
     B = int(obs0.shape[0])
     frames = {}
     shifts = {}
-    for name, aid in ACTION_PROBE_IDS.items():
+    for name in ACTION_PROBE_IDS:
+        aid = _probe_action(name, 0)
         slots = torch.cat([act_ctx[:, :4],
                            torch.full((B, 1), aid, dtype=torch.long, device=dev)], dim=1)
         obs = obs0.clone()
@@ -468,6 +479,7 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
             sx.append(dx); sy.append(dy); prev = arr
             seq.append(arr)
             obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)
+            aid = _probe_action(name, i + 1)
             slots = torch.cat([slots[:, 1:],
                                torch.full((B, 1), aid, dtype=torch.long, device=dev)], dim=1)
         frames[name] = np.stack(seq)          # (H, H_px, W_px, 3) uint8
@@ -486,11 +498,18 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
         effect = abs(rx - lx)
         out["act_dx_left_" + tag] = lx
         out["act_dx_right_" + tag] = rx
-        out["act_jump_up_" + tag] = jy             # already negated: positive = upward
+        j1y, _ = _cum("jump1", h)
+        _, ny = _cum("noop", h)
+        out["act_jump_up_" + tag] = jy             # held JUMP; positive = upward
+        out["act_jump1_up_" + tag] = j1y           # single-jump impulse
         out["act_noop_dx_" + tag] = nx
         out["act_effect_" + tag] = effect
         out["act_respect_" + tag] = effect / (abs(nx) + 1e-6)
         out["act_dir_ok_" + tag] = 1.0 if rx > lx else 0.0
+        jump_effect = j1y - ny
+        out["act_jump_effect_" + tag] = jump_effect
+        out["act_jump_respect_" + tag] = jump_effect / (abs(ny) + 1e-6)
+        out["act_jump_ok_" + tag] = 1.0 if j1y > ny + 1.0 else 0.0
         hh = min(h, frames["left"].shape[0])
         out["act_pair_l1_" + tag] = float(
             np.abs(frames["left"][:hh].astype(np.int16) - frames["right"][:hh].astype(np.int16)).mean()
@@ -1076,13 +1095,16 @@ def train(cfg: TrainConfig):
                                 "%.3f" % pr.get("act_effect_1s", 0.0),
                                 "%.3f" % pr.get("act_respect_1s", 0.0),
                                 "%.0f" % pr.get("act_dir_ok_1s", 0.0),
-                                "%.4f" % pr.get("act_pair_l1_1s", 0.0)])
+                                "%.4f" % pr.get("act_pair_l1_1s", 0.0),
+                                "%.3f" % pr.get("act_jump1_up_1s", 0.0),
+                                "%.3f" % pr.get("act_jump_effect_1s", 0.0),
+                                "%.3f" % pr.get("act_jump_respect_1s", 0.0),
+                                "%.0f" % pr.get("act_jump_ok_1s", 0.0)])
                 print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB"
-                      " | act respect %.2f (dxL %.1f dxR %.1f noop %.1f, dir_ok %d)" %
+                      " | act L/R respect %.2f dir_ok %d | jump respect %.2f ok %d" %
                       (step, vs["val_loss"], vs["val_psnr"], ts["val_loss"], ts["val_psnr"],
-                       pr.get("act_respect_1s", 0.0), pr.get("act_dx_left_1s", 0.0),
-                       pr.get("act_dx_right_1s", 0.0), pr.get("act_noop_dx_1s", 0.0),
-                       int(pr.get("act_dir_ok_1s", 0.0))),
+                       pr.get("act_respect_1s", 0.0), int(pr.get("act_dir_ok_1s", 0.0)),
+                       pr.get("act_jump_respect_1s", 0.0), int(pr.get("act_jump_ok_1s", 0.0))),
                       flush=True)
 
             if (not cfg.probe and int(cfg.media_every) > 0
