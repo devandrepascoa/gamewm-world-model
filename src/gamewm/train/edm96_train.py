@@ -811,12 +811,30 @@ def _ema_on_device(model):
 
 # ---------------------------------------------------------------------------- logging
 class CsvWriters:
+    @staticmethod
+    def _header_matches(path: Path, cols) -> bool:
+        try:
+            with open(path, newline="") as f:
+                head = next(csv.reader(f), None)
+        except OSError:
+            return False
+        return head == list(cols)
+
     def __init__(self, out: Path, append: bool):
         self.out = out
         self.log_path = out / "log.csv"
         self.met_path = out / "metrics.csv"
-        self.log_f = open(self.log_path, "a" if append else "w", newline="")
-        self.met_f = open(self.met_path, "a" if append else "w", newline="")
+        append_log, append_met = append, append
+        if append:
+            # a changed column set must not be appended under the old header: rotate the old file
+            append_log = self._header_matches(self.log_path, LOG_COLS)
+            append_met = self._header_matches(self.met_path, MET_COLS)
+            stamp = time.strftime("%Y%m%dT%H%M%S")
+            for path, ok in ((self.log_path, append_log), (self.met_path, append_met)):
+                if not ok and path.is_file():
+                    path.rename(out / (path.stem + ".pre-" + stamp + ".csv"))
+        self.log_f = open(self.log_path, "a" if append_log else "w", newline="")
+        self.met_f = open(self.met_path, "a" if append_met else "w", newline="")
         self.log_w = csv.writer(self.log_f)
         self.met_w = csv.writer(self.met_f)
         if not append:
