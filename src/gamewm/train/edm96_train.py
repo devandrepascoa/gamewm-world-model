@@ -90,6 +90,7 @@ class TrainConfig:
     action_probe: bool = True         # counterfactual action probe at each validation
     strata_weights: tuple = (0.25, 0.25, 0.25, 0.25)  # jump_onset, noop, left, right
     feedback_frac: float = 0.25       # ordinary: share of 6-frame feedback windows
+    history_corrupt_prob: float = 0.5  # share of windows whose real history gets sigma_h noise
     gen_frac: float = 0.25            # after boundary: share of generated-history updates
     gen_micro_batch: int = 4
     gen_grad_accum: int = 8
@@ -330,9 +331,10 @@ def make_val_batch(val_ds, cfg, dev, val=True):
 
 
 def history_corruption(obs, rng, torch_gen, cfg, dev):
-    """50% clean / 50% sigma_h ~ U[0, history_sigma_max] on the 4 real history frames."""
+    """``history_corrupt_prob`` share corrupt: sigma_h ~ U[0, history_sigma_max] on the 4 real
+    history frames. The corrupted frames are carried into the second (autoregressive) context."""
     b = obs.shape[0]
-    corrupt = rng.random(b) < 0.5
+    corrupt = rng.random(b) < float(getattr(cfg, "history_corrupt_prob", 0.5))
     sigma_h = np.zeros(b, dtype=np.float32)
     n_corrupt = int(corrupt.sum())
     if n_corrupt:
@@ -358,13 +360,10 @@ def ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev):
     act = to_tensor(w.act, dev)
     n = 4
     seq = int(seq_targets)
-    if seq == 2:
-        # feedback windows: no Gaussian history corruption, sigma_h = 0 for every step
-        sigma_h = torch.zeros(b, seq, device=dev)
-        hist = obs
-    else:
-        hist, sh = history_corruption(obs, rng, torch_gen, cfg, dev)
-        sigma_h = sh.reshape(b, 1)
+    # corruption applies to the real history of BOTH window kinds: at feedback_frac 1.0 the
+    # 5-frame branch disappears, so skipping it here would silently drop the regulariser
+    hist, sh = history_corruption(obs, rng, torch_gen, cfg, dev)
+    sigma_h = sh.reshape(b, 1).expand(b, seq).contiguous()
     obs_seq = torch.cat([hist, targets], dim=1)                       # (B, 4+seq, 3, H, W)
     mask = torch.ones(b, n + seq, dtype=torch.bool, device=dev)
     return {"obs_seq": obs_seq, "act": act, "mask": mask, "sigma_hist": sigma_h,
@@ -1261,6 +1260,11 @@ def main(argv=None):
                     help="media action-slot filter: 'allow' (default) keeps the start of the run "
                          "and records the mixed-slot count; 'require-unmixed' is the old strict "
                          "fail-closed filter")
+    ap.add_argument("--feedback-frac", type=float, default=None,
+                    help="share of 6-frame windows (1.0 = DIAMOND's num_autoregressive_steps=1 "
+                         "on every batch)")
+    ap.add_argument("--history-corrupt-prob", type=float, default=None,
+                    help="share of windows whose 4 real history frames get sigma_h noise")
     ap.add_argument("--no-action-probe", action="store_true",
                     help="skip the counterfactual action probe at validation (isolate its cost)")
     ap.add_argument("--stratified-sample", action="store_true",
@@ -1298,6 +1302,8 @@ def main(argv=None):
            "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac,
            "phase_frac": args.phase_frac,
            "init_from": args.init_from,
+           "feedback_frac": args.feedback_frac,
+           "history_corrupt_prob": args.history_corrupt_prob,
            "action_probe": (False if args.no_action_probe else None),
            "stratified_sample": (True if args.stratified_sample else None),
            "strata_weights": (tuple(float(x) for x in args.strata_weights.split(","))

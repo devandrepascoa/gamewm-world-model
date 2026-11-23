@@ -307,6 +307,8 @@ class Native96:
     #: Stratified sampling order: (jump onset, no-direction/no-jump, LEFT, RIGHT).
     #: A window's stratum is the label of its SUPERVISED outgoing action (the one producing the
     #: target frame), with jump-onset taking priority because it is the rarest event (2.8%).
+    #: invariant (audited at startup): RIGHT => direction == RIGHT, LEFT => direction == LEFT,
+    #: NOOP => no direction and no jump, JUMP => jump is on (onset preferred, held-folded in).
     STRATA = ("jump_onset", "noop", "left", "right")
 
     def _strata_for_pool(self, valid_dir, length, run_ids, starts):
@@ -323,13 +325,46 @@ class Native96:
             jt = (tgt >> 1) & 1
             jp = (prv >> 1) & 1
             d = tgt >> 2
-            lab = np.full(int(m.sum()), 3, dtype=np.int8)      # right
+            lab = np.full(int(m.sum()), -1, dtype=np.int8)     # -1 = unassigned
+            lab[d == 2] = 3                                    # right: strictly d == 2
             lab[d == 1] = 2                                    # left
             lab[(d == 0) & (jt == 0)] = 1                      # noop (no dir, no jump)
-            lab[(jt == 1) & (jp == 0)] = 0                     # jump onset (priority)
+            lab[(jt == 1) & (jp == 0)] = 0                     # jump onset (any direction)
+            # jump held with NO direction used to fall through to the RIGHT bucket; it belongs
+            # with the jump stratum (it is a jumping window, just not an onset)
+            lab[(lab < 0) & (jt == 1)] = 0
             labels[m] = lab
         self._pools[key] = labels
         return labels
+
+    def strata_report(self, length=5, val=None):
+        """Audit: per-stratum window counts and how many are NOT that action on the supervised slot."""
+        vdir = self._valid_dir(val)
+        run_ids, starts = self._pool(int(length), vdir)
+        lab = self._strata_for_pool(vdir, int(length), run_ids, starts)
+        tgt = np.empty(len(starts), np.int64)
+        for rid in np.unique(run_ids):
+            m = run_ids == rid
+            acts = self._actions[self.names[int(rid)]]
+            tgt[m] = acts[starts[m] + int(length) - 2]
+        d = tgt >> 2
+        jt = (tgt >> 1) & 1
+        out = []
+        for k, name in enumerate(self.STRATA):
+            sel = lab == k
+            if not sel.any():
+                out.append((name, 0, 0))
+                continue
+            if name == "right":
+                bad = int((d[sel] != 2).sum())
+            elif name == "left":
+                bad = int((d[sel] != 1).sum())
+            elif name == "noop":
+                bad = int(((d[sel] != 0) | (jt[sel] != 0)).sum())
+            else:  # jump
+                bad = int((jt[sel] != 1).sum())
+            out.append((name, int(sel.sum()), bad))
+        return out
 
     def _stratified_picks(self, run_ids, starts, length, batch, rng, weights, valid_dir):
         labels = self._strata_for_pool(valid_dir, length, run_ids, starts)
