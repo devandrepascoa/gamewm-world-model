@@ -81,3 +81,28 @@ for thousands of steps. Any future "aggressive" stage needs a schedule, not just
 `mix_l10` doubles the coverage share (**7.0 % → 13.0 %** of draws, ready, costs only symlinks). If
 7 % moved LEFT that far, up-weighting is the cheapest remaining lever. A second lever is an LR
 schedule, which the current trainer lacks.
+
+## Status at step 20,000 (run still in progress, ~13 %)
+
+| criterion | baseline 60k | 20k | verdict |
+|---|---|---|---|
+| **B** stand_left cmd−opp @3 s | −0.35 dB | **+1.54 dB** | **PASS**, third consecutive checkpoint (+0.8…+2.0 at 5.2k, +1.84 at 10k) |
+| **A** rollout margin, n=54 | +3.01 dB | +2.86 dB | no improvement; a small consistent deficit (2.98 → 2.88 → 2.86) |
+| **D** NOOP self-PSNR | 40.87 dB | 41.92 dB | inside the 42.6 guard; static bias rising as predicted (coverage is 33 % static vs 21.5 %) |
+| **C** val | 34.405 | **34.317** | recovering (34.187 → 34.242 → 34.262 → 34.269 → 34.317), 0.08 dB short |
+| rank1 (motion branches) | 1.00 | 1.00 | unchanged: direction is still perfectly discriminated |
+
+An earlier claim in this document that C would miss by 0.13 dB was premature: at 20k it is 0.08 dB
+short and still rising.
+
+### Reading
+Coverage data bought exactly one regime — **LEFT from a standstill** — and it cost a little static
+bias and a small amount of general action invariance. It did not move the rollout margin, which sits
+at its ceiling for this architecture and dose.
+
+### The sprint-reversal correction, restated
+The original `reverse` capture never reached speed (1.5 s of RIGHT from a standstill spawn), so the
+case was absent from the data. Recaptured with 2.5 s of acceleration (`cov_v2`): 14 of 18 runs now
+contain a genuine reversal. Measuring it showed the baseline already handled it well (+5.69 dB) and
+that coverage data **diluted** that margin to +2.26 dB while adding +0.8 dB of absolute fidelity.
+Reversal data is therefore deliberately excluded from the next run (`launch_wsched.sh` uses `mix_l9`).
