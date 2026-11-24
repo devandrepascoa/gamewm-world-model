@@ -301,7 +301,12 @@ class Native96:
         # (L,H,W,C) uint8 -> (L,C,H,W) float32 in [-1,1]
         frames = np.ascontiguousarray(frames.transpose(0, 3, 1, 2)).astype(np.float32)
         frames = frames / 127.5 - 1.0
-        acts = self._actions[name][start - 1:start + length - 1].astype(np.int64)
+        # slots are the actions producing frames start..start+length-1; a group window may
+        # legitimately start at 0 (its first frames are the shared context), so clamp and pad
+        lo = max(0, start - 1)
+        acts = self._actions[name][lo:lo + length].astype(np.int64)
+        if len(acts) < length:
+            acts = np.concatenate([acts, np.repeat(acts[-1:], length - len(acts))])
         return frames, acts
 
     #: Stratified sampling order: (jump onset, no-direction/no-jump, LEFT, RIGHT).
@@ -392,6 +397,53 @@ class Native96:
         except Exception:
             self.last_strata_mix = None
         return out
+
+    # ------------------------------------------------------------------ counterfactual groups
+    def load_groups(self, path):
+        """Register paired-branch groups (``groups.json``) for grouped sampling."""
+        import json as _json
+        raw = _json.loads(Path(path).read_text())
+        self._groups = [g for g in raw
+                        if all(("%s__%s" % (g["seed"], b)) in self.names
+                               for b in ("left", "right", "jump", "noop"))]
+        return len(self._groups)
+
+    def sample_groups(self, n_groups, rng, seq_targets=1):
+        """Sample complete four-branch groups at a matched window offset (4*n windows).
+
+        All four windows of a group start at the same offset relative to that group's
+        intervention, so they share the four context frames and differ only in the command.
+        """
+        groups = getattr(self, "_groups", None)
+        if not groups:
+            raise RuntimeError("no counterfactual groups loaded (call load_groups first)")
+        length = CONTEXT + int(seq_targets)
+        picks = [groups[int(i)] for i in rng.integers(0, len(groups), size=int(n_groups))]
+        rows, acts, rids, sts = [], [], [], []
+        for g in picks:
+            # windows start exactly at the shared context: the four branches then share the same
+            # four frames and differ only in the command, which is the whole point of the group
+            off = 0
+            anchor = int(g.get("anchor", g["intervention"]["noop"]))
+            for br in ("left", "right", "jump", "noop"):
+                name = "%s__%s" % (g["seed"], br)
+                r = int(self.names.index(name))
+                st = anchor - CONTEXT + off
+                st = max(0, min(st, len(self._actions[name]) - length))
+                frames, slots = self._clip_arrays(r, st, length)
+                rows.append(frames)
+                acts.append(slots)
+                rids.append(r)
+                sts.append(st)
+        frames = np.stack(rows).astype(np.float32)
+        return NativeWindow(
+            obs=np.ascontiguousarray(frames[:, :CONTEXT]),
+            targets=np.ascontiguousarray(frames[:, CONTEXT:]),
+            act=np.asarray(acts, dtype=np.int64),
+            ok=np.ones(len(rows), dtype=bool),
+            starts=np.asarray(sts, dtype=np.int64),
+            run_ids=np.asarray(rids, dtype=np.int64),
+        )
 
     def sample_clip(self, batch, rng, length=6, val=None, strata_weights=None):
         """Sample ``batch`` eligible aligned ``length``-frame clips. See :class:`NativeClip`."""

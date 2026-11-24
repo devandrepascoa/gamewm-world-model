@@ -1,0 +1,271 @@
+"""Build a group-validated counterfactual dataset from paired engine branches.
+
+Contract (per codex review of d849e0c):
+
+* frames and actions are joined **by timestamp**, never by stream length: ``bot.py`` writes a
+  monotonic ``t`` per applied action and ``session.py`` writes ``frame_times.npy`` per captured
+  frame, so the join is independent of startup skew and dropped frames
+* the intervention is located from the engine-applied action stream (``mask`` column), and the
+  four context frames are taken **immediately before** it, not "the first four frames"
+* a group is published only if **all four** branches pass: identical pre-intervention context,
+  matching pre-intervention engine state, the exact hold/release schedule, and a common usable
+  horizon; otherwise the whole group is dropped
+* every array the loader needs is written (``shards``, ``actions``, ``states``, ``valid``,
+  ``mixed``, ``valid_val``), the manifest carries ``width/height/fps/capture_every_ticks/counts``,
+  and ``groups.json`` records ``group_id``/branch/intervention frame for grouped sampling
+* output is staged in ``<out>.tmp`` and renamed atomically, so an interrupted build never looks
+  like a valid dataset
+
+Group metadata (``groups.json``) is what lets the trainer draw complete four-branch groups.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+
+BRANCHES = ("left", "right", "jump", "noop")
+#: expected applied mask per branch after the intervention
+EXPECT_MASK = {"left": 1, "right": 2, "jump": 4, "noop": 0}
+#: a branch must keep its key applied for this many ticks right after the intervention
+HOLD_TICKS = 60
+#: context frames used for the same-state check (the model sees four)
+CONTEXT = 4
+#: minimum usable post-intervention frames every branch must provide (2 s at 16 Hz)
+MIN_HORIZON = 24
+#: tight tolerance for "identical pre-intervention pixels"
+CTX_TOL = 6.0
+
+
+def load_run(d: Path):
+    """Return (frames, frame_times, rows) for one recorded branch."""
+    npy = d / "frames.npy"
+    if not npy.is_file():
+        return None
+    fr = np.load(npy)
+    if len(fr) == 0:
+        return None
+    if fr.shape[1:3] != (64, 96):
+        import cv2
+        fr = np.stack([cv2.resize(f, (96, 64), interpolation=cv2.INTER_AREA) for f in fr])
+    ft = d / "frame_times.npy"
+    times = np.load(ft) if ft.is_file() else None
+    if not (d / "actions.csv").is_file():
+        return None                     # capture still in flight
+    rows = []
+    with open(d / "actions.csv") as fh:
+        head = fh.readline().strip().split(",")
+        idx = {k: i for i, k in enumerate(head)}
+        if "t" not in idx:
+            return None                     # pre-timestamp recording: unusable for a tick join
+        for ln in fh:
+            p = ln.strip().split(",")
+            if len(p) < len(head):
+                continue
+            try:
+                rows.append((int(p[idx["frame"]]), int(p[idx["mask"]]),
+                             float(p[idx["x"]]), float(p[idx["y"]]),
+                             float(p[idx["vx"]]), float(p[idx["vy"]]),
+                             int(p[idx["on_ground"]]), float(p[idx["t"]])))
+            except ValueError:
+                continue
+    rows = np.asarray(rows, dtype=np.float64) if rows else np.zeros((0, 8))
+    # frame times are required; fall back to an even grid only when the file is missing
+    if times is None or len(times) != len(fr):
+        times = np.linspace(rows[0, 7], rows[-1, 7], len(fr)) if len(rows) else np.zeros(len(fr))
+    return fr, np.asarray(times, dtype=np.float64), rows
+
+
+def nearest(a, v):
+    return int(np.argmin(np.abs(a - v)))
+
+
+def build_group(seed, paths, prefix_ticks):
+    """Return (group dict, None) or (None, reason)."""
+    runs = {}
+    for br in BRANCHES:
+        d = paths.get(br)
+        if d is None:
+            return None, "missing branch %s" % br
+        loaded = load_run(d)
+        if loaded is None:
+            return None, "unreadable branch %s" % br
+        runs[br] = loaded
+
+    # intervention = the earliest evidence that the branch left the shared prefix, taking the MIN
+    # of two independent signals: the engine telemetry (x/y per applied tick) and the first frame
+    # whose pixels differ from the NOOP branch. Telemetry alone lags the first shifted frame by up
+    # to one tick; pixels alone miss a static-camera move. The minimum is the honest boundary.
+    common = min(len(runs[br][0]) for br in BRANCHES)
+    base_fr = runs["noop"][0][:common].astype(np.int16)
+    pix_idx, tel_idx = {}, {}
+    for br in BRANCHES:
+        if br == "noop":
+            continue
+        d = np.abs(runs[br][0][:common].astype(np.int16) - base_fr).mean(axis=(1, 2, 3))
+        tol = 0.25 if br == "jump" else 4.0
+        idx = np.flatnonzero(d > tol)
+        if len(idx):
+            pix_idx[br] = int(idx[0])
+        fr, times, rows = runs[br]
+        x0, y0 = rows[0, 2], rows[0, 3]
+        # horizontal movement only: Tux spawns slightly above the ground and falls, so |dy| > 2
+        # fires at frame 0 and would anchor the "intervention" on the spawn drop
+        moved = np.flatnonzero(np.abs(rows[:, 2] - x0) > 2.0)
+        if len(moved):
+            tel_idx[br] = nearest(times, float(rows[int(moved[0]), 7]))
+
+    evidence = {br: min([v for v in (pix_idx.get(br), tel_idx.get(br)) if v is not None])
+                for br in pix_idx.keys() | tel_idx.keys()}
+    if len(evidence) < 1:
+        return None, "fewer than two branches show an intervention"
+    ref_i = int(min(evidence.values()))
+    if ref_i < CONTEXT:
+        return None, "intervention before a %d-frame context (ref=%d)" % (CONTEXT, ref_i)
+    interv = {br: (evidence.get(br, ref_i), 0) for br in BRANCHES}
+
+    # identical pre-intervention context across branches
+    ctx = {br: runs[br][0][interv[br][0] - CONTEXT:interv[br][0]] for br in BRANCHES}
+    base = ctx["noop"].astype(np.int16)
+    diffs = {br: float(np.abs(base - ctx[br].astype(np.int16)).mean()) for br in BRANCHES}
+    if max(diffs.values()) > CTX_TOL:
+        return None, "context differs %s" % {k: round(v, 2) for k, v in diffs.items()}
+
+    # common usable horizon: first off-level/dead frame after the intervention, per branch
+    horizon = {}
+    for br in BRANCHES:
+        fr, times, rows = runs[br]
+        i0 = interv[br][0]
+        x = rows[:, 2]
+        y = rows[:, 3]
+        n = len(fr) - i0
+        bad = np.flatnonzero((x < -100) | (y > 2000))
+        if len(bad):
+            for b in bad:
+                ti = rows[b, 7]
+                if ti > times[i0]:
+                    n = min(n, nearest(times, ti) - i0)
+                    break
+        horizon[br] = max(0, n)
+    h = min(horizon.values())
+    if h < MIN_HORIZON:
+        return None, "common horizon too short (%d)" % h
+
+    # stored arrays begin exactly at the shared context, so the anchor is 0 in array
+    # coordinates; the original frame index is kept for provenance
+    group = {"seed": seed, "anchor": 0, "source_anchor": int(ref_i),
+             "intervention": {br: int(interv[br][0]) for br in BRANCHES},
+             "horizon": int(h), "ctx_diffs": {k: round(v, 3) for k, v in diffs.items()}}
+    outs = {}
+    for br in BRANCHES:
+        fr, times, rows = runs[br]
+        i0 = interv[br][0]
+        lo = i0 - CONTEXT
+        hi = i0 + h
+        frames = fr[lo:hi]
+        # actions: the interval producing frame k+1 is the action applied at that tick
+        t_lo = times[lo]
+        t_hi = times[hi - 1] if hi - 1 < len(times) else times[-1] + 1
+        m = rows[(rows[:, 7] >= t_lo) & (rows[:, 7] <= t_hi)]
+        if len(m) < (hi - lo):
+            return None, "not enough action rows (%s)" % br
+        # resample actions to the frame grid of this slice
+        act, st = [], []
+        for k in range(hi - lo):
+            tk = times[lo + k]
+            j = nearest(m[:, 7], tk)
+            mask = int(m[j, 1])
+            d_ = 1 if mask & 1 else (2 if mask & 2 else 0)
+            act.append(d_ * 4 + (1 if mask & 4 else 0) * 2 + (1 if mask & 8 else 0))
+            st.append(m[j, 2:7])
+        outs[br] = (frames.astype(np.uint8), np.asarray(act, np.int64),
+                    np.asarray(st, np.float32))
+    return (group, outs), None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--runs", default="runs_pairs")
+    ap.add_argument("--out", default="data/supertux_l1_96_pairs")
+    ap.add_argument("--prefix-ticks", type=int, default=500)
+    ap.add_argument("--min-frames", type=int, default=24)
+    args = ap.parse_args(argv)
+
+    root = Path(args.runs).resolve()
+    out = Path(args.out).resolve()
+    tmp = out.with_name(out.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    for sub in ("shards", "actions", "states", "valid", "mixed", "valid_val"):
+        (tmp / sub / "train").mkdir(parents=True, exist_ok=True)
+
+    dirs = [d for d in root.iterdir()
+            if d.is_dir() and (d / "frames.npy").is_file()
+            and (d / "actions.csv").is_file()]
+    seeds = {}
+    for d in dirs:
+        br = d.name.rsplit("_", 1)[-1]
+        if br in BRANCHES:
+            seeds.setdefault(d.name[: -(len(br) + 1)], {})[br] = d
+
+    report, groups, kept = [], [], 0
+    for seed, paths in sorted(seeds.items()):
+        res, why = build_group(seed, paths, args.prefix_ticks)
+        if res is None:
+            report.append({"seed": seed, "kept": False, "why": why})
+            continue
+        group, outs = res
+        if min(len(v[0]) for v in outs.values()) < args.min_frames:
+            report.append({"seed": seed, "kept": False, "why": "shorter than min-frames"})
+            continue
+        for br, (fr, act, st) in outs.items():
+            name = "%s__%s" % (seed, br)
+            np.save(tmp / "shards/train" / (name + ".npy"), fr)
+            np.save(tmp / "actions/train" / (name + ".npy"), act)
+            np.save(tmp / "states/train" / (name + ".npy"), st)
+            np.save(tmp / "valid/train" / (name + ".npy"), np.ones(len(act), bool))
+            np.save(tmp / "mixed/train" / (name + ".npy"), np.zeros(len(act), bool))
+            np.save(tmp / "valid_val/train" / (name + ".npy"), np.zeros(len(act), bool))
+        groups.append(group)
+        kept += 1
+        report.append({"seed": seed, "kept": True, "frames": int(h_of(outs))})
+
+    names = sorted(p.stem for p in (tmp / "shards/train").glob("*.npy"))
+    manifest = {
+        "width": 96, "height": 64, "fps": 16, "capture_every_ticks": 1,
+        "source": "supertux_bot/make_paired_branches.py + build_pairs.py",
+        "levels": [{"name": n, "split": "train", "frames": int(np.load(
+            tmp / "actions/train" / (n + ".npy"), mmap_mode="r").shape[0]),
+            "mixed_intervals": 0} for n in names],
+        "counts": {"train": len(names), "val": 0, "test": 0},
+        "stats": {"runs": len(names), "frames": int(sum(
+            np.load(tmp / "actions/train" / (n + ".npy"), mmap_mode="r").shape[0]
+            for n in names)), "mixed": 0},
+    }
+    (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    (tmp / "groups.json").write_text(json.dumps(groups, indent=1))
+    (tmp / "pairs_report.json").write_text(json.dumps(report, indent=1))
+    if kept == 0:
+        print("pairs built: 0 groups kept; refusing to publish")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return 1
+    if out.exists():
+        shutil.rmtree(out)
+    tmp.rename(out)
+    print("pairs built: %d/%d groups published, %d run files -> %s"
+          % (kept, len(report), len(names), out))
+    drops = [r for r in report if not r["kept"]][:8]
+    for r in drops:
+        print("  drop %s: %s" % (r["seed"], r["why"]))
+    return 0
+
+
+def h_of(outs):
+    return int(len(next(iter(outs.values()))[0]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

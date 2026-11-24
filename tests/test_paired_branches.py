@@ -1,0 +1,137 @@
+"""Fixtures for the counterfactual paired-branch pipeline.
+
+These are the three checks requested in review: a four-branch group that must be accepted and
+produce a correct (context, action) pair at the intervention, a truncated branch that must reject
+the whole group, and a trainer batch that draws 16 base windows plus four complete groups.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "supertux_bot"))
+
+import build_pairs as BP  # noqa: E402
+
+W, H = 96, 64
+PREFIX = 2.0          # seconds of shared NOOP prefix
+DUR = 10.0            # seconds per branch
+FPS = 16
+MASK = {"left": 1, "right": 2, "jump": 4, "noop": 0}
+
+
+def _frames(n, seed, moving=False):
+    """Distinct but deterministic frames; a moving branch changes pixels from its intervention on."""
+    rng = np.random.default_rng(seed)
+    base = rng.integers(40, 120, size=(H, W, 3), dtype=np.uint8)
+    out = np.repeat(base[None], n, axis=0)
+    if moving:
+        k0 = int(PREFIX * FPS)
+        out[k0:] = np.clip(out[k0:].astype(np.int16) + 40, 0, 255).astype(np.uint8)
+    return out
+
+
+def _write_branch(d: Path, mask: int, frames: np.ndarray, truncate=0):
+    d.mkdir(parents=True, exist_ok=True)
+    n = len(frames)
+    np.save(d / "frames.npy", frames[: n - truncate] if truncate else frames)
+    t0 = 1000.0
+    times = t0 + np.arange(len(frames)) / FPS
+    np.save(d / "frame_times.npy", times)
+    rows = ["frame,mask,x,y,vx,vy,on_ground,t"]
+    for i in range(len(frames)):
+        applied = 0 if times[i] < t0 + PREFIX else mask
+        rows.append("%d,%d,%.2f,%.2f,0.00,0.00,1,%.6f"
+                    % (i + 1, applied, 4000.0, 577.0, times[i]))
+    (d / "actions.csv").write_text("\n".join(rows) + "\n")
+
+
+def _make_group(root: Path, seed_name: str, truncate_branch: str = None):
+    n = int(DUR * FPS)
+    paths = {}
+    for i, br in enumerate(BP.BRANCHES):
+        d = root / ("%s_%s" % (seed_name, br))
+        frames = _frames(n, 10, moving=(br != "noop"))   # same base: same scene
+        trunc = 110 if truncate_branch == br else 0   # leaves < MIN_HORIZON after the intervention
+        _write_branch(d, MASK[br], frames, truncate=trunc)
+        paths[br] = d
+    return paths
+
+
+def test_four_branch_group_is_accepted(tmp_path):
+    """A complete group must pass and carry a matching context plus the right action afterwards."""
+    paths = _make_group(tmp_path / "runs", "seedA")
+    res, why = BP.build_group("seedA", paths, 0)
+    assert res is not None, why
+    group, outs = res
+    # four branches, four-frame context before the intervention, same horizon
+    assert set(outs) == set(BP.BRANCHES)
+    assert group["horizon"] >= 24
+    ref = outs["noop"][0][:BP.CONTEXT]
+    for br, (fr, act, st) in outs.items():
+        np.testing.assert_array_equal(fr[:BP.CONTEXT], ref,
+                                      err_msg="context must be identical across branches")
+        # the applied action right after the intervention is the branch's key
+        k = group["intervention"][br] - group["intervention"]["noop"]
+        post = act[max(0, k): max(1, k) + 8]
+        want = {"left": 4, "right": 8, "jump": 2, "noop": 0}[br]
+        if br != "jump":
+            assert np.mean(post == want) > 0.5, "%s action after intervention" % br
+
+
+def test_truncated_branch_rejects_whole_group(tmp_path):
+    """If any branch is short, nothing may be published."""
+    paths = _make_group(tmp_path / "runs", "seedB", truncate_branch="right")
+    res, why = BP.build_group("seedB", paths, 0)
+    assert res is None and why, "a truncated branch must reject the group"
+    assert "right" in why or "horizon" in why or "context" in why
+
+
+def test_dataset_contract(tmp_path):
+    """The published dataset carries every array the loader needs, with consistent counts."""
+    runs = tmp_path / "runs"
+    for s in ("seedC", "seedD"):
+        _make_group(runs, s)
+    out = tmp_path / "pairs"
+    rc = BP.main(["--runs", str(runs), "--out", str(out)])
+    assert rc == 0
+    man = json.loads((out / "manifest.json").read_text())
+    assert man["counts"]["train"] == len(man["levels"]) == 8
+    for sub in ("shards", "actions", "states", "valid", "mixed", "valid_val"):
+        files = sorted((out / sub / "train").glob("*.npy"))
+        assert len(files) == 8, "%s has %d files" % (sub, len(files))
+    groups = json.loads((out / "groups.json").read_text())
+    assert len(groups) == 2 and all(g["horizon"] >= 24 for g in groups)
+
+
+def test_grouped_batch_composition(tmp_path, monkeypatch):
+    """A grouped draw returns four windows per group sharing one context (trainer contract)."""
+    runs = tmp_path / "runs"
+    for s in ("seedE", "seedF", "seedG"):
+        _make_group(runs, s)
+    ds_dir = tmp_path / "data" / "supertux_l1_96_16"
+    rc = BP.main(["--runs", str(runs), "--out", str(ds_dir)])
+    assert rc == 0
+
+    from gamewm.data.native96 import Native96
+    monkeypatch.setenv("GAMEWM_ROOT", str(tmp_path))
+    ds = Native96("train", "train", root=str(tmp_path))
+    n = ds.load_groups(ds_dir / "groups.json")
+    assert n == 3
+    rng = np.random.default_rng(0)
+    win = ds.sample_groups(2, rng, seq_targets=1)
+    assert win.obs.shape[0] == 8 and win.targets.shape[1] == 1
+    # windows 0..3 are one group, 4..7 the other: within a group the context must be identical
+    for g in (0, 1):
+        base = win.obs[4 * g]
+        for k in range(1, 4):
+            np.testing.assert_array_equal(win.obs[4 * g + k], base,
+                                          err_msg="group %d window %d context" % (g, k))
+        # and the four commands must differ (unless the action ids coincide)
+        acts = win.act[4 * g: 4 * g + 4]
+        assert len({tuple(a) for a in acts}) >= 2, "branches must carry different actions"

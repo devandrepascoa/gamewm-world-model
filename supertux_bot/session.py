@@ -8,6 +8,7 @@ Everything is cleaned up on exit. Exit code is 0 if the bot reached READY.
 """
 
 import argparse
+import numpy as np
 import os
 import signal
 import socket
@@ -16,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(os.environ.get("GAMEWM_ROOT", Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
 GAME = ROOT / "vendor/supertux/build/supertux2"
 DATA = ROOT / "vendor/supertux/data"
 
@@ -67,6 +68,8 @@ def main():
     ap.add_argument("--display", default=None)
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--capture", default=None, help="mp4 output path")
+    ap.add_argument("--frames-npy", default="",
+                    help="write raw captured frames to this .npy (uint8 T,H,W,3); avoids the ffmpeg path")
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--logdir", default=None)
     ap.add_argument("--width", type=int, default=320)
@@ -89,12 +92,6 @@ def main():
     ap.add_argument("--script-file", default="")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
-    if os.environ.get("SUPERTUX_WIDTH"):
-        args.width = int(os.environ["SUPERTUX_WIDTH"])
-    if os.environ.get("SUPERTUX_HEIGHT"):
-        args.height = int(os.environ["SUPERTUX_HEIGHT"])
-    if os.environ.get("SUPERTUX_FPS"):
-        args.fps = int(os.environ["SUPERTUX_FPS"])
 
     logdir = Path(args.logdir) if args.logdir else ROOT / "supertux_bot" / "runs" / Path(args.level).stem
     logdir.mkdir(parents=True, exist_ok=True)
@@ -124,22 +121,43 @@ def main():
             env["SUPERTUX_SKIP_INTRO"] = "1"
             if args.turbo_hz:
                 env["SUPERTUX_TURBO_HZ"] = str(args.turbo_hz)
-            if args.capture:
-                raw_mode = os.environ.get("SUPERTUX_CAPTURE_RAW_MODE") == "1"
-                if not raw_mode:
-                    fifo = logdir / "frames.fifo"
-                    if fifo.exists():
-                        fifo.unlink()
-                    os.mkfifo(fifo)
-                    env["SUPERTUX_CAPTURE_FIFO"] = str(fifo)
-                env["SUPERTUX_CAPTURE_RAW"] = str(logdir / "frames.raw")
-                env["SUPERTUX_CAPTURE_EVERY"] = os.environ.get("SUPERTUX_CAPTURE_EVERY", "3")
-                if not env.get("SUPERTUX_CAPTURE_TICKS"):
-                    env["SUPERTUX_CAPTURE_TICKS"] = str(logdir / "capture_ticks.txt")
-                out = Path(args.capture)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                ffmpeg = None
-                if os.environ.get("SUPERTUX_CAPTURE_RAW_MODE") != "1":
+            if args.frames_npy or args.capture:
+                fifo = logdir / "frames.fifo"
+                if fifo.exists():
+                    fifo.unlink()
+                os.mkfifo(fifo)
+                env["SUPERTUX_CAPTURE_FIFO"] = str(fifo)
+                if args.frames_npy:
+                    # read the fifo ourselves: exactly W*H*3 bytes per frame, no encoder
+                    import threading
+                    frame_size = int(args.width) * int(args.height) * 3
+                    frames_buf = []
+
+                    import cv2
+                    stride = max(1, int(os.environ.get("SUPERTUX_CAPTURE_STRIDE", "12")))
+
+                    frame_times = []
+
+                    def _reader(path=str(fifo), n=frame_size, buf=frames_buf):
+                        i = 0
+                        with open(path, "rb") as fh:
+                            while True:
+                                b = fh.read(n)
+                                if len(b) < n:
+                                    break
+                                i += 1
+                                if i % stride:
+                                    continue
+                                f = np.frombuffer(b, dtype=np.uint8).reshape(
+                                    int(args.height), int(args.width), 3)
+                                buf.append(cv2.resize(f, (96, 64), interpolation=cv2.INTER_AREA))
+                                frame_times.append(time.monotonic())
+                    reader = threading.Thread(target=_reader, daemon=True)
+                    reader.start()
+                    ffmpeg = None
+                else:
+                    out = Path(args.capture)
+                    out.parent.mkdir(parents=True, exist_ok=True)
                     ffmpeg = subprocess.Popen(
                     [
                         "ffmpeg", "-y", "-loglevel", "error",
@@ -147,7 +165,6 @@ def main():
                         "-video_size", f"{args.width}x{args.height}",
                         "-framerate", str(args.fps), "-i", str(fifo),
                         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
-                        "-fps_mode", "passthrough",
                         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out),
                     ],
                         stdout=open(logdir / "ffmpeg.log", "w"), stderr=subprocess.STDOUT,
@@ -208,7 +225,6 @@ def main():
                     "-video_size", f"{args.width}x{args.height}",
                     "-i", f"{display}.0",
                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
-                        "-fps_mode", "passthrough",
                     "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out),
                 ],
                 stdout=open(logdir / "ffmpeg.log", "w"), stderr=subprocess.STDOUT,
@@ -225,6 +241,18 @@ def main():
         ok = True
         return 0
     finally:
+        if args.frames_npy:
+            try:
+                import numpy as _np
+                _frames = _np.stack(frames_buf) if frames_buf else _np.zeros(
+                    (0, int(args.height), int(args.width), 3), _np.uint8)
+                Path(args.frames_npy).parent.mkdir(parents=True, exist_ok=True)
+                _np.save(args.frames_npy, _frames)
+                _np.save(str(Path(args.frames_npy).with_name("frame_times.npy")),
+                         _np.asarray(frame_times, _np.float64))
+                print("[session] frames %s %s" % (_frames.shape, args.frames_npy), flush=True)
+            except Exception as _exc:
+                print("[session] frames save failed: %s" % _exc, flush=True)
         stop(ffmpeg)
         stop(game)
         stop(bot)

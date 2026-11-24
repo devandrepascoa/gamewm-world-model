@@ -122,6 +122,7 @@ class Bot:
         self.prev_bonus = 0
         self.passive = False
         self.script = []
+        self.script_t0 = None
         self.prev_x = 0.0
         self.prev_vy = 0.0
         self.prev_big = False
@@ -284,9 +285,15 @@ class Bot:
         # stop-go, duck, jump length variation. Safety still applies below.
         self.ticks_ready += 1
         if self.script:
+            # entries may be in ticks (int) or in seconds ("0.6s"); seconds are resolved against
+            # wall-clock time since the first ready tick, which is stable across turbo rates
+            if self.script_t0 is None:
+                self.script_t0 = time.monotonic()
+            now = time.monotonic() - self.script_t0
             m = 0
-            for t, mm in self.script:
-                if t <= self.ticks_ready:
+            for t, mm, is_sec in self.script:
+                v = now if is_sec else self.ticks_ready
+                if t <= v:
                     m = mm
             return m
         if self.passive:
@@ -488,12 +495,18 @@ def main():
         for ln in open(args.script_file):
             ln=ln.strip()
             if not ln or ln.startswith("#"): continue
-            t,m=ln.split()
-            seq.append((int(t), int(m)))
+            parts = ln.split()
+            if len(parts) != 2:
+                continue
+            t, m = parts
+            if t.endswith("s"):
+                seq.append((float(t[:-1]), int(m), True))
+            else:
+                seq.append((int(t), int(m), False))
         bot.script=sorted(seq)
     csvf = open(args.csv, "w", buffering=1) if args.csv else None
     if csvf:
-        csvf.write("frame,mask,x,y,vx,vy,on_ground\n")
+        csvf.write("frame,mask,x,y,vx,vy,on_ground,t\n")
 
     start = time.time()
     map_printed = False
@@ -538,7 +551,8 @@ def main():
             capture_sent = True
         if csvf:
             csvf.write(f"{bot.frame},{mask},{bot.x:.2f},{bot.y:.2f},"
-                       f"{bot.vx:.2f},{bot.vy:.2f},{int(bot.on_ground)}\n")
+                        f"{bot.vx:.2f},{bot.vy:.2f},{int(bot.on_ground)},"
+                        f"{time.monotonic():.6f}\n")
         if bot.frame % 120 == 0:
             near = [
                 (o[0], int(o[1] - bot.x), int(o[2] - bot.y))

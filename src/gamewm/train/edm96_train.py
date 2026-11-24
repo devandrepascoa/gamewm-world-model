@@ -90,6 +90,7 @@ class TrainConfig:
     action_probe: bool = True         # counterfactual action probe at each validation
     strata_weights: tuple = (0.25, 0.25, 0.25, 0.25)  # jump_onset, noop, left, right
     feedback_frac: float = 0.25       # ordinary: share of 6-frame feedback windows
+    pair_frac: float = 0.0            # ordinary: share of micro-batches drawn as counterfactual groups
     history_corrupt_prob: float = 0.5  # share of windows whose real history gets sigma_h noise
     gen_frac: float = 0.25            # after boundary: share of generated-history updates
     gen_micro_batch: int = 4
@@ -311,6 +312,11 @@ def autocast_ctx(dev: torch.device, amp_dtype):
 # ---------------------------------------------------------------------------- data helpers
 def build_data(cfg: TrainConfig):
     train_ds = Native96("train", "train", root=cfg.data_root)
+    _dr = cfg.data_root or os.environ.get("GAMEWM_ROOT") or ""
+    _gp = Path(str(_dr)) / "data" / os.environ.get("GAMEWM_DATASET", "supertux_l1_96_16") / "groups.json"
+    if _gp.is_file():
+        n_groups = train_ds.load_groups(_gp)
+        print("[edm96] counterfactual groups: %d" % n_groups, flush=True)
     val_ds = Native96("train", "val", root=cfg.data_root)
     return train_ds, val_ds
 
@@ -354,7 +360,13 @@ def ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev):
     """One ordinary micro-batch: 5-frame (75%) or 6-frame feedback (25%) windows."""
     seq_targets = 2 if rng.random() < float(cfg.feedback_frac) else 1
     b = int(cfg.micro_batch)
-    w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg))
+    groups = getattr(train_ds, "_groups", None)
+    pair_frac = float(getattr(cfg, "pair_frac", 0.0))
+    if groups and pair_frac > 0.0 and rng.random() < pair_frac and b % 4 == 0:
+        # complete four-branch groups: same context, four commands (b//4 groups -> b windows)
+        w = train_ds.sample_groups(b // 4, rng, seq_targets=seq_targets)
+    else:
+        w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg))
     obs = to_tensor(w.obs, dev)
     targets = to_tensor(w.targets, dev)
     act = to_tensor(w.act, dev)
@@ -1260,6 +1272,8 @@ def main(argv=None):
                     help="media action-slot filter: 'allow' (default) keeps the start of the run "
                          "and records the mixed-slot count; 'require-unmixed' is the old strict "
                          "fail-closed filter")
+    ap.add_argument("--pair-frac", type=float, default=None,
+                    help="share of micro-batches drawn as complete four-branch groups")
     ap.add_argument("--feedback-frac", type=float, default=None,
                     help="share of 6-frame windows (1.0 = DIAMOND's num_autoregressive_steps=1 "
                          "on every batch)")
@@ -1302,6 +1316,7 @@ def main(argv=None):
            "device": args.device, "amp": args.amp, "gen_frac": args.gen_frac,
            "phase_frac": args.phase_frac,
            "init_from": args.init_from,
+           "pair_frac": args.pair_frac,
            "feedback_frac": args.feedback_frac,
            "history_corrupt_prob": args.history_corrupt_prob,
            "action_probe": (False if args.no_action_probe else None),
