@@ -39,11 +39,23 @@ def psnr(a, b):
     return 10.0 * np.log10(255.0 ** 2 / max(mse, 1e-6))
 
 
-def reversal_start(acts: np.ndarray, right_id: int = 8, left_id: int = 4):
-    """First index where a RIGHT run is followed by a sustained LEFT run."""
+def reversal_start(acts: np.ndarray, right_id: int = 8, left_id: int = 4,
+                   states: np.ndarray | None = None, min_speed: float = 150.0):
+    """First index where a RIGHT run at SPEED is followed by a sustained LEFT run.
+
+    The speed requirement matters: in some recorded runs the first RIGHT phase never accelerates
+    (the spawn is blocked), so the mask changes at a standstill and the case is not a sprint
+    reversal at all. Without this check the "reverse" numbers silently measured stand-starts.
+    """
     for i in range(4, len(acts) - 6):
         if acts[i] == left_id and acts[i - 1] == right_id:
             if np.all(acts[i:i + 4] == left_id) and np.all(acts[i - 4:i] == right_id):
+                if states is not None:
+                    vx = states[:, 2]
+                    if abs(float(vx[i - 1])) < min_speed:
+                        continue
+                    if float(vx[i - 1]) < 0:      # must be moving RIGHT before the flip
+                        continue
                 return i
     return None
 
@@ -95,7 +107,8 @@ def main(argv=None):
             st = np.load(root / "states" / split / f.name)
             # stored acts[i] = mask[i+1]; recover mask[i] = acts[i-1]
             raw = np.concatenate([acts[:1], acts[:-1]])
-            ks = reversal_start(raw) if mode == "reverse" else key_start(raw, KEY[bev])
+            ks = (reversal_start(raw, states=st) if mode == "reverse"
+                  else key_start(raw, KEY[bev]))
             key_id = REVERSE[bev] if mode == "reverse" else KEY[bev]
             if ks is None or ks < 5 or ks + 4 + args.steps >= len(frames):
                 continue
