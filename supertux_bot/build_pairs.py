@@ -42,8 +42,15 @@ def load_run(d: Path):
     if len(fr) < 8:
         return None
     parts = [ln.split() for ln in tl.read_text().splitlines() if ln.strip()]
-    if not parts or len(parts[0]) != 2 or len(parts) != len(fr):
-        return None                      # mask log required and must match the frames exactly
+    if not parts or len(parts[0]) != 2:
+        return None
+    # the engine can write a few frames after the reader stops; tolerate a handful and align by
+    # capture order (the streams are both sequential)
+    if abs(len(parts) - len(fr)) > 8:
+        return None
+    n = min(len(parts), len(fr))
+    parts = parts[:n]
+    fr = fr[:n]
     cap_mask = np.asarray([int(p[1]) for p in parts], dtype=np.int64)
     times = np.load(d / "frame_times.npy") if (d / "frame_times.npy").is_file() else None
     rows = []
@@ -94,7 +101,9 @@ def build_group(seed, paths):
         idx[br] = k
     lo_ref = min(idx.values())
     hi_ref = max(idx.values())
-    if hi_ref - lo_ref > 3:
+    # each branch is sliced from its own key start, so a per-session phase difference is harmless;
+    # only reject when the spread is so large that the sessions clearly diverged (2 s at 4 ticks)
+    if hi_ref - lo_ref > 120:
         return None, "branches applied their keys %d frames apart" % (hi_ref - lo_ref)
     if lo_ref < CONTEXT + 1:
         return None, "intervention before a %d-frame context" % (CONTEXT + 1)

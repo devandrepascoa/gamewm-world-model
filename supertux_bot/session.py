@@ -123,10 +123,11 @@ def main():
                 env["SUPERTUX_TURBO_HZ"] = str(args.turbo_hz)
             # land on the dataset's 16 Hz: the engine drives SUPERTUX_TURBO_HZ ticks per second,
             # so capture every (turbo/16)-th logical tick
-            _tz = int(getattr(args, "turbo_hz", 0) or 0)
             cap_every = int(os.environ.get("SUPERTUX_CAPTURE_EVERY", "0") or 0)
             if cap_every <= 0:
-                cap_every = max(1, int(round(_tz / 16.0))) if _tz > 0 else 45
+                # the native corpus is FOUR physics steps per frame; turbo only changes wall-clock
+                # throughput, so the stride must be 4 (codex review 4)
+                cap_every = 4
             if args.frames_npy:
                 env["SUPERTUX_CAPTURE_EVERY"] = str(cap_every)
                 env["SUPERTUX_CAPTURE_TICKS"] = str(logdir / "capture_ticks.txt")
