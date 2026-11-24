@@ -149,8 +149,10 @@ def build_group(seed, paths, prefix_ticks):
     if len(evidence) < 1:
         return None, "fewer than two branches show an intervention"
     ref_i = int(min(evidence.values()))
-    if ref_i < CONTEXT:
-        return None, "intervention before a %d-frame context (ref=%d)" % (CONTEXT, ref_i)
+    # one extra frame before the context: the loader derives the outgoing slot as
+    # actions[start-1], so a window must never begin at absolute frame 0
+    if ref_i < CONTEXT + 1:
+        return None, "intervention before a %d-frame context + predecessor (ref=%d)" % (CONTEXT, ref_i)
     interv = {br: (evidence.get(br, ref_i), 0) for br in BRANCHES}
 
     # identical pre-intervention context across branches
@@ -166,7 +168,7 @@ def build_group(seed, paths, prefix_ticks):
     horizon = {}
     for br in BRANCHES:
         fr, times, rows = runs[br]
-        horizon[br] = max(0, len(fr) - interv[br][0])
+        horizon[br] = max(0, len(fr) - ref_i)
     h = min(horizon.values())
     if h < MIN_HORIZON:
         return None, "common horizon too short (%d)" % h
@@ -174,13 +176,15 @@ def build_group(seed, paths, prefix_ticks):
     # stored arrays begin exactly at the shared context, so the anchor is 0 in array
     # coordinates; the original frame index is kept for provenance
     group = {"seed": seed, "anchor": 0, "source_anchor": int(ref_i),
+             "first_affected_frame": int(CONTEXT + 1),
              "intervention": {br: int(interv[br][0]) for br in BRANCHES},
              "horizon": int(h), "ctx_diffs": {k: round(v, 3) for k, v in diffs.items()}}
     outs = {}
     for br in BRANCHES:
         fr, times, rows = runs[br]
-        i0 = interv[br][0]
-        lo = i0 - CONTEXT
+        # every branch is stored from the SAME start so the four arrays are frame-aligned
+        i0 = ref_i
+        lo = ref_i - CONTEXT - 1
         hi = i0 + h
         frames = fr[lo:hi]
         # actions: the interval producing frame k+1 is the action applied at that tick

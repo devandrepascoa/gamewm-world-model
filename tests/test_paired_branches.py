@@ -45,7 +45,7 @@ def _write_branch(d: Path, mask: int, frames: np.ndarray, truncate=0):
     np.save(d / "frame_times.npy", times)
     rows = ["frame,mask,x,y,vx,vy,on_ground,t"]
     for i in range(len(frames)):
-        applied = 0 if times[i] < t0 + PREFIX else mask
+        applied = 0 if times[i] < t0 + PREFIX - 1.0 / FPS else mask
         dt = max(0.0, times[i] - t0 - PREFIX)
         x, y = 4000.0, 577.0
         if applied == 1:              # LEFT walks left
@@ -85,11 +85,21 @@ def test_four_branch_group_is_accepted(tmp_path):
         np.testing.assert_array_equal(fr[:BP.CONTEXT], ref,
                                       err_msg="context must be identical across branches")
         # the applied action right after the intervention is the branch's key
-        k = group["intervention"][br] - group["intervention"]["noop"]
-        post = act[max(0, k): max(1, k) + 8]
+        # the outgoing slot for the first affected frame is actions[first-1]; check it and the
+        # following slots carry the branch's key
+        first = group["first_affected_frame"]
+        post = act[max(0, first - 1): max(1, first - 1) + 8]
         want = {"left": 4, "right": 8, "jump": 2, "noop": 0}[br]
-        if br != "jump":
-            assert np.mean(post == want) > 0.5, "%s action after intervention" % br
+        # all five slots: the four context slots are the NOOP prefix, the outgoing slot is the key
+        first = group["first_affected_frame"]
+        start = first - 4                      # window start used by the sampler
+        slots = act[start - 1: start - 1 + 5]  # the five slots the loader returns
+        assert len(slots) == 5, "window must carry five action slots"
+        assert np.all(slots[:4] == 0), "%s: context slots must be the NOOP prefix (%s)" % (br, slots)
+        if br == "jump":
+            assert int(slots[4]) & 2 == 2, "jump: outgoing slot must carry the jump bit (%s)" % slots
+        else:
+            assert int(slots[4]) == want, "%s: outgoing slot %d != %d" % (br, slots[4], want)
 
 
 def test_truncated_branch_rejects_whole_group(tmp_path):

@@ -303,10 +303,9 @@ class Native96:
         frames = frames / 127.5 - 1.0
         # slots are the actions producing frames start..start+length-1; a group window may
         # legitimately start at 0 (its first frames are the shared context), so clamp and pad
-        lo = max(0, start - 1)
-        acts = self._actions[name][lo:lo + length].astype(np.int64)
-        if len(acts) < length:
-            acts = np.concatenate([acts, np.repeat(acts[-1:], length - len(acts))])
+        if start < 1:
+            raise IndexError("clip start must be >= 1 (outgoing slot needs a predecessor)")
+        acts = self._actions[name][start - 1:start + length - 1].astype(np.int64)
         return frames, acts
 
     #: Stratified sampling order: (jump onset, no-direction/no-jump, LEFT, RIGHT).
@@ -424,12 +423,18 @@ class Native96:
             # windows start exactly at the shared context: the four branches then share the same
             # four frames and differ only in the command, which is the whole point of the group
             off = 0
-            anchor = int(g.get("anchor", g["intervention"]["noop"]))
+            # first_affected is array-relative; the window starts CONTEXT frames before it so the
+            # loader's outgoing slot actions[start-1] is the true predecessor of target frame
+            first = int(g.get("first_affected_frame", CONTEXT + 1))
+            st = first - CONTEXT
+            if st < 1:
+                raise RuntimeError("group %s: window would start at %d (needs >=1)"
+                                   % (g["seed"], st))
             for br in ("left", "right", "jump", "noop"):
                 name = "%s__%s" % (g["seed"], br)
                 r = int(self.names.index(name))
-                st = anchor - CONTEXT + off
-                st = max(0, min(st, len(self._actions[name]) - length))
+                if st + length > len(self._actions[name]):
+                    raise RuntimeError("group %s/%s: window past the end" % (g["seed"], br))
                 frames, slots = self._clip_arrays(r, st, length)
                 rows.append(frames)
                 acts.append(slots)
