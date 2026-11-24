@@ -42,11 +42,23 @@ Camera pan, by phase correlation: `stand_right` **1.24** px/frame, `stand_left` 
 `left_long` **0.12**. 65 % of `cov_v1` is below 0.6 px/frame. In real play it is 1.5 (right) vs 0.8
 (left). Leftward windows carry 4–5x less motion, so more of them is more of the same weak signal.
 
-## The one untested fix
-`data/mix_l15` = real + pairs + **mirrored** copies of only the pan ≥ 0.5 coverage runs (30 of 84, mean
-pan 1.21), weighted x3 → 11 % of draws are leftward at ~5x the game's own motion.
-Launch with `scripts/launch_mirror2.sh` (smoke-tested, 12 steps, writes to `data/ckpt/edm96_mirror2`).
-**Judge it on `data/holdout_cov`** (16 runs, never in any mix). `stage_report.py` now defaults to it.
+## The one untested fix (final configuration)
+`scripts/launch_rev.sh` — `data/mix_l16` + `--mirror-prob 0.5` + warmup/cosine, writing to
+`data/ckpt/edm96_rev`. Smoke-tested end to end (10 steps, checkpoint written).
+
+Why this shape, all measured:
+- the 40k decomposition localised the failure to **LEFT from a right-facing sprint** (the opposite
+  branch's pan fell +0.27 → −0.07 while LEFT from a standstill held at +0.73 and RIGHT held at −0.52);
+- that case is a **reversal**, supplied by the corpus only 1.3 times per 1000 frames, so `mix_l16` adds
+  56 runs of `oscillate`/`reverse` — the only behaviours that both contain reversals and pan
+  meaningfully (0.65–0.68 px/frame). Sampler-verified at 5.8 % of draws;
+- **mirroring** supplies the full-quality leftward motion the game cannot (it pans left at 0.25–0.8
+  px/frame against 1.2–1.5 right), balancing batches to R/L 1.03 at zero disk cost;
+- **warmup + cosine**, because an unscheduled 2.5e-4 cost −0.11 dB in 2.5k steps in the current run.
+
+**Judge it on `data/holdout_cov`** (16 runs, never in any mix). `stage_report.py` now defaults to it, and
+use `cf_pan_eval --noise-seed` with at least two seeds — PSNR-style metrics are blind to motion and a
+single draw hid the RIGHT effect once already.
 
 ## Mistakes already made — do not repeat
 1. Evaluating on runs that are in the training mix (produced a retracted +1.5…+3.02 dB claim).
