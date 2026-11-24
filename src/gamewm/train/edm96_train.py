@@ -565,7 +565,9 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
         # gt_next arrives normalised in [-1,1]; convert exactly like the sampler does
         _gt = gt_next if torch.is_tensor(gt_next) else torch.as_tensor(gt_next)
         gt_u8 = edm96.to_uint8(_gt.float().cpu()).permute(0, 2, 3, 1).numpy()
-        # map the outgoing action id to the probe branch name
+        # map the outgoing action id (0..11) to the probe branch name. The probe generates the four
+        # canonical branches (no action-button bit), so the ACT bit is folded: the metric therefore
+        # tests DIRECTION and JUMP use, not the run button.
         def _branch_of(aid):
             h_dir, jmp = int(aid) >> 2, (int(aid) >> 1) & 1
             if jmp:
@@ -574,11 +576,7 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
         correct, wrong, n_exact = [], [], 0
         for b in range(gt_u8.shape[0]):
             aid = int(act_ctx[b, -1].item())
-            # exact-id held-out set: only contexts whose GT action is one of the four canonical
-            # probe branches (no action-button bit), so the mapping is unambiguous
-            if aid not in (0, 2, 4, 8):
-                continue
-            want = _branch_of(aid)
+            want = _branch_of(aid)      # every id 0..11 maps to one of the four branches
             scores = {}
             for name, seq in frames.items():
                 if name not in ("left", "right", "jump", "noop"):
