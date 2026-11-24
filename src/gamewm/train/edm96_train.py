@@ -758,6 +758,12 @@ def write_media(model, sampler, test_ds, out, step, dev, cfg):
         grid = np.concatenate([np.concatenate([g[i], m[i]], axis=1) for i in idxs], axis=0)
         grid = cv2.resize(grid, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
         cv2.imwrite(str(smp / files["grid"]), cv2.cvtColor(grid, cv2.COLOR_RGB2BGR))
+        if ctx == 0:
+            # legacy canonical names the dashboard's older panels look for; keeping both makes a
+            # run of any vintage show up identically in the samples / videos panels
+            import shutil as _sh
+            _sh.copyfile(smp / files["grid"], smp / ("step_%07d_s0.png" % step))
+            _sh.copyfile(smp / files["compare"], smp / ("step_%07d_s0.mp4" % step))
         manifest["contexts"].append(dict(sel, ctx=ctx, files=files))
         print("[edm96] media ctx%d run=%s s0=%d frames=%d mixed_slots=%d slot_range=%d..%d"
               % (ctx, name, s0, sel["frames"], sel["mixed_slots"],
