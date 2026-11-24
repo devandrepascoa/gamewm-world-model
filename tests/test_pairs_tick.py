@@ -36,7 +36,12 @@ def _write(d: Path, mask: int, *, move_from=None, silent=False):
     times = 1000.0 + np.arange(n_frames) * E / 16.0
     np.save(d / "frame_times.npy", times)
     (d / "capture_meta.json").write_text(json.dumps({"capture_every_ticks": E}))
-    (d / "capture_ticks.txt").write_text("".join("%d\n" % ((i + 1) * E) for i in range(n_frames)))
+    masks = []
+    for i in range(n_frames):
+        tick = (i + 1) * E
+        # the engine logs the mask applied when this frame is captured: the command starts at T0
+        masks.append("%d %d\n" % (tick, mask if (tick >= T0 and not silent) else 0))
+    (d / "capture_ticks.txt").write_text("".join(masks))
     rows = ["frame,mask,x,y,vx,vy,on_ground,t"]
     for k in range(1, N_TICKS + 1):
         applied = mask if k >= T0 else 0
@@ -58,15 +63,15 @@ def _group(root, seed, silent_branch=None):
 
 
 def test_accepts_tick_aligned_group(tmp_path):
-    res, why = BP.build_group("g", _group(tmp_path, "g"), 0)
+    res, why = BP.build_group("g", _group(tmp_path, "g"))
     assert res is not None, why
     group, outs = res
-    assert group["first_affected_frame"] == 5
+    assert group["first_affected_frame"] == 6
     ref = outs["noop"][0][:4]
-    for br, (fr, act, st) in outs.items():
+    for br, (fr, act, st, valid) in outs.items():
         np.testing.assert_array_equal(fr[:4], ref, err_msg="context must be shared (%s)" % br)
     first = group["first_affected_frame"]
-    for br, (fr, act, st) in outs.items():
+    for br, (fr, act, st, valid) in outs.items():
         start = first - 4
         slots = act[start - 1:start - 1 + 5]
         assert np.all(slots[:4] == 0), "%s context slots %s" % (br, slots)
@@ -78,5 +83,22 @@ def test_accepts_tick_aligned_group(tmp_path):
 
 
 def test_rejects_silent_branch(tmp_path):
-    res, why = BP.build_group("s", _group(tmp_path, "s", silent_branch="right"), 0)
+    res, why = BP.build_group("s", _group(tmp_path, "s", silent_branch="right"))
     assert res is None and why, "a NOOP-logged RIGHT must never be accepted"
+
+
+def test_dataset_contract_and_groups(tmp_path):
+    """The published root carries every loader array, consistent counts, and usable groups."""
+    runs = tmp_path / "runs"
+    for seed in ("gA", "gB"):
+        _group(runs, seed)
+    out = tmp_path / "pairs"
+    assert BP.main(["--runs", str(runs), "--out", str(out)]) == 0
+    man = json.loads((out / "manifest.json").read_text())
+    assert man["counts"]["train"] == len(man["levels"]) == 8
+    for sub in ("shards", "actions", "states", "valid", "mixed", "valid_val"):
+        assert len(list((out / sub / "train").glob("*.npy"))) == 8, sub
+    groups = json.loads((out / "groups.json").read_text())
+    assert len(groups) == 2
+    for g in groups:
+        assert g["first_affected_frame"] == 6 and g["horizon"] >= 24
