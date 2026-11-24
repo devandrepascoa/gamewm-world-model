@@ -11,9 +11,21 @@
 > | LEFT from a standstill, held-out | **+0.90 dB, exactly the baseline** — no gain |
 > | static prior, NOOP self-PSNR (n=54) | **40.88 vs 40.87 baseline** — unchanged |
 >
-> Measured four ways at the largest samples available, **the coverage mix changed nothing**: not the
-> renderer, not action discrimination, not the static prior, not held-out LEFT. The 20k/30k readings of
-> 2.86/2.82 and 41.92 were sampling noise at n=40; at n=54 they return to baseline.
+> Measured on APPEARANCE metrics the coverage mix changed nothing (margin, rank1, static prior, held-out
+> LEFT PSNR), and the 20k/30k readings of 2.86/2.82 and 41.92 were sampling noise at n=40.
+>
+> **But it changed MOTION, which those metrics cannot see.** Rolling out held-out runs and measuring the
+> generated camera pan (phase correlation, validated against real play), command-minus-opposite
+> separation in px/frame, three independent noise draws:
+>
+> | branch | baseline | coverage 30k | verdict |
+> |---|---|---|---|
+> | stand_right | **+0.08 / −0.14 / +0.19** (≈ 0) | **−0.80 / −0.77 / −0.72** | **fixed**: from no directional motion to 0.76 px/frame in the commanded direction (~45 % of GT rate) |
+> | stand_left | +0.71 / +0.92 / +0.57 (mean 0.73) | +0.89 / +0.76 / +0.54 (mean 0.73) | **unchanged** |
+>
+> This is coherent with the pan data: the coverage runs that actually move are the RIGHTWARD ones
+> (`stand_right` 1.24 px/frame), the leftward ones are parked (0.25). So the dataset taught RIGHT how to
+> move and had nothing to teach about LEFT - and mirroring (`mix_l15`) is exactly the fix that follows.
 > | root cause of the LEFT problem | the game's camera pans left at **0.25–0.8 px/frame** vs **1.2–1.5** right, so leftward training data is intrinsically 4–5× weaker; 65 % of `cov_v1` is below 0.6 px/frame |
 > | the fix implied | mirror rightward runs (`mix_l15`: 11 % of draws at 1.21 px/frame), built and smoke-tested, **not yet trained** |
 >

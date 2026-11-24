@@ -57,6 +57,8 @@ def main(argv=None):
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--steps", type=int, default=32)
     ap.add_argument("--limit", type=int, default=8)
+    ap.add_argument("--noise-seed", type=int, default=6100,
+                    help="base sampler noise seed; vary it to check the result is not one draw")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(argv)
 
@@ -93,7 +95,7 @@ def main(argv=None):
                         aids = [int(acts[ks - 4 + j]) if ks - 4 + j >= 0 else 0 for j in range(4)]
                         aids.append(aid)
                         slots = torch.tensor([aids], dtype=torch.long, device=dev)
-                        nxt = edm96.sample_next_frame(model, sampler, obs, slots, noise_seed=6100 + k)
+                        nxt = edm96.sample_next_frame(model, sampler, obs, slots, noise_seed=args.noise_seed + k)
                         seq.append(edm96.to_uint8(nxt[0].float().cpu()).permute(1, 2, 0).numpy())
                         obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)
                 out[label] = mean_pan(np.stack(seq))
