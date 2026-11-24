@@ -22,7 +22,20 @@ Protection: `/tmp/edm96_world_watchdog.sh` (5-min, resume-only) and `/tmp/world_
 | val (8-window protocol) | 34.405 | 34.296 | −0.11 dB, inside tolerance |
 | LEFT from a standstill, **held-out** | +0.90 dB | +0.90 dB | unchanged |
 
-**The coverage mix is a null result.** Doubling leftward sampling to 29 % of draws moved nothing.
+**Appearance metrics: null result.** Doubling leftward sampling to 29 % of draws moved none of them.
+
+**But motion was NOT null, and appearance metrics cannot see it.** Command-minus-opposite camera pan on
+held-out runs, 32 steps, three independent noise seeds:
+
+| branch | baseline | coverage 30k | verdict |
+|---|---|---|---|
+| stand_right | +0.08 / −0.14 / +0.19 (≈ 0) | **−0.80 / −0.77 / −0.72** | **fixed**: from no directional motion to 0.76 px/frame in the commanded direction (~45 % of GT) |
+| stand_left | mean 0.73 | mean 0.73 | unchanged |
+
+That asymmetry is exactly what the pan data predicts: the coverage runs that move are the rightward
+ones, the leftward ones are parked. Measure motion with
+`python supertux_bot/cf_pan_eval.py --data data/holdout_cov --ckpt <ckpt> --steps 32 --limit 12
+--noise-seed <seed>` and vary the seed - a single draw is not enough.
 
 ## Why (measured, not hypothesised)
 Camera pan, by phase correlation: `stand_right` **1.24** px/frame, `stand_left` **0.25**,
