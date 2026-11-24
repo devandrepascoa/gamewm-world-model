@@ -910,7 +910,24 @@ def save_checkpoint(path: Path, *, step, model, ema, opt, scaler, cfg, rng, gen_
     atomic_save(payload, path)
 
 
-def load_checkpoint(path: Path, dev):
+def lr_at(step, base_lr, warmup, total, min_frac):
+    """Linear warmup then cosine decay to ``min_frac * base_lr``.
+
+    Without this an aggressive warm-start rate degrades the renderer for thousands of steps: the
+    world-coverage stage measured -0.11 dB in 2.5k steps at 2e-4 with no warmup.
+    """
+    step = max(int(step), 1)
+    warmup = max(int(warmup), 0)
+    total = max(int(total), step)
+    min_frac = float(min_frac)
+    if min_frac >= 1.0 and warmup <= 0:
+        return float(base_lr)
+    if warmup > 0 and step <= warmup:
+        return float(base_lr) * (step / float(warmup))
+    span = max(total - warmup, 1)
+    prog = min(max((step - warmup) / float(span), 0.0), 1.0)
+    import math as _m
+    return float(base_lr) * (min_frac + (1.0 - min_frac) * 0.5 * (1.0 + _m.cos(_m.pi * prog)))
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     if not isinstance(ckpt, dict) or "model" not in ckpt:
         raise SystemExit("not an edm96 checkpoint (missing 'model'): %s" % path)
@@ -1121,6 +1138,10 @@ def train(cfg: TrainConfig):
     final_val = None
     try:
         for step in range(start_step + 1, int(cfg.steps) + 1):
+            _lr = lr_at(step, cfg.lr, getattr(cfg, "lr_warmup_steps", 0), cfg.steps,
+                        getattr(cfg, "lr_min_frac", 1.0))
+            for _pg in opt.param_groups:
+                _pg["lr"] = _lr
             opt.zero_grad(set_to_none=True)
             phase = "ordinary" if step <= boundary else "generated"
             if cfg.force_branch and cfg.smoke and phase == "generated":
@@ -1187,7 +1208,7 @@ def train(cfg: TrainConfig):
                 gpu_mem = 0.0
                 if dev.type == "cuda":
                     gpu_mem = torch.cuda.max_memory_allocated() / 1e6
-                writers.log([step, "%.6f" % loss_avg, "%.6g" % cfg.lr, "%.4f" % s_per_step,
+                writers.log([step, "%.6f" % loss_avg, "%.6g" % _lr, "%.4f" % s_per_step,
                              "%.3f" % float(grad_norm), "%.1f" % gpu_mem, "%.6f" % loss_ema,
                              phase, last_branch, last_seq_len, "%.5f" % last_sigma_h,
                              last_gen_k or ""])
@@ -1347,6 +1368,10 @@ def main(argv=None):
     ap.add_argument("--micro-batch", type=int, default=None)
     ap.add_argument("--grad-accum", type=int, default=None)
     ap.add_argument("--lr", type=float, default=None)
+    ap.add_argument("--lr-warmup-steps", type=int, default=0,
+                    help="linear warmup from ~0 to --lr over this many steps (0 disables)")
+    ap.add_argument("--lr-min-frac", type=float, default=1.0,
+                    help="cosine floor as a fraction of --lr (1.0 disables the schedule)")
     ap.add_argument("--phase-frac", type=float, default=None,
                     help="fraction of steps on the ordinary phase (default 0.8); the boundary is "
                          "round(phase_frac * steps)")
