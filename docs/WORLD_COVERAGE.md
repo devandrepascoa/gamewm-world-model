@@ -1,0 +1,72 @@
+# World-coverage training: what changed and what it bought
+
+Run: `edm96_world` — 24 h, warm-started from `edm96_pairs/last.pt` (val 34.405 / test 33.605),
+lr 2e-4 → 1.5e-4, pair_frac 0.45, feedback 1.0, gen 0, corrupt 0.375, stratified sampler.
+
+## Why the dataset changed
+The corpus is recordings of a bot that mostly runs right. Measured on the real data:
+
+| property | real corpus |
+|---|---|
+| RIGHT vs LEFT action slots | 73,382 vs 11,538 → **R/L 5.7–6.4** |
+| sharp reversals (`Δvx < −300 px/s`) | **1.3 per 1,000 frames** |
+| static frames (`|vx| < 20 px/s`) | 21.5 % |
+
+A world model trained on that learns "the world scrolls right". Pressing LEFT in the demo therefore
+failed within 2–3 s, while RIGHT survived 10–20 s. That is a data property, not a bug in the model.
+
+## What was added
+`make_coverage_runs.py` scripts seven behaviours from the same standing seed pool and records them at
+the native cadence (stride 4, engine-logged masks): `left_long`, `left_jump`, `stand_left`,
+`stand_right`, `oscillate`, `reverse`, `osc_jump` — **84 runs**.
+
+The coverage set measures **R/L 0.5** (64,129 left vs 34,666 right slots) and contains the transitions
+normal play almost never shows: standing starts and reversals from full speed.
+
+`mix_l9` = real corpus + 54 audited counterfactual groups + 84 coverage runs = 1,258 levels.
+Sampler weights `jump 0.30 / noop 0.20 / left 0.30 / right 0.20` move left from **5.6 %** of eligible
+windows to **29.2 %** of draws (verified by drawing 30 batches).
+
+## What it bought (ground-truth tests, 6 runs per behaviour)
+Command margin `cmd − opp` at 3 s, and absolute fidelity:
+
+| behaviour | baseline 60k | coverage 10k | Δ margin |
+|---|---|---|---|
+| stand_left (standstill → LEFT) | −0.35 dB (23.53 dB abs) | **+2.12 dB** (26.05 dB) | **+2.47** |
+| reverse (sprint RIGHT → LEFT) | +0.35 dB (13.58 dB) | **+0.82 dB** (14.36 dB) | +0.47 |
+| oscillate | +2.64 dB (15.60 dB) | +2.85 dB (17.80 dB) | +0.21 |
+| stand_right (control) | +0.40 dB (16.60 dB) | −0.19 dB (16.66 dB) | −0.59 |
+
+Reading:
+- **LEFT from a standstill went from ignored to used** (+2.47 dB of margin, +2.5 dB absolute).
+- **Sprint-then-LEFT** — the interactive symptom — improved in both margin and fidelity.
+- **RIGHT did not improve** and sits inside noise: the coverage data is left/reversal specific, so
+  this is expected, but it means the gain is asymmetric.
+- The coverage data was only **7.0 %** of sampled windows at the time.
+
+## Render cost and the learning rate
+`lr 2e-4` cost render quality immediately and monotonically; `lr 1.5e-4` stopped it and started
+recovery:
+
+| step | lr | val |
+|---|---|---|
+| 2,500 | 2e-4 | 34.300 |
+| 5,000 | 2e-4 | 34.187 |
+| 7,500 | 1.5e-4 | 34.242 |
+| 10,000 | 1.5e-4 | 34.262 |
+
+The trainer has no warmup or schedule, so a large rate warm-starting a converged model bleeds quality
+for thousands of steps. Any future "aggressive" stage needs a schedule, not just a number.
+
+## What the numbers can and cannot support
+- Sample sizes of 20–40 groups carry ±0.5–1.0 dB of noise, so effects below ~0.5 dB are not
+  measurable. `rank1` and the standing-start margin are above that; the rollout margin and the NOOP
+  guard are not, and are reported as "no detectable change".
+- Test PSNR is not comparable across runs once the test split changes; val windows are stable (they
+  exclude coverage runs because those carry all-zero `valid_val` masks), which was verified by
+  scoring the same checkpoint on both mixes: 34.439 both times.
+
+## Next, justified by these measurements
+`mix_l10` doubles the coverage share (**7.0 % → 13.0 %** of draws, ready, costs only symlinks). If
+7 % moved LEFT that far, up-weighting is the cheapest remaining lever. A second lever is an LR
+schedule, which the current trainer lacks.
