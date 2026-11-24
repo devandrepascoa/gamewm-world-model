@@ -422,29 +422,38 @@ class Native96:
         if not base_idx:
             raise RuntimeError("no non-paired runs available for base sampling")
         length = CONTEXT + int(seq_targets)
+        # strata labels live on the FULL cached pool, so pick from the intersection of
+        # "non-paired" and each stratum here rather than handing a filtered pool to the helper
+        run_ids_all, starts_all = self._pool(length, self._valid_dir(None))
+        is_base = np.isin(run_ids_all, np.asarray(base_idx, dtype=run_ids_all.dtype))
         if strata_weights is not None:
-            # stratified draw restricted to non-paired runs
-            run_ids, starts = self._pool(length, self._valid_dir(None))
-            keep = np.isin(run_ids, np.asarray(base_idx, dtype=run_ids.dtype))
-            run_ids, starts = run_ids[keep], starts[keep]
-            if len(starts):
-                picks_idx = self._stratified_picks(run_ids, starts, length, int(batch), rng,
-                                                   strata_weights, self._valid_dir(None))
-                picks = run_ids[picks_idx]
-            else:
-                picks = rng.integers(0, len(base_idx), size=int(batch))
+            labels = self._strata_for_pool(self._valid_dir(None), length, run_ids_all, starts_all)
+            w = np.clip(np.asarray(strata_weights, dtype=np.float64).reshape(-1), 0.0, None)
+            w = w / w.sum()
+            counts = rng.multinomial(int(batch), w)
+            chosen = []
+            for k, c in enumerate(counts):
+                if c <= 0:
+                    continue
+                idx = np.flatnonzero((labels == k) & is_base)
+                if len(idx) == 0:
+                    idx = np.flatnonzero(is_base)
+                if len(idx) == 0:
+                    raise RuntimeError("no base windows available")
+                chosen.append(rng.choice(idx, size=int(c), replace=True))
+            picks = np.concatenate(chosen) if chosen else np.flatnonzero(is_base)[:batch]
+            rng.shuffle(picks)
+            run_picks = [int(run_ids_all[int(p)]) for p in picks]
+            start_picks = [int(starts_all[int(p)]) for p in picks]
         else:
-            picks = rng.integers(0, len(base_idx), size=int(batch))
+            pos = np.flatnonzero(is_base)
+            chosen = rng.choice(pos, size=int(batch), replace=True)
+            run_picks = [int(run_ids_all[int(p)]) for p in chosen]
+            start_picks = [int(starts_all[int(p)]) for p in chosen]
+
         rows, acts, rids, sts = [], [], [], []
-        for p in picks:
-            r = int(base_idx[int(p)])
-            n = len(self._actions[self.names[r]])
-            for _ in range(20):
-                st = int(rng.integers(1, max(2, n - length)))
-                if self.is_eligible(r, st, length):
-                    break
-            else:
-                st = 1
+        for r, st in zip(run_picks, start_picks):
+            r = int(r)
             frames, slots = self._clip_arrays(r, st, length)
             rows.append(frames)
             acts.append(slots)
