@@ -61,6 +61,7 @@ def main(argv=None):
     print("checkpoint loaded (step %s), %d groups, K=%d" % (ckpt.get("step"), len(groups), args.steps))
 
     diag, off, rank1, rows = [], [], [], []
+    mat = {gb: {tb: [] for tb in BRANCHES} for gb in BRANCHES}
     for g in groups:
         seed = g["seed"]
         first = int(g["first_affected_frame"])
@@ -90,8 +91,12 @@ def main(argv=None):
                 obs = obs0.to(dev).clone()
                 seq = []
                 for k in range(args.steps):
-                    aid = int(acts[br][start + k - 1]) if start + k - 1 >= 0 else 0
-                    slots = torch.full((1, 5), aid, dtype=torch.long, device=dev)
+                    # training convention: slot i is the action that produced frame start+i, i.e.
+                    # act[start-1+i]; the four context slots must carry the REAL past actions, only
+                    # the fifth is the commanded one
+                    aids = [int(acts[br][start - 1 + j]) if start - 1 + j >= 0 else 0 for j in range(4)]
+                    aids.append(int(acts[br][start + 3 + k]))
+                    slots = torch.tensor([aids], dtype=torch.long, device=dev)
                     nxt = edm96.sample_next_frame(model, sampler, obs, slots,
                                                   noise_seed=9100 + k)
                     seq.append(edm96.to_uint8(nxt[0].float().cpu()).permute(1, 2, 0).numpy())
@@ -109,6 +114,8 @@ def main(argv=None):
             for tb in BRANCHES:
                 scores[tb] = row[i][2]
                 i += 1
+            for tb, v in scores.items():
+                mat[gb][tb].append(v)
             rows.append(scores)
             diag.append(scores[gb])
             off.extend(v for k, v in scores.items() if k != gb)
@@ -121,6 +128,24 @@ def main(argv=None):
     print("rollout PSNR  diagonal %.2f dB   off-diagonal %.2f dB" % (d, o))
     print("cf_rollout_margin %+.2f dB   rank1 %.2f   n_windows %d"
           % (d - o, float(np.mean(rank1)), len(diag)))
+    print("\nmean PSNR by (rollout action -> real branch):")
+    print("            " + "".join("%8s" % tb for tb in BRANCHES))
+    for gb in BRANCHES:
+        print("%-10s  " % gb + "".join("%8.2f" % np.mean(mat[gb][tb]) for tb in BRANCHES))
+    # discrimination among the three MOTION branches only: does the generated motion branch match
+    # its own continuation better than the other motion branches? NOOP is excluded because it
+    # scores well against everything when the world barely moves.
+    motion = ("left", "right", "jump")
+    hits, tot, d2, o2 = 0, 0, [], []
+    for gb in motion:
+        sc = {tb: np.mean(mat[gb][tb]) for tb in motion}
+        best = max(sc, key=sc.get)
+        hits += int(best == gb)
+        tot += 1
+        d2.append(sc[gb])
+        o2.extend(v for k, v in sc.items() if k != gb)
+    print("\nmotion-only (NOOP excluded): diag %.2f  off %.2f  margin %+.2f dB  rank1 %.2f (%d/%d)"
+          % (np.mean(d2), np.mean(o2), np.mean(d2) - np.mean(o2), hits / max(tot, 1), hits, tot))
     return 0
 
 
