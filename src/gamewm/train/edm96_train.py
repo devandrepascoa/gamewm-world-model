@@ -443,7 +443,8 @@ def generated_micro_batch(train_ds, cfg, sampler, model, rng, gen_rng, dev, k=No
         k = int(gen_rng.integers(int(cfg.gen_k_min), int(cfg.gen_k_max) + 1))
     length = 4 + k + 1                       # 4 context + k generated + 1 GT target
     b = int(cfg.gen_micro_batch)
-    clip = train_ds.sample_clip(b, rng, length=length, strata_weights=_strata(cfg))
+    clip = train_ds.sample_clip(b, rng, length=length, strata_weights=_strata(cfg),
+                                mirror_prob=float(getattr(cfg, "mirror_prob", 0.0)))
     frames = to_tensor(clip.frames, dev)     # (B,L,3,H,W)
     acts = to_tensor(clip.act, dev)          # (B,L) slots a[s-1 .. s+L-2]
     ctx = frames[:, :4]

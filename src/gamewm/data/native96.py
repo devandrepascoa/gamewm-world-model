@@ -512,7 +512,7 @@ class Native96:
             run_ids=np.asarray(rids, dtype=np.int64),
         )
 
-    def sample_clip(self, batch, rng, length=6, val=None, strata_weights=None):
+    def sample_clip(self, batch, rng, length=6, val=None, strata_weights=None, mirror_prob=0.0):
         """Sample ``batch`` eligible aligned ``length``-frame clips. See :class:`NativeClip`."""
         length = int(length)
         run_ids, starts = self._pool(length, self._valid_dir(val))
@@ -536,6 +536,15 @@ class Native96:
             frames, slots = self._clip_arrays(r, s, length)
             out[i] = frames
             act[i] = slots
+        if mirror_prob and mirror_prob > 0.0 and not val:
+            # Mirroring lives here so ordinary, feedback and generated-history batches are all
+            # consistent; doing it in sample() alone left the generated phase unmirrored.
+            pick = rng.random(int(batch)) < float(mirror_prob)
+            if pick.any():
+                out = out.copy()
+                out[pick] = out[pick][:, :, :, ::-1, :]
+                act = act.copy()
+                act[pick] = self._mirror_actions(act[pick])
         return NativeClip(out, act, ok, starts[picks].astype(np.int64),
                           run_ids[picks].astype(np.int64))
 
@@ -559,21 +568,10 @@ class Native96:
             raise ValueError("seq_targets must be 1 or 2 (use sample_clip for 6/7-frame clips)")
         length = CONTEXT + seq_targets
         clip = self.sample_clip(batch, rng, length=length, val=val,
-                                strata_weights=strata_weights)
+                                strata_weights=strata_weights, mirror_prob=mirror_prob)
         frames = clip.frames.reshape(int(batch), length, CHANNELS, HEIGHT, WIDTH)
-        act = clip.act
-        if mirror_prob and mirror_prob > 0.0:
-            # Mirroring a window horizontally and swapping LEFT/RIGHT turns a rightward segment into a
-            # statistically identical leftward one. This is the only way to obtain leftward camera
-            # motion at full quality: the game pans left at ~0.25-0.8 px/frame against ~1.2-1.5 right,
-            # and the corpus is R/L 4-6, so the real leftward examples are both rare and weak.
-            pick = rng.random(int(batch)) < float(mirror_prob)
-            if pick.any():
-                frames = frames.copy()
-                frames[pick] = frames[pick][:, :, :, ::-1, :]
-                act = act.copy()
-                act[pick] = self._mirror_actions(act[pick])
         frames = np.ascontiguousarray(frames)
+        act = clip.act
         return NativeWindow(
             obs=np.ascontiguousarray(frames[:, :CONTEXT]),
             targets=np.ascontiguousarray(frames[:, CONTEXT:]),
