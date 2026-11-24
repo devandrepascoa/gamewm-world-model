@@ -142,3 +142,56 @@ chat only** (never committed). Compact pilot bundle `gamewm_mac_bundle.tar` (~10
 - evals: `reports/` (quality JSON/MD, engine bank, rollout drift)
 - engine banks: `data/engine_bank/l1_branch_bank.npz` (legacy), `*_v10*.npz` (diverse)
 - audit: `bank_audit` script + `reports/` bank stats
+
+---
+
+# Current state (2026-11-24, native 96×64 EDM pipeline)
+
+The sections above describe the earlier 48×36 DiT pipeline. Everything below is the current one.
+
+## Pipeline
+- **Model**: 5.72 M-parameter EDM U-Net, native **96×64 @ 16 Hz**, 4-frame history, 5 action slots
+  (12-id space), residual AdaGroupNorm conditioning.
+- **Capture**: vendored SuperTux with `botbridge` writes one frame every **4 engine ticks** and logs
+  `<engine_frame> <applied_mask>` per frame, so the action that produced each frame is observed, not
+  inferred. This removed an entire class of clock/lag bugs.
+- **Data**: real corpus (1,009 runs) + **54 audited counterfactual groups** (`pairs_v13`: four
+  branches per group, masks verified 216/216 windows) + **84 coverage runs** (`cov_v1`) + an exact
+  mirror of them (`cov_mirror`, frames flipped and LEFT/RIGHT ids swapped).
+- **Mixes** (each a separate versioned root, never rebuilt in place): `mix_l9` (live), `mix_l13`
+  (coverage + mirror, 13.8 % of sampled windows).
+
+## Live run `edm96_world`
+24 h budget, warm-started from `edm96_pairs/last.pt` (val 34.405 / test 33.605), `mix_l9`,
+`lr 1.5e-4` (cut from 2e-4 after it measurably bled render), `pair_frac 0.45`, feedback 1.0, gen 0,
+history corruption 0.375, stratified sampler `0.30/0.20/0.30/0.20`.
+Log `/tmp/edm96_world.log`, watchdog + supervisor running, checkpoints every 10k.
+
+## Measured outcome at step 20–25k
+| criterion | baseline | now | verdict |
+|---|---|---|---|
+| rollout margin, NOOP excluded, n=54 | +3.01 dB | +3.00 … +2.86 dB | no gain |
+| `rank1` among motion branches | 1.00 | 1.00 | unchanged |
+| NOOP self-PSNR (static guard) | 40.87 dB | 41.92 dB | inside guard, rising |
+| val | 34.405 | 34.350 | −0.055 dB, recovering |
+| **LEFT from a standstill, held-out** | **+0.90 dB** | **+0.65 dB** | **no gain (retracted claim)** |
+
+## Claims retracted this session (all recorded in `docs/WORLD_COVERAGE.md`)
+1. A "+2.84 dB dose-response" for pairing — measured with a two-sample metric, gone at n=16.
+2. "Coverage fixes LEFT from a standstill (+1.5…+2.1 dB)" — measured on training runs; on 16 held-out
+   runs the margin is +0.65 vs the baseline's +0.90.
+3. "Coverage data is 57 % static" — mean pixel difference is a bad static proxy in low-texture snow;
+   coverage pans at 1.5–2 px/frame, comparable to real play.
+
+## Findings that survived scrutiny
+- The engine's camera pans **~1.5 px/frame rightward and ~0.8 leftward** (phase correlation), so
+  leftward camera motion barely exists in play. That, not a model defect, is why LEFT "walks off
+  screen" in the demo.
+- Sprint-reversal conditioning was **already strong** at baseline (+5.69 dB) and coverage reversal
+  data **diluted** it (+2.26), so reversal data is excluded from the next run.
+- Render cost of the coverage mix is **≈0.11 dB**, stable across 8- and 32-window protocols.
+
+## Next
+`scripts/launch_mirror.sh`: `mix_l13` (mirrored coverage, the one untested lever with a measured
+mechanism) + `--lr-warmup-steps 500 --lr-min-frac 0.1`. Judge it on the **held-out** set
+`data/holdout_cov` (16 runs never trained on), not on coverage runs that are in the mix.
