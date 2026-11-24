@@ -121,9 +121,15 @@ def main():
             env["SUPERTUX_SKIP_INTRO"] = "1"
             if args.turbo_hz:
                 env["SUPERTUX_TURBO_HZ"] = str(args.turbo_hz)
-            cap_every = int(os.environ.get("SUPERTUX_CAPTURE_EVERY", "4") or 4)
+            # land on the dataset's 16 Hz: the engine drives SUPERTUX_TURBO_HZ ticks per second,
+            # so capture every (turbo/16)-th logical tick
+            _tz = int(getattr(args, "turbo_hz", 0) or 0)
+            cap_every = int(os.environ.get("SUPERTUX_CAPTURE_EVERY", "0") or 0)
+            if cap_every <= 0:
+                cap_every = max(1, int(round(_tz / 16.0))) if _tz > 0 else 45
             if args.frames_npy:
                 env["SUPERTUX_CAPTURE_EVERY"] = str(cap_every)
+                env["SUPERTUX_CAPTURE_TICKS"] = str(logdir / "capture_ticks.txt")
                 (logdir / "capture_meta.json").write_text(
                     '{"capture_every_ticks": %d, "width": %d, "height": %d}\n'
                     % (cap_every, int(args.width), int(args.height)))

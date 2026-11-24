@@ -61,6 +61,13 @@ def load_run(d: Path):
     times = np.load(ft)
     if not (d / "actions.csv").is_file():
         return None                     # capture still in flight
+    ticks = None
+    tick_file = d / "capture_ticks.txt"
+    if tick_file.is_file():
+        try:
+            ticks = np.asarray([int(v) for v in tick_file.read_text().split()], dtype=np.int64)
+        except ValueError:
+            ticks = None
     every = 1
     meta = d / "capture_meta.json"
     if meta.is_file():
@@ -88,7 +95,9 @@ def load_run(d: Path):
     # the engine captures every Nth tick; if the two streams disagree the bundle is truncated
     if every > 1 and abs(len(rows) - len(fr) * every) > 2 * every:
         return None
-    return fr, np.asarray(times, dtype=np.float64), rows, int(every)
+    if ticks is not None and len(ticks) != len(fr):
+        ticks = None                    # truncated tick log: fall back to timestamps
+    return fr, np.asarray(times, dtype=np.float64), rows, int(every), ticks
 
 
 def nearest(a, v):
@@ -122,7 +131,7 @@ def build_group(seed, paths, prefix_ticks):
         idx = np.flatnonzero(d > tol)
         if len(idx):
             pix_idx[br] = int(idx[0])
-        fr, times, rows, every = runs[br]
+        fr, times, rows, every, ticks = runs[br]
         x0, y0 = rows[0, 2], rows[0, 3]
         # horizontal movement only: Tux spawns slightly above the ground and falls, so |dy| > 2
         # fires at frame 0 and would anchor the "intervention" on the spawn drop
@@ -174,7 +183,7 @@ def build_group(seed, paths, prefix_ticks):
     # of perfectly good counterfactual data before it.
     horizon = {}
     for br in BRANCHES:
-        fr, times, rows, every = runs[br]
+        fr, times, rows, every, ticks = runs[br]
         horizon[br] = max(0, len(fr) - ref_i)
     h = min(horizon.values())
     if h < MIN_HORIZON:
@@ -188,7 +197,7 @@ def build_group(seed, paths, prefix_ticks):
              "horizon": int(h), "ctx_diffs": {k: round(v, 3) for k, v in diffs.items()}}
     outs = {}
     for br in BRANCHES:
-        fr, times, rows, every = runs[br]
+        fr, times, rows, every, ticks = runs[br]
         # every branch is stored from the SAME start so the four arrays are frame-aligned
         i0 = ref_i
         lo = ref_i - CONTEXT - 1
