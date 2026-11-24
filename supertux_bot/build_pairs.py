@@ -85,11 +85,10 @@ def load_run(d: Path):
     rows = np.asarray(rows, dtype=np.float64) if rows else np.zeros((0, 8))
     if len(times) != len(fr) or not np.all(np.diff(times) > 0):
         return None                     # truncated / non-monotonic capture
-    # the engine captures every Nth tick; if the two streams disagree by more than a couple of
-    # ticks the bundle is truncated or from a different capture, so refuse it
+    # the engine captures every Nth tick; if the two streams disagree the bundle is truncated
     if every > 1 and abs(len(rows) - len(fr) * every) > 2 * every:
         return None
-    return fr, np.asarray(times, dtype=np.float64), rows
+    return fr, np.asarray(times, dtype=np.float64), rows, int(every)
 
 
 def nearest(a, v):
@@ -123,7 +122,7 @@ def build_group(seed, paths, prefix_ticks):
         idx = np.flatnonzero(d > tol)
         if len(idx):
             pix_idx[br] = int(idx[0])
-        fr, times, rows = runs[br]
+        fr, times, rows, every = runs[br]
         x0, y0 = rows[0, 2], rows[0, 3]
         # horizontal movement only: Tux spawns slightly above the ground and falls, so |dy| > 2
         # fires at frame 0 and would anchor the "intervention" on the spawn drop
@@ -175,7 +174,7 @@ def build_group(seed, paths, prefix_ticks):
     # of perfectly good counterfactual data before it.
     horizon = {}
     for br in BRANCHES:
-        fr, times, rows = runs[br]
+        fr, times, rows, every = runs[br]
         horizon[br] = max(0, len(fr) - ref_i)
     h = min(horizon.values())
     if h < MIN_HORIZON:
@@ -189,7 +188,7 @@ def build_group(seed, paths, prefix_ticks):
              "horizon": int(h), "ctx_diffs": {k: round(v, 3) for k, v in diffs.items()}}
     outs = {}
     for br in BRANCHES:
-        fr, times, rows = runs[br]
+        fr, times, rows, every = runs[br]
         # every branch is stored from the SAME start so the four arrays are frame-aligned
         i0 = ref_i
         lo = ref_i - CONTEXT - 1
@@ -198,18 +197,19 @@ def build_group(seed, paths, prefix_ticks):
         # actions: the interval producing frame k+1 is the action applied at that tick
         t_lo = times[lo]
         t_hi = times[hi - 1] if hi - 1 < len(times) else times[-1] + 1
-        m = rows[(rows[:, 7] >= t_lo) & (rows[:, 7] <= t_hi)]
-        if len(m) < (hi - lo):
+        # exact join: with engine-strided capture, stored frame j is the tick (j+1)*every from the
+        # first recorded tick, so no timestamp interpolation is involved
+        f0 = int(rows[0, 0]) if len(rows) else 1
+        if len(rows) < (hi - lo) * every - 2:
             return None, "not enough action rows (%s)" % br
-        # resample actions to the frame grid of this slice
         act, st = [], []
         for k in range(hi - lo):
-            tk = times[lo + k]
-            j = nearest(m[:, 7], tk)
-            mask = int(m[j, 1])
+            r = (lo + k + 1) * every - f0
+            j = min(max(r, 0), len(rows) - 1)
+            mask = int(rows[j, 1])
             d_ = 1 if mask & 1 else (2 if mask & 2 else 0)
             act.append(d_ * 4 + (1 if mask & 4 else 0) * 2 + (1 if mask & 8 else 0))
-            st.append(m[j, 2:7])
+            st.append(rows[j, 2:7])
         outs[br] = (frames.astype(np.uint8), np.asarray(act, np.int64),
                     np.asarray(st, np.float32))
     return (group, outs), None

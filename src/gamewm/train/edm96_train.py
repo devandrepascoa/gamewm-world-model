@@ -155,7 +155,7 @@ def _dataset_content_sha256(data_root) -> str:
     same-shape shard or mask replacement invalidates a resume. Cached per process on the manifest
     stat so checkpoint writes do not re-read ~18 GB.
     """
-    root = Path(str(data_root)) / "data" / "supertux_l1_96_16"
+    root = Path(str(data_root or os.environ.get("GAMEWM_ROOT", ""))) / "data" / "supertux_l1_96_16"
     man = root / "manifest.json"
     try:
         st = man.stat()
@@ -180,6 +180,16 @@ def _dataset_content_sha256(data_root) -> str:
     return fp
 
 
+def _pairs_sha256(data_root) -> str:
+    """Hash of the counterfactual group metadata; a changed pairs set must invalidate a resume."""
+    root = Path(str(data_root or os.environ.get("GAMEWM_ROOT", ""))) / "data" / "supertux_l1_96_16"
+    p = root / "groups.json"
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
 def _manifest_sha256(data_root) -> str:
     """sha256 of the frozen dataset manifest, bound into every checkpoint config."""
     p = Path(str(data_root)) / "data" / "supertux_l1_96_16" / "manifest.json"
@@ -202,7 +212,8 @@ def _resume_config_diff(want: dict, got: dict):
     wtrain, gtrain = want.get("train", {}), got.get("train", {})
     for k in ("steps", "phase_boundary", "batch_size", "micro_batch", "grad_accum",
               "lr", "weight_decay", "clip", "ema", "gen_frac", "gen_micro_batch",
-              "gen_grad_accum", "gen_k_min", "gen_k_max", "feedback_frac"):
+              "gen_grad_accum", "gen_k_min", "gen_k_max", "feedback_frac",
+              "pair_frac", "strata_weights", "history_corrupt_prob"):
         if wtrain.get(k) != gtrain.get(k):
             diff.append("train." + k)
     return diff
@@ -219,6 +230,7 @@ def config_doc(cfg: TrainConfig) -> dict:
             "dataset": "supertux_l1_96_16",
             "manifest_sha256": _manifest_sha256(data_root),
             "content_sha256": _dataset_content_sha256(data_root),
+            "pairs_sha256": _pairs_sha256(data_root),
             "context": edm96.SLOTS - 1,
             "target": 1,
             "fps": 16,
