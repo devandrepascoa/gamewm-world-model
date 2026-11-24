@@ -1,0 +1,48 @@
+# Handover — world-coverage stage (2026-11-24, ~21:00)
+
+Written so a fresh session can pick this up without re-deriving anything. Everything here is backed by
+a measurement recorded in `docs/WORLD_COVERAGE.md` or `docs/STATUS.md`.
+
+## What is running
+`edm96_world`: 24 h budget, 150,000 steps, from `edm96_pairs/last.pt`, on `data/mix_l9`, `lr 1.5e-4`,
+`pair_frac 0.45`, feedback 1.0, gen 0, corruption 0.375, stratified `0.30/0.20/0.30/0.20`.
+Checkpoints every 10k in `data/ckpt/edm96_world/`; log `/tmp/edm96_world.log`.
+Protection: `/tmp/edm96_world_watchdog.sh` (5-min, resume-only) and `/tmp/world_supervisor.sh`
+(relaunches the watchdog). The resume path has been tested by actually running it.
+
+## How to check it in one command
+    ssh laptop 'tail -1 .../edm96_world/log.csv; tail -1 /tmp/edm96_world_watch.log; nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader'
+
+## Result so far (30k checkpoint, largest samples available)
+| metric | baseline 60k | 30k | verdict |
+|---|---|---|---|
+| rollout margin, NOOP excluded, n=54 | +3.01 dB | +2.96 dB | unchanged |
+| rank1 among motion branches | 1.00 | 1.00 | unchanged |
+| NOOP self-PSNR (static prior) | 40.87 dB | 40.88 dB | unchanged |
+| val (8-window protocol) | 34.405 | 34.296 | −0.11 dB, inside tolerance |
+| LEFT from a standstill, **held-out** | +0.90 dB | +0.90 dB | unchanged |
+
+**The coverage mix is a null result.** Doubling leftward sampling to 29 % of draws moved nothing.
+
+## Why (measured, not hypothesised)
+Camera pan, by phase correlation: `stand_right` **1.24** px/frame, `stand_left` **0.25**,
+`left_long` **0.12**. 65 % of `cov_v1` is below 0.6 px/frame. In real play it is 1.5 (right) vs 0.8
+(left). Leftward windows carry 4–5x less motion, so more of them is more of the same weak signal.
+
+## The one untested fix
+`data/mix_l15` = real + pairs + **mirrored** copies of only the pan ≥ 0.5 coverage runs (30 of 84, mean
+pan 1.21), weighted x3 → 11 % of draws are leftward at ~5x the game's own motion.
+Launch with `scripts/launch_mirror2.sh` (smoke-tested, 12 steps, writes to `data/ckpt/edm96_mirror2`).
+**Judge it on `data/holdout_cov`** (16 runs, never in any mix). `stage_report.py` now defaults to it.
+
+## Mistakes already made — do not repeat
+1. Evaluating on runs that are in the training mix (produced a retracted +1.5…+3.02 dB claim).
+2. Reporting a metric from n=2 or n=40 as if it were precise (produced a retracted +2.84 dB claim and a
+   false "static data" alarm). At n=40 the noise is ±0.3–0.5 dB; use n=54 for the rollout matrix.
+3. Mean pixel difference is not a motion measure in a low-texture scene — use `mean_pan()`.
+
+## Useful commands
+    python supertux_bot/stage_report.py --ckpt <ckpt> --run edm96_world
+    python supertux_bot/cf_rollout_eval.py --pairs data/supertux_l1_96_pairs_v13 --ckpt <ckpt> --groups 54 --steps 8
+    python supertux_bot/cf_stand_eval.py --data data/holdout_cov --ckpt <ckpt> --steps 48 --limit 10
+    python supertux_bot/psnr_probe.py --data data/mix_l9 --ckpt <ckpt> --batch 32
