@@ -39,10 +39,18 @@ Two corrections the 40k checkpoint forced:
 1. **There is no render cost.** The −0.11 dB seen at 30k on both protocols was the tail of the lr 2e-4
    excursion, not a property of the coverage data. At 40k the model is **better** than the checkpoint it
    started from on both val (+0.051) and test (+0.091).
-2. **The motion gain is transient.** RIGHT separation halved between 30k and 40k (−0.78 → −0.44, two
-   seeds each) on the same data and instrument. Coverage data at 8.8 % of draws buys the motion
-   conditioning briefly and then the corpus's own distribution drifts the model back toward its
-   barely-moving prior.
+2. **The motion gain is transient - and the decay is specifically in the LEFT branch.** Separation on
+   `stand_right` halved between 30k and 40k (−0.78 → −0.44, two seeds each). Decomposing it:
+
+   | rollout | 30k | 40k |
+   |---|---|---|
+   | commanded RIGHT | −0.53 | −0.52 (stable) |
+   | opposite LEFT | **+0.27** | **−0.07 (decayed to nothing)** |
+
+   So the RIGHT capability did not fade; the LEFT command, issued from a right-facing context, stopped
+   producing leftward camera motion at all. That is the reversal case, and it is the one that decays -
+   consistent with the corpus containing almost no full-quality leftward pan (0.25-0.8 px/frame) to
+   sustain it.
 
 That transience is the strongest argument for the sampler-side mirroring in the next run: it applies to
 every step rather than 8.8 % of draws, so its effect should be sustained, and that is directly testable
