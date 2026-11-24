@@ -18,7 +18,31 @@ import json
 import shutil
 from pathlib import Path
 
+import cv2
 import numpy as np
+
+
+def mean_pan(frames, stride=25):
+    """Mean horizontal scene shift between sampled consecutive frames, in px/frame.
+
+    This is the only motion measure that is not confounded by scene texture: mean pixel difference
+    reads a 1-2 px pan over low-texture snow as "static", which produced a false alarm on an earlier
+    batch. Real play pans about 1.5 px/frame rightward and 0.8 leftward, so a near-zero pan means a
+    capture that parked rather than followed.
+    """
+    n = len(frames)
+    if n < 3:
+        return 0.0
+    out = []
+    for i in range(0, n - 1, max(1, stride)):
+        a = cv2.cvtColor(frames[i], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        b = cv2.cvtColor(frames[i + 1], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        try:
+            (dx, _dy), _resp = cv2.phaseCorrelate(a, b)
+        except cv2.error:
+            continue
+        out.append(abs(float(dx)))
+    return float(np.mean(out)) if out else 0.0
 
 
 def mask_to_id(m: int) -> int:
@@ -97,6 +121,8 @@ def main(argv=None):
     ap.add_argument("--runs", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--test-frac", type=float, default=0.1)
+    ap.add_argument("--min-pan", type=float, default=0.0,
+                    help="skip runs whose mean |camera pan| is below this (px/frame)")
     ap.add_argument("--mirror", action="store_true",
                     help="also emit a horizontally mirrored copy of every run (<name>_m)")
     args = ap.parse_args(argv)
@@ -114,11 +140,16 @@ def main(argv=None):
     dirs = [d for d in sorted(src.iterdir()) if d.is_dir() and d.name != "scripts"]
     levels = {"train": [], "test": []}
     kept = 0
+    pans = []
     for i, d in enumerate(dirs):
         got = load_run(d)
         if got is None:
             continue
         frames, acts, st, valid = got
+        pan = mean_pan(frames)
+        if args.min_pan > 0 and pan < args.min_pan:
+            print("  skip %s: pan %.2f < %.2f px/frame" % (d.name, pan, args.min_pan))
+            continue
         split = "test" if (i % max(1, int(round(1.0 / max(args.test_frac, 1e-6)))) == 0) else "train"
         name = d.name
         np.save(tmp / "shards" / split / (name + ".npy"), frames)
@@ -127,6 +158,7 @@ def main(argv=None):
         np.save(tmp / "valid" / split / (name + ".npy"), valid)
         levels[split].append(name)
         kept += 1
+        pans.append(pan)
         if args.mirror:
             mname = name + "_m"
             mf, ma, ms, mv = mirror_run(frames, acts, st, valid)
@@ -146,6 +178,9 @@ def main(argv=None):
                       "val": 0}}
     (tmp / "manifest.json").write_text(json.dumps(man, indent=1))
     tmp.rename(out)
+    if pans:
+        print("camera pan: mean %.2f  min %.2f  max %.2f px/frame (n=%d)"
+              % (float(np.mean(pans)), float(np.min(pans)), float(np.max(pans)), len(pans)))
     print("coverage dataset: %d runs -> %s (train %d / test %d)"
           % (kept, out, len(levels["train"]), len(levels["test"])))
     return 0
