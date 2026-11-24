@@ -7,9 +7,13 @@
 > |---|---|
 > | render cost of the coverage mix | **−0.11 dB**, inside the 0.20 tolerance; the aggressive-rate dip healed |
 > | action discrimination (`rank1`, motion branches) | **1.00, unchanged** |
-> | rollout margin | **+2.82 dB vs +2.93 baseline** — no gain, statistically indistinguishable |
+> | rollout margin (n=54) | **+2.96 dB vs +3.01 baseline** — no gain, no loss |
 > | LEFT from a standstill, held-out | **+0.90 dB, exactly the baseline** — no gain |
-> | static-bias guard | 41.78 dB vs 42.6 limit — inside |
+> | static prior, NOOP self-PSNR (n=54) | **40.88 vs 40.87 baseline** — unchanged |
+>
+> Measured four ways at the largest samples available, **the coverage mix changed nothing**: not the
+> renderer, not action discrimination, not the static prior, not held-out LEFT. The 20k/30k readings of
+> 2.86/2.82 and 41.92 were sampling noise at n=40; at n=54 they return to baseline.
 > | root cause of the LEFT problem | the game's camera pans left at **0.25–0.8 px/frame** vs **1.2–1.5** right, so leftward training data is intrinsically 4–5× weaker; 65 % of `cov_v1` is below 0.6 px/frame |
 > | the fix implied | mirror rightward runs (`mix_l15`: 11 % of draws at 1.21 px/frame), built and smoke-tested, **not yet trained** |
 >
