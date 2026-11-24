@@ -5,7 +5,7 @@
 >
 > | question | answer (at step 30k of `edm96_world`) |
 > |---|---|
-> | render cost of the coverage mix | **−0.11 dB**, inside the 0.20 tolerance; the aggressive-rate dip healed |
+> | render cost of the coverage mix | **−0.11 dB, and it is the coverage data, not the LR**: val shows −0.109 and the test split measured independently shows −0.113 (32 windows, same protocol). The lr 2e-4 transient healed; this residual cost did not. |
 > | action discrimination (`rank1`, motion branches) | **1.00, unchanged** |
 > | rollout margin (n=54) | **+2.96 dB vs +3.01 baseline** — no gain, no loss |
 > | LEFT from a standstill, held-out | **+0.90 dB, exactly the baseline** — no gain |

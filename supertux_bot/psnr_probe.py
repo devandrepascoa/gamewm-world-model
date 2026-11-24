@@ -55,13 +55,15 @@ def main(argv=None):
     ap.add_argument("--data", required=True)
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--split", default="train", choices=("train", "test"),
+                    help="which split's windows to score (test uses no val holdout)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(argv)
     dev = torch.device(args.device)
 
-    val_ds = Native96("train", "train", root=str(Path(args.data).resolve()))
+    val_ds = Native96(args.split, "train", root=str(Path(args.data).resolve()))
     rng = np.random.default_rng(7919)
-    w = val_ds.sample(args.batch, rng, seq_targets=1, val=True)
+    w = val_ds.sample(args.batch, rng, seq_targets=1, val=(args.split == "train"))
     batch = {"obs": torch.from_numpy(np.ascontiguousarray(w.obs)),
              "targets": torch.from_numpy(np.ascontiguousarray(w.targets)),
              "act": torch.from_numpy(np.ascontiguousarray(w.act))}
@@ -70,9 +72,9 @@ def main(argv=None):
     model = T.FiveSlotDenoiser(edm96.make_denoiser_config()).to(dev)
     model.load_state_dict({k: v.to(dev) for k, v in (ckpt.get("ema") or ckpt["model"]).items()})
     mean, per = score(model, batch, dev)
-    print("%-34s %-28s val_psnr %.3f  (h1..h4 %s)"
+    print("%-34s %-28s %s_psnr %.3f  (h1..h4 %s)"
           % (Path(args.data).name, Path(args.ckpt).parent.name + "/" + Path(args.ckpt).name,
-             mean, " ".join("%.2f" % p for p in per)))
+             args.split, mean, " ".join("%.2f" % p for p in per)))
     return 0
 
 
