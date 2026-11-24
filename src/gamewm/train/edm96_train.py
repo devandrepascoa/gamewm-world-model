@@ -1462,6 +1462,7 @@ def main(argv=None):
            "pair_frac": args.pair_frac,
            "feedback_frac": args.feedback_frac,
            "history_corrupt_prob": args.history_corrupt_prob,
+           "mirror_prob": float(args.mirror_prob),
            "action_probe": (False if args.no_action_probe else None),
            "stratified_sample": (True if args.stratified_sample else None),
            "strata_weights": (tuple(float(x) for x in args.strata_weights.split(","))
