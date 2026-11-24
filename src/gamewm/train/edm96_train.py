@@ -571,9 +571,14 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
             if jmp:
                 return "jump"
             return {1: "left", 2: "right", 0: "noop"}.get(h_dir, "noop")
-        correct, wrong = [], []
+        correct, wrong, n_exact = [], [], 0
         for b in range(gt_u8.shape[0]):
-            want = _branch_of(int(act_ctx[b, -1].item()))
+            aid = int(act_ctx[b, -1].item())
+            # exact-id held-out set: only contexts whose GT action is one of the four canonical
+            # probe branches (no action-button bit), so the mapping is unambiguous
+            if aid not in (0, 2, 4, 8):
+                continue
+            want = _branch_of(aid)
             scores = {}
             for name, seq in frames.items():
                 if name not in ("left", "right", "jump", "noop"):
@@ -582,6 +587,7 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
                 mse = float(np.mean((pred - gt_u8[b].astype(np.float32)) ** 2))
                 scores[name] = 10.0 * np.log10(255.0 ** 2 / max(mse, 1e-6))
             if want in scores:
+                n_exact += 1
                 correct.append(scores[want])
                 others = [v for k, v in scores.items() if k != want]
                 if others:
@@ -590,6 +596,7 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
             out["act_cf_psnr_correct"] = float(np.mean(correct))
             out["act_cf_psnr_best_other"] = float(np.mean(wrong))
             out["act_cf_match"] = float(np.mean(correct) - np.mean(wrong))
+            out["act_cf_n"] = float(n_exact)
     for h, tag in ((min(16, horizon), "1s"), (min(32, horizon), "2s")):
         if h <= 0:
             continue
@@ -1216,9 +1223,10 @@ def train(cfg: TrainConfig):
                     return "" if x is None else "%.3f" % x
                 h = vs["val_h"] + [None] * (4 - len(vs["val_h"]))
                 th = ts["val_h"] + [None] * (4 - len(ts["val_h"]))
+                _n_cf = min(16, int(val_batch["obs"].shape[0]))
                 pr = (probe_action_respect(eval_model, media_sampler,
-                                           val_batch["obs"][:2], val_batch["act"][:2], cfg, dev,
-                                           gt_next=val_batch["targets"][:2, 0])
+                                           val_batch["obs"][:_n_cf], val_batch["act"][:_n_cf],
+                                           cfg, dev, gt_next=val_batch["targets"][:_n_cf, 0])
                       if getattr(cfg, "action_probe", True) else {})
                 if getattr(cfg, "action_probe", True) and dev.type == "cuda":
                     # the probe allocates odd-shaped rollout tensors; release the cached blocks so
