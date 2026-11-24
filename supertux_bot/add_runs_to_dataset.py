@@ -1,0 +1,124 @@
+"""Turn recorded coverage runs into a native96 dataset directory.
+
+Each run directory (frames.npy + actions.csv + capture_ticks.txt with "<frame> <mask>") becomes one
+level with shards/actions/states/valid arrays, so it can be merged into a training mix exactly like
+the real corpus or the paired groups.
+
+Action convention (measured, see _edm96fix/CF_VERDICT.md): the mask logged WITH frame k is the one
+applied while frame k was produced, while the loader assumes slot j produced frame start+j, so the
+stored action array is act[i] = mask[i+1].
+
+    python supertux_bot/add_runs_to_dataset.py --runs runs_cov_v1 --out data/supertux_l1_96_cov_v1
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+
+
+def mask_to_id(m: int) -> int:
+    """Engine mask (LEFT 1, RIGHT 2, JUMP 4, ACT 8) -> 12-id action space."""
+    m = int(m)
+    d = 1 if (m & 1) else (2 if (m & 2) else 0)
+    return d * 4 + (2 if (m & 4) else 0) + (1 if (m & 8) else 0)
+
+
+def load_run(d: Path):
+    fr = d / "frames.npy"
+    tl = d / "capture_ticks.txt"
+    ac = d / "actions.csv"
+    if not (fr.is_file() and tl.is_file() and ac.is_file()):
+        return None
+    frames = np.load(fr)
+    parts = [ln.split() for ln in tl.read_text().splitlines() if ln.strip()]
+    if not parts or len(parts[0]) != 2:
+        return None
+    n = min(len(frames), len(parts))
+    if n < 16:
+        return None
+    frames = frames[:n].astype(np.uint8)
+    masks = np.asarray([int(p[1]) for p in parts[:n]], dtype=np.int64)
+    shifted = np.concatenate([masks[1:], masks[-1:]])
+    acts = np.asarray([mask_to_id(m) for m in shifted], dtype=np.int64)
+
+    times = np.load(d / "frame_times.npy") if (d / "frame_times.npy").is_file() else None
+    if times is not None:
+        times = times[:n]
+    else:
+        times = np.arange(n, dtype=np.float64) / 16.0
+    rows = []
+    with open(ac) as fh:
+        for r in csv.DictReader(fh):
+            try:
+                rows.append((float(r["x"]), float(r["y"]), float(r["vx"]), float(r["vy"]),
+                             float(r["on_ground"]), float(r["t"])))
+            except (KeyError, ValueError):
+                continue
+    rows = np.asarray(rows, dtype=np.float64) if rows else np.zeros((0, 6))
+    if len(rows):
+        st = np.stack([np.interp(times, rows[:, 5], rows[:, c]) for c in range(5)], axis=1)
+    else:
+        st = np.zeros((n, 5), dtype=np.float64)
+    valid = np.ones(n, bool)
+    bad = (st[:, 0] < -100.0) | (st[:, 1] > 2000.0)
+    if bad.any():
+        valid[int(np.argmax(bad)):] = False
+    return frames, acts, st.astype(np.float32), valid
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--runs", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--test-frac", type=float, default=0.1)
+    args = ap.parse_args(argv)
+    src = Path(args.runs).resolve()
+    out = Path(args.out).resolve()
+    if out.exists():
+        raise SystemExit("%s exists; choose a fresh root" % out)
+    tmp = out.with_name(out.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    for sub in ("shards", "actions", "states", "valid"):
+        for split in ("train", "test"):
+            (tmp / sub / split).mkdir(parents=True, exist_ok=True)
+
+    dirs = [d for d in sorted(src.iterdir()) if d.is_dir() and d.name != "scripts"]
+    levels = {"train": [], "test": []}
+    kept = 0
+    for i, d in enumerate(dirs):
+        got = load_run(d)
+        if got is None:
+            continue
+        frames, acts, st, valid = got
+        split = "test" if (i % max(1, int(round(1.0 / max(args.test_frac, 1e-6)))) == 0) else "train"
+        name = d.name
+        np.save(tmp / "shards" / split / (name + ".npy"), frames)
+        np.save(tmp / "actions" / split / (name + ".npy"), acts)
+        np.save(tmp / "states" / split / (name + ".npy"), st)
+        np.save(tmp / "valid" / split / (name + ".npy"), valid)
+        levels[split].append(name)
+        kept += 1
+    if not kept:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise SystemExit("no usable runs in %s" % src)
+    man = {"width": 96, "height": 64, "fps": 16, "capture_every_ticks": 4,
+           "source": "supertux_bot/add_runs_to_dataset.py (%s)" % src.name,
+           "levels": [{"name": n, "split": "train"} for n in levels["train"]]
+                     + [{"name": n, "split": "test"} for n in levels["test"]],
+           "counts": {"train": len(levels["train"]), "test": len(levels["test"]),
+                      "val": 0}}
+    (tmp / "manifest.json").write_text(json.dumps(man, indent=1))
+    tmp.rename(out)
+    print("coverage dataset: %d runs -> %s (train %d / test %d)"
+          % (kept, out, len(levels["train"]), len(levels["test"])))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

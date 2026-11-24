@@ -24,6 +24,8 @@ def main(argv=None):
     ap.add_argument("--out", default="data/mix_l1")
     ap.add_argument("--force", action="store_true",
                     help="allow overwriting an existing dataset root")
+    ap.add_argument("--extra", action="append", default=[],
+                    help="extra native96 dataset roots to symlink in (repeatable)")
     args = ap.parse_args(argv)
 
     real, pairs = Path(args.real).resolve(), Path(args.pairs).resolve()
@@ -64,6 +66,27 @@ def main(argv=None):
             shutil.copy2(src, dst)
             n_pair += 1
 
+    extra_man = []
+    for ex in [Path(e).resolve() for e in args.extra]:
+        if not (ex / "manifest.json").is_file():
+            raise SystemExit("extra dataset missing manifest.json: %s" % ex)
+        n_ex = 0
+        for sub in SUBS:
+            for split in ("train", "test"):
+                src_dir = ex / sub / split
+                if not src_dir.is_dir():
+                    continue
+                (out / sub / split).mkdir(parents=True, exist_ok=True)
+                for src in sorted(src_dir.glob("*.npy")):
+                    dst = out / sub / split / src.name
+                    if dst.exists():
+                        raise SystemExit("collision with %s" % dst.name)
+                    os.symlink(src, dst)
+                    n_ex += 1
+        m = json.loads((ex / "manifest.json").read_text())
+        extra_man.append((ex, m))
+        print("  extra %s -> %d links" % (ex.name, n_ex))
+
     real_man = json.loads((real / "manifest.json").read_text())
     pair_man = json.loads((pairs / "manifest.json").read_text())
     levels = [e for e in real_man.get("levels", [])]
@@ -71,13 +94,19 @@ def main(argv=None):
     for e in pair_man.get("levels", []):
         if e["name"] not in have:
             levels.append(e)
+    for _ex, m in extra_man:
+        for e in m.get("levels", []):
+            if e["name"] not in have:
+                levels.append(e)
+                have.add(e["name"])
     counts = {}
     for e in levels:
         counts[e["split"]] = counts.get(e["split"], 0) + 1
     man = dict(real_man)
     man["levels"] = levels
     man["counts"] = counts
-    man["source"] = "make_mix.py: real (symlink) + counterfactual paired branches"
+    man["source"] = "make_mix.py: real (symlink) + counterfactual pairs + extras"
+    man["stats"]["extra_roots"] = [str(ex) for ex, _m in extra_man]
     man["stats"] = dict(real_man.get("stats", {}))
     man["stats"]["paired_runs"] = len(pair_names)
     (out / "manifest.json").write_text(json.dumps(man, indent=1))
