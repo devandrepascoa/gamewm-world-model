@@ -28,21 +28,32 @@ Sampler weights `jump 0.30 / noop 0.20 / left 0.30 / right 0.20` move left from 
 windows to **29.2 %** of draws (verified by drawing 30 batches).
 
 ## What it bought (ground-truth tests, 6 runs per behaviour)
-Command margin `cmd − opp` at 3 s, and absolute fidelity:
+
+**RETRACTED (2026-11-24, 18:00): the reverse and oscillate rows below are invalid.**
+The reversal detector matched the mask pattern "RIGHT then LEFT" but never checked that the character
+was moving. In the recorded reverse runs the first RIGHT phase lasted only 1.5 s, which is not enough
+to reach speed from a standstill spawn, so the change point landed on a standstill and the test
+silently measured standstarts twice. After requiring `|vx| >= 150 px/s` before the flip, only 1 run
+qualifies and the corrected numbers *reverse* the conclusion (baseline beat coverage on both). Those
+numbers are not used anywhere.
+
+What survives is the **stand_left** result, which uses a different code path (the `stand_*`
+behaviours) and is unaffected:
 
 | behaviour | baseline 60k | coverage 10k | Δ margin |
 |---|---|---|---|
 | stand_left (standstill → LEFT) | −0.35 dB (23.53 dB abs) | **+2.12 dB** (26.05 dB) | **+2.47** |
-| reverse (sprint RIGHT → LEFT) | +0.35 dB (13.58 dB) | **+0.82 dB** (14.36 dB) | +0.47 |
-| oscillate | +2.64 dB (15.60 dB) | +2.85 dB (17.80 dB) | +0.21 |
 | stand_right (control) | +0.40 dB (16.60 dB) | −0.19 dB (16.66 dB) | −0.59 |
 
 Reading:
 - **LEFT from a standstill went from ignored to used** (+2.47 dB of margin, +2.5 dB absolute).
-- **Sprint-then-LEFT** — the interactive symptom — improved in both margin and fidelity.
-- **RIGHT did not improve** and sits inside noise: the coverage data is left/reversal specific, so
-  this is expected, but it means the gain is asymmetric.
+- RIGHT did not improve and sits inside noise: the coverage data is left-specific, so the gain is
+  asymmetric.
 - The coverage data was only **7.0 %** of sampled windows at the time.
+
+Data-side fix: `reverse` and `oscillate` now hold RIGHT for 2.5 s before flipping, and the recapture
+(`cov_v2`) yields **14 of 18** runs with a genuine sprint reversal, against 1 before. That case is in
+`mix_l11` at 3.0 % of draws and has not yet been measured.
 
 ## Render cost and the learning rate
 `lr 2e-4` cost render quality immediately and monotonically; `lr 1.5e-4` stopped it and started
