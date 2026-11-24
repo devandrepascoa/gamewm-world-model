@@ -30,6 +30,20 @@
 set -euo pipefail
 R=/home/andrepascoa/Documents/deepseek-harness/default-workspace/gamewm
 cd "$R"
+# The edm96_world watchdog matches '--steps 150000' and would happily resume THIS run with the OLD
+# configuration. Stop the previous run's protection before starting a new one.
+pkill -f edm96_world_supervisor.sh 2>/dev/null || true
+pkill -f edm96_world_watchdog.sh 2>/dev/null || true
+sleep 2
+if pgrep -f "edm96_world_watchdog.sh" > /dev/null; then
+  echo "ERROR: edm96_world watchdog still running; refusing to launch" >&2
+  exit 1
+fi
+# The old trainer itself must be stopped by the operator; this script only starts the new one.
+if pgrep -f "[e]dm96_train --steps 150000 --lr 1.5e-4" > /dev/null; then
+  echo "ERROR: edm96_world trainer still running; stop it first" >&2
+  exit 1
+fi
 GAMEWM_ROOT=$R/data/mix_l16 PYTHONPATH=/tmp/gw-edm96/src "$R/scripts/detach.sh" /tmp/edm96_rev.log \
   "$R/.venv/bin/python" -m gamewm.train.edm96_train \
   --steps 150000 \
