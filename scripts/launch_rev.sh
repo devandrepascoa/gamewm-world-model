@@ -22,6 +22,9 @@
 #        That is a REVERSAL, and the corpus has 1.3 per 1000 frames, so mix_l16 adds 56 runs of
 #        oscillate/reverse - the only behaviours that both contain reversals and pan meaningfully
 #        (0.65-0.68 px/frame).
+#  * warm start from edm96_pairs/last.pt - the SAME checkpoint the edm96_world run started from, so the
+#    data change and the schedule are the only differences and the comparison isolates them (an earlier
+#    version of this file omitted --init-from entirely and would have trained from random init).
 #  * scheduled rate, because 2e-4 with no schedule cost -0.11 dB in 2.5k steps this stage.
 #  * same pair_frac/strata as the live run so the only changes are the schedule and the horizon.
 set -euo pipefail
@@ -34,5 +37,6 @@ GAMEWM_ROOT=$R/data/mix_l16 PYTHONPATH=/tmp/gw-edm96/src "$R/scripts/detach.sh" 
   --gen-frac 0 --feedback-frac 1.0 --history-corrupt-prob 0.375 \
   --pair-frac 0.45 --stratified-sample --strata-weights 0.30,0.20,0.30,0.20 \
   --mirror-prob 0.5 \
+  --init-from "$R/data/ckpt/edm96_pairs/last.pt" \
   --ckpt-every 10000 --val-every 2500 --media-every 2000 --media-contexts 5 \
   --out "$R/data/ckpt/edm96_rev"

@@ -95,6 +95,9 @@ class TrainConfig:
     #: pans left at ~0.25-0.8 px/frame against ~1.2-1.5 right, so real leftward motion is both rare and
     #: weak; mirroring produces full-quality leftward windows with no extra disk.
     mirror_prob: float = 0.0
+    #: linear warmup steps and cosine floor for the learning-rate schedule (1.0 floor = off)
+    lr_warmup_steps: int = 0
+    lr_min_frac: float = 1.0
     action_probe: bool = True         # counterfactual action probe at each validation
     strata_weights: tuple = (0.25, 0.25, 0.25, 0.25)  # jump_onset, noop, left, right
     feedback_frac: float = 0.25       # ordinary: share of 6-frame feedback windows
@@ -258,6 +261,8 @@ def config_doc(cfg: TrainConfig) -> dict:
             "history_corrupt_prob": float(getattr(cfg, "history_corrupt_prob", 0.5)),
             "stratified_sample": bool(getattr(cfg, "stratified_sample", False)),
             "mirror_prob": float(getattr(cfg, "mirror_prob", 0.0)),
+            "lr_warmup_steps": int(getattr(cfg, "lr_warmup_steps", 0)),
+            "lr_min_frac": float(getattr(cfg, "lr_min_frac", 1.0)),
             "cohorts_sha256": _cohorts_sha256(data_root),
             "context": edm96.SLOTS - 1,
             "target": 1,
@@ -1463,6 +1468,8 @@ def main(argv=None):
            "feedback_frac": args.feedback_frac,
            "history_corrupt_prob": args.history_corrupt_prob,
            "mirror_prob": float(args.mirror_prob),
+           "lr_warmup_steps": int(args.lr_warmup_steps),
+           "lr_min_frac": float(args.lr_min_frac),
            "action_probe": (False if args.no_action_probe else None),
            "stratified_sample": (True if args.stratified_sample else None),
            "strata_weights": (tuple(float(x) for x in args.strata_weights.split(","))
