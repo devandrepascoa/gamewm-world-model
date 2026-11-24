@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "supertux_bot"))
 
 import build_pairs as BP  # noqa: E402
+from test_pairs_tick import _group as _tick_group, MASK  # noqa: E402
 
 W, H = 96, 64
 PREFIX = 2.0          # seconds of shared NOOP prefix
@@ -25,49 +26,18 @@ FPS = 16
 MASK = {"left": 1, "right": 2, "jump": 4, "noop": 0}
 
 
-def _frames(n, seed, moving=False):
-    """Distinct but deterministic frames; a moving branch changes pixels from its intervention on."""
-    rng = np.random.default_rng(seed)
-    base = rng.integers(40, 120, size=(H, W, 3), dtype=np.uint8)
-    out = np.repeat(base[None], n, axis=0)
-    if moving:
-        k0 = int(PREFIX * FPS)
-        out[k0:] = np.clip(out[k0:].astype(np.int16) + 40, 0, 255).astype(np.uint8)
-    return out
-
-
-def _write_branch(d: Path, mask: int, frames: np.ndarray, truncate=0):
-    d.mkdir(parents=True, exist_ok=True)
-    n = len(frames)
-    np.save(d / "frames.npy", frames[: n - truncate] if truncate else frames)
-    t0 = 1000.0
-    times = t0 + np.arange(len(frames)) / FPS
-    np.save(d / "frame_times.npy", times)
-    rows = ["frame,mask,x,y,vx,vy,on_ground,t"]
-    for i in range(len(frames)):
-        applied = 0 if times[i] < t0 + PREFIX - 1.0 / FPS else mask
-        dt = max(0.0, times[i] - t0 - PREFIX)
-        x, y = 4000.0, 577.0
-        if applied == 1:              # LEFT walks left
-            x = 4000.0 - 140.0 * dt
-        elif applied == 2:            # RIGHT walks right
-            x = 4000.0 + 140.0 * dt
-        elif applied == 4:            # JUMP leaves the ground, x unchanged
-            y = 577.0 - 30.0 * min(dt, 0.6) if dt < 0.6 else 577.0
-        rows.append("%d,%d,%.2f,%.2f,0.00,0.00,1,%.6f"
-                    % (i + 1, applied, x, y, times[i]))
-    (d / "actions.csv").write_text("\n".join(rows) + "\n")
-
-
-def _make_group(root: Path, seed_name: str, truncate_branch: str = None):
-    n = int(DUR * FPS)
-    paths = {}
-    for i, br in enumerate(BP.BRANCHES):
-        d = root / ("%s_%s" % (seed_name, br))
-        frames = _frames(n, 10, moving=(br != "noop"))   # same base: same scene
-        trunc = 110 if truncate_branch == br else 0   # leaves < MIN_HORIZON after the intervention
-        _write_branch(d, MASK[br], frames, truncate=trunc)
-        paths[br] = d
+def _make_group(root: Path, seed: str, truncate_branch: str = None):
+    paths = _tick_group(root, seed)
+    if truncate_branch:
+        d = paths[truncate_branch]
+        fr = np.load(d / "frames.npy")
+        keep = max(8, len(fr) - 40)          # leaves too little horizon after the intervention
+        np.save(d / "frames.npy", fr[:keep])
+        np.save(d / "frame_times.npy", np.load(d / "frame_times.npy")[:keep])
+        ticks = (d / "capture_ticks.txt").read_text().split()
+        (d / "capture_ticks.txt").write_text("".join(t + "\n" for t in ticks[:keep]))
+        rows = (d / "actions.csv").read_text().splitlines()
+        (d / "actions.csv").write_text("\n".join(rows[: keep + 1]) + "\n")
     return paths
 
 
@@ -185,7 +155,7 @@ def test_base_pool_excludes_paired_runs(tmp_path, monkeypatch):
     # the base pool needs at least one non-paired run, as it does in the real mix
     real = "runs_l1_real_example"
     n = int(DUR * FPS)
-    for sub, arr in (("shards", _frames(n, 99)),
+    for sub, arr in (("shards", np.zeros((n, 64, 96, 3), np.uint8)),
                      ("actions", np.zeros(n, np.int64)),
                      ("states", np.tile(np.array([[4000.0, 577.0, 0.0, 0.0, 1.0]]), (n, 1))),
                      ("valid", np.ones(n, bool)),

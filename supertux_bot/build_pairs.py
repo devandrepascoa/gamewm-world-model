@@ -116,63 +116,84 @@ def build_group(seed, paths, prefix_ticks):
             return None, "unreadable branch %s" % br
         runs[br] = loaded
 
-    # intervention = the earliest evidence that the branch left the shared prefix, taking the MIN
-    # of two independent signals: the engine telemetry (x/y per applied tick) and the first frame
-    # whose pixels differ from the NOOP branch. Telemetry alone lags the first shifted frame by up
-    # to one tick; pixels alone miss a static-camera move. The minimum is the honest boundary.
+    # Intervention is defined in ENGINE TICKS. Each branch is a separate session whose capture
+    # starts at a different phase, so array indices are not comparable; ticks are. The engine logs
+    # one tick per captured frame (capture_ticks.txt), so frame j is tick ticks[j].
+    def tick_of_frame(data, i):
+        ticks = data[4]
+        return int(ticks[min(max(i, 0), len(ticks) - 1)]) if ticks is not None else None
+
+    def frame_of_tick(data, t):
+        ticks = data[4]
+        if ticks is None:
+            return None
+        idx = np.searchsorted(ticks, t, side="left")
+        return int(min(idx, len(ticks) - 1))
+
     common = min(len(runs[br][0]) for br in BRANCHES)
     base_fr = runs["noop"][0][:common].astype(np.int16)
-    pix_idx, tel_idx = {}, {}
+    move_tick, pix_idx = {}, {}
     for br in BRANCHES:
         if br == "noop":
             continue
-        d = np.abs(runs[br][0][:common].astype(np.int16) - base_fr).mean(axis=(1, 2, 3))
-        tol = 0.25 if br == "jump" else 4.0
-        idx = np.flatnonzero(d > tol)
-        if len(idx):
-            pix_idx[br] = int(idx[0])
         fr, times, rows, every, ticks = runs[br]
         x0, y0 = rows[0, 2], rows[0, 3]
-        # horizontal movement only: Tux spawns slightly above the ground and falls, so |dy| > 2
-        # fires at frame 0 and would anchor the "intervention" on the spawn drop
-        moved = np.flatnonzero(np.abs(rows[:, 2] - x0) > 2.0)
-        if len(moved):
-            tel_idx[br] = nearest(times, float(rows[int(moved[0]), 7]))
-
-    # the applied action after the intervention must be the branch's key: a silent NOOP log
-    # must never be accepted as LEFT/RIGHT/JUMP (a visually moving scene is not a command).
-    # JUMP legitimately does not move x, so it is validated from its pixel divergence instead.
-    for br in ("left", "right", "jump"):
+        # horizontal movement for LEFT/RIGHT, a real upward excursion for JUMP
         if br == "jump":
-            if br not in pix_idx:
-                return None, "jump never changed the frame"
-            ref = pix_idx[br]
+            moved = np.flatnonzero(rows[:, 3] < y0 - 8.0)
         else:
-            if br not in tel_idx:
-                return None, "branch never applied its key (%s)" % br
-            ref = tel_idx[br]
+            moved = np.flatnonzero(np.abs(rows[:, 2] - x0) > 2.0)
+        if len(moved):
+            move_tick[br] = int(rows[int(moved[0]), 0])      # column 0 = engine tick
+        d = np.abs(runs[br][0][:common].astype(np.int16) - base_fr).mean(axis=(1, 2, 3))
+        idx = np.flatnonzero(d > (0.25 if br == "jump" else 4.0))
+        if len(idx):
+            pix_idx[br] = int(idx[0])
+    if len(move_tick) < 2:
+        return None, "fewer than two branches moved (telemetry)"
+    t_ref = int(min(move_tick.values()))
+
+    # the applied action at/after the intervention must be the branch's key, and it must NOT already
+    # be applied before it: otherwise there is no shared NOOP prefix and the "context" is really
+    # post-intervention (a spawn knockback is not a command)
+    for br in ("left", "right", "jump"):
+        if br not in move_tick:
+            return None, "branch never applied its key (%s)" % br
         rows = runs[br][2]
-        t_ref = float(times_of(runs[br])[min(ref, len(runs[br][1]) - 1)])
-        after = rows[rows[:, 7] >= t_ref]
+        # exclude the transition interval itself: the last captured tick before the intervention is
+        # where the command legitimately begins to take effect
+        pre = rows[rows[:, 0] < t_ref - 2 * max(1, int(runs[br][3]))]
+        if len(pre) < 5:
+            return None, "no pre-intervention prefix (%s)" % br
+        if br == "jump":
+            if int(np.sum((pre[:, 1].astype(int) & 4) == 4)) > 0:
+                return None, "prefix already jumping (%s)" % br
+        elif np.mean(pre[:, 1].astype(int) == EXPECT_MASK[br]) > 0.02:
+            return None, "prefix already holds the key (%s)" % br
+        after = rows[rows[:, 0] >= t_ref]
         if br == "jump":
             if int(np.sum((after[:, 1].astype(int) & 4) == 4)) < 2:
                 return None, "jump never applied"
         elif np.mean(after[:, 1].astype(int) == EXPECT_MASK[br]) < 0.5:
             return None, "applied action is not %s" % br
 
-    evidence = {br: min([v for v in (pix_idx.get(br), tel_idx.get(br)) if v is not None])
-                for br in pix_idx.keys() | tel_idx.keys()}
-    if len(evidence) < 1:
-        return None, "fewer than two branches show an intervention"
-    ref_i = int(min(evidence.values()))
-    # one extra frame before the context: the loader derives the outgoing slot as
-    # actions[start-1], so a window must never begin at absolute frame 0
-    if ref_i < CONTEXT + 1:
-        return None, "intervention before a %d-frame context + predecessor (ref=%d)" % (CONTEXT, ref_i)
-    interv = {br: (evidence.get(br, ref_i), 0) for br in BRANCHES}
+    # slice every branch from the same START TICK, so the arrays are aligned by construction
+    need = (CONTEXT + 1) * max(1, int(runs["noop"][3]))
+    lo_tick = t_ref - need
+    sl = {}
+    for br in BRANCHES:
+        fr, times, rows, every, ticks = runs[br]
+        if ticks is None:
+            return None, "no capture_ticks for %s (cannot align by tick)" % br
+        lo = frame_of_tick(runs[br], lo_tick)
+        i0 = frame_of_tick(runs[br], t_ref)
+        if i0 is None or i0 - lo != CONTEXT + 1:
+            return None, "branch %s: intervention not at the expected offset (lo=%d i0=%d)" % (br, lo, i0)
+        sl[br] = (lo, i0)
+    ref_i = CONTEXT + 1
 
     # identical pre-intervention context across branches
-    ctx = {br: runs[br][0][interv[br][0] - CONTEXT:interv[br][0]] for br in BRANCHES}
+    ctx = {br: runs[br][0][sl[br][0] + ref_i - CONTEXT: sl[br][0] + ref_i] for br in BRANCHES}
     base = ctx["noop"].astype(np.int16)
     diffs = {br: float(np.abs(base - ctx[br].astype(np.int16)).mean()) for br in BRANCHES}
     if max(diffs.values()) > CTX_TOL:
@@ -191,30 +212,25 @@ def build_group(seed, paths, prefix_ticks):
 
     # stored arrays begin exactly at the shared context, so the anchor is 0 in array
     # coordinates; the original frame index is kept for provenance
-    group = {"seed": seed, "anchor": 0, "source_anchor": int(ref_i),
-             "first_affected_frame": int(CONTEXT + 1),
-             "intervention": {br: int(interv[br][0]) for br in BRANCHES},
+    group = {"seed": seed, "anchor": 0, "anchor_tick": int(t_ref),
+             "first_affected_frame": int(ref_i),
+             "intervention": {br: int(sl[br][0] + ref_i) for br in BRANCHES},
              "horizon": int(h), "ctx_diffs": {k: round(v, 3) for k, v in diffs.items()}}
     outs = {}
     for br in BRANCHES:
         fr, times, rows, every, ticks = runs[br]
-        # every branch is stored from the SAME start so the four arrays are frame-aligned
-        i0 = ref_i
-        lo = ref_i - CONTEXT - 1
-        hi = i0 + h
+        lo = sl[br][0]                      # tick-aligned start, identical tick for every branch
+        hi = min(lo + ref_i + h, len(fr))   # never run past the end of this branch
+        if hi - lo < ref_i + MIN_HORIZON:
+            return None, "branch %s too short after the anchor" % br
         frames = fr[lo:hi]
-        # actions: the interval producing frame k+1 is the action applied at that tick
-        t_lo = times[lo]
-        t_hi = times[hi - 1] if hi - 1 < len(times) else times[-1] + 1
-        # exact join: with engine-strided capture, stored frame j is the tick (j+1)*every from the
-        # first recorded tick, so no timestamp interpolation is involved
-        f0 = int(rows[0, 0]) if len(rows) else 1
-        if len(rows) < (hi - lo) * every - 2:
-            return None, "not enough action rows (%s)" % br
+        # actions joined by the engine tick of each stored frame (exact), not by index arithmetic
         act, st = [], []
+        t_lo = int(ticks[lo])
         for k in range(hi - lo):
-            r = (lo + k + 1) * every - f0
-            j = min(max(r, 0), len(rows) - 1)
+            t_frame = int(ticks[min(lo + k, len(ticks) - 1)])
+            j = int(np.searchsorted(rows[:, 0], t_frame, side="right") - 1)
+            j = min(max(j, 0), len(rows) - 1)
             mask = int(rows[j, 1])
             d_ = 1 if mask & 1 else (2 if mask & 2 else 0)
             act.append(d_ * 4 + (1 if mask & 4 else 0) * 2 + (1 if mask & 8 else 0))
