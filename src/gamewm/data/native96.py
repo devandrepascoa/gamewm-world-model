@@ -407,7 +407,7 @@ class Native96:
                                for b in ("left", "right", "jump", "noop"))]
         return len(self._groups)
 
-    def sample_base(self, batch, rng, seq_targets=1):
+    def sample_base(self, batch, rng, seq_targets=1, strata_weights=None):
         """Sample windows from NON-paired runs only, so the base half of a paired batch is real.
 
         The merged pool contains branch rows too; drawing the "base" half from it would leak paired
@@ -422,7 +422,19 @@ class Native96:
         if not base_idx:
             raise RuntimeError("no non-paired runs available for base sampling")
         length = CONTEXT + int(seq_targets)
-        picks = rng.integers(0, len(base_idx), size=int(batch))
+        if strata_weights is not None:
+            # stratified draw restricted to non-paired runs
+            run_ids, starts = self._pool(length, self._valid_dir(None))
+            keep = np.isin(run_ids, np.asarray(base_idx, dtype=run_ids.dtype))
+            run_ids, starts = run_ids[keep], starts[keep]
+            if len(starts):
+                picks_idx = self._stratified_picks(run_ids, starts, length, int(batch), rng,
+                                                   strata_weights, self._valid_dir(None))
+                picks = run_ids[picks_idx]
+            else:
+                picks = rng.integers(0, len(base_idx), size=int(batch))
+        else:
+            picks = rng.integers(0, len(base_idx), size=int(batch))
         rows, acts, rids, sts = [], [], [], []
         for p in picks:
             r = int(base_idx[int(p)])

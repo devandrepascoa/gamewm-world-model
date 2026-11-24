@@ -231,6 +231,9 @@ def config_doc(cfg: TrainConfig) -> dict:
             "manifest_sha256": _manifest_sha256(data_root),
             "content_sha256": _dataset_content_sha256(data_root),
             "pairs_sha256": _pairs_sha256(data_root),
+            "pair_frac": float(getattr(cfg, "pair_frac", 0.0)),
+            "strata_weights": list(getattr(cfg, "strata_weights", []) or []),
+            "history_corrupt_prob": float(getattr(cfg, "history_corrupt_prob", 0.5)),
             "context": edm96.SLOTS - 1,
             "target": 1,
             "fps": 16,
@@ -385,7 +388,10 @@ def ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev):
     else:
         # base half is drawn from NON-paired runs only, or the two halves would overlap
         if pair_frac > 0.0:
-            w = train_ds.sample_base(b, rng, seq_targets=seq_targets)
+            # base windows still go through the stratifier: pairing must not silently change the
+            # action distribution of the non-paired half
+            w = train_ds.sample_base(b, rng, seq_targets=seq_targets,
+                                     strata_weights=_strata(cfg))
             w.source = "base"
         else:
             w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg))
