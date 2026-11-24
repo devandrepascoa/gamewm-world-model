@@ -24,7 +24,31 @@ against play). LEFT windows are therefore both rare *and* weak.
 
 ## Results
 
-### Appearance metrics: null
+### UPDATED AT 40k (the 30k readings below were mid-training transients)
+
+| measurement | baseline | 30k | **40k** |
+|---|---|---|---|
+| val (8-window) | 34.405 | 34.334 | **34.456** (+0.051) |
+| test (32-window) | 34.680 | 34.567 | **34.771** (+0.091) |
+| RIGHT motion separation | +0.08 | −0.78 | **−0.44** |
+| LEFT motion separation | +0.73 | ~+0.8 | ~+0.7 |
+| held-out stand_left (PSNR) | +0.90 | +0.90 | +0.83 |
+
+Two corrections the 40k checkpoint forced:
+
+1. **There is no render cost.** The −0.11 dB seen at 30k on both protocols was the tail of the lr 2e-4
+   excursion, not a property of the coverage data. At 40k the model is **better** than the checkpoint it
+   started from on both val (+0.051) and test (+0.091).
+2. **The motion gain is transient.** RIGHT separation halved between 30k and 40k (−0.78 → −0.44, two
+   seeds each) on the same data and instrument. Coverage data at 8.8 % of draws buys the motion
+   conditioning briefly and then the corpus's own distribution drifts the model back toward its
+   barely-moving prior.
+
+That transience is the strongest argument for the sampler-side mirroring in the next run: it applies to
+every step rather than 8.8 % of draws, so its effect should be sustained, and that is directly testable
+(does LEFT separation rise *and hold* through 30–40k?).
+
+### Appearance metrics at 30k (before the lr transient cleared)
 | metric (largest sample) | baseline | 30k |
 |---|---|---|
 | rollout margin, NOOP excluded, n=54 | +3.01 dB | +2.96 dB |
