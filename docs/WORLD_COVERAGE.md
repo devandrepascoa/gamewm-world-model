@@ -106,3 +106,33 @@ case was absent from the data. Recaptured with 2.5 s of acceleration (`cov_v2`):
 contain a genuine reversal. Measuring it showed the baseline already handled it well (+5.69 dB) and
 that coverage data **diluted** that margin to +2.26 dB while adding +0.8 dB of absolute fidelity.
 Reversal data is therefore deliberately excluded from the next run (`launch_wsched.sh` uses `mix_l9`).
+
+## RETRACTION (2026-11-24, 19:35): criterion B was measured on training data
+
+The standing-start result reported above (+1.54 … +2.12 dB) is **invalid**. Two defects:
+
+1. The evaluator ran on the SAME coverage runs that are in the training mix - 11 of 11 `stand_left`
+   runs in `mix_l9` are training data. The margin was memorisation.
+2. It also matched the LEFT action id 4 while the coverage behaviours hold the action key, so a
+   leftward press is id 5 (LEFT+ACT); the detector now matches direction bits.
+
+Re-measured on a purpose-built held-out set (16 runs, seed offset 5000, never in any mix):
+
+| metric | baseline 60000 | coverage 20000 |
+|---|---|---|
+| stand_left cmd-opp @3 s | **+0.90 dB** | **+0.65 dB** |
+| stand_right cmd-opp @3 s | +0.36 dB | +0.91 dB |
+| stand_left absolute @3 s | 14.83 dB | **15.92 dB** |
+
+So on unseen data the coverage run **does not improve LEFT-from-standstill**; it renders those
+regimes better in absolute terms (+1.1 dB) but the command margin is slightly worse. Criterion B is
+retracted and the stage's capability claim does not survive held-out evaluation.
+
+### Why leftward coverage is hard to capture here (measured)
+Holding LEFT at full 325 px/s still produces a **static camera**: 76 % of consecutive frame pairs are
+near-identical, versus 6 % in the real corpus and 5-12 % for RIGHTward coverage runs. Tux runs off
+the left edge and the camera does not follow, so the frames are a parked view. Three attempts failed
+to change this: adding the action key, seeding from corpus states that were already moving left, and
+running right for 4 s before reversing. The real corpus DOES scroll left (14.2 mean pixel change per
+frame while holding LEFT), so this is a harness limitation, not a game rule - the likely fix is to
+replay recorded action sequences through the engine instead of spawning and pushing.
