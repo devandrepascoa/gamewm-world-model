@@ -46,8 +46,16 @@ def _write_branch(d: Path, mask: int, frames: np.ndarray, truncate=0):
     rows = ["frame,mask,x,y,vx,vy,on_ground,t"]
     for i in range(len(frames)):
         applied = 0 if times[i] < t0 + PREFIX else mask
+        dt = max(0.0, times[i] - t0 - PREFIX)
+        x, y = 4000.0, 577.0
+        if applied == 1:              # LEFT walks left
+            x = 4000.0 - 140.0 * dt
+        elif applied == 2:            # RIGHT walks right
+            x = 4000.0 + 140.0 * dt
+        elif applied == 4:            # JUMP leaves the ground, x unchanged
+            y = 577.0 - 30.0 * min(dt, 0.6) if dt < 0.6 else 577.0
         rows.append("%d,%d,%.2f,%.2f,0.00,0.00,1,%.6f"
-                    % (i + 1, applied, 4000.0, 577.0, times[i]))
+                    % (i + 1, applied, x, y, times[i]))
     (d / "actions.csv").write_text("\n".join(rows) + "\n")
 
 
@@ -135,3 +143,23 @@ def test_grouped_batch_composition(tmp_path, monkeypatch):
         # and the four commands must differ (unless the action ids coincide)
         acts = win.act[4 * g: 4 * g + 4]
         assert len({tuple(a) for a in acts}) >= 2, "branches must carry different actions"
+
+
+def test_silent_branch_is_rejected(tmp_path):
+    """A branch whose action log is all NOOP must never pass as RIGHT, however the pixels move."""
+    paths = _make_group(tmp_path / "runs", "seedH")
+    d = paths["right"]
+    lines = (d / "actions.csv").read_text().splitlines()
+    head, body = lines[0], lines[1:]
+    body = [",".join([p[0], "0"] + p[2:]) for p in (ln.split(",") for ln in body)]
+    (d / "actions.csv").write_text("\n".join([head] + body) + "\n")
+    res, why = BP.build_group("seedH", paths, 0)
+    assert res is None and "applied action" in (why or "") or "never applied" in (why or ""), why
+
+
+def test_missing_timing_is_rejected(tmp_path):
+    """Without frame_times.npy the frame/action join is unknowable, so the group must be rejected."""
+    paths = _make_group(tmp_path / "runs", "seedI")
+    (paths["left"] / "frame_times.npy").unlink()
+    res, why = BP.build_group("seedI", paths, 0)
+    assert res is None and why, "a run without capture timing must not be accepted"

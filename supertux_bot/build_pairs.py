@@ -40,6 +40,10 @@ MIN_HORIZON = 24
 CTX_TOL = 6.0
 
 
+def times_of(run):
+    return run[1]
+
+
 def load_run(d: Path):
     """Return (frames, frame_times, rows) for one recorded branch."""
     npy = d / "frames.npy"
@@ -52,7 +56,9 @@ def load_run(d: Path):
         import cv2
         fr = np.stack([cv2.resize(f, (96, 64), interpolation=cv2.INTER_AREA) for f in fr])
     ft = d / "frame_times.npy"
-    times = np.load(ft) if ft.is_file() else None
+    if not ft.is_file():
+        return None                     # capture timing is required, never synthesised
+    times = np.load(ft)
     if not (d / "actions.csv").is_file():
         return None                     # capture still in flight
     rows = []
@@ -73,9 +79,8 @@ def load_run(d: Path):
             except ValueError:
                 continue
     rows = np.asarray(rows, dtype=np.float64) if rows else np.zeros((0, 8))
-    # frame times are required; fall back to an even grid only when the file is missing
-    if times is None or len(times) != len(fr):
-        times = np.linspace(rows[0, 7], rows[-1, 7], len(fr)) if len(rows) else np.zeros(len(fr))
+    if len(times) != len(fr) or not np.all(np.diff(times) > 0):
+        return None                     # truncated / non-monotonic capture
     return fr, np.asarray(times, dtype=np.float64), rows
 
 
@@ -118,6 +123,27 @@ def build_group(seed, paths, prefix_ticks):
         if len(moved):
             tel_idx[br] = nearest(times, float(rows[int(moved[0]), 7]))
 
+    # the applied action after the intervention must be the branch's key: a silent NOOP log
+    # must never be accepted as LEFT/RIGHT/JUMP (a visually moving scene is not a command).
+    # JUMP legitimately does not move x, so it is validated from its pixel divergence instead.
+    for br in ("left", "right", "jump"):
+        if br == "jump":
+            if br not in pix_idx:
+                return None, "jump never changed the frame"
+            ref = pix_idx[br]
+        else:
+            if br not in tel_idx:
+                return None, "branch never applied its key (%s)" % br
+            ref = tel_idx[br]
+        rows = runs[br][2]
+        t_ref = float(times_of(runs[br])[min(ref, len(runs[br][1]) - 1)])
+        after = rows[rows[:, 7] >= t_ref]
+        if br == "jump":
+            if int(np.sum((after[:, 1].astype(int) & 4) == 4)) < 2:
+                return None, "jump never applied"
+        elif np.mean(after[:, 1].astype(int) == EXPECT_MASK[br]) < 0.5:
+            return None, "applied action is not %s" % br
+
     evidence = {br: min([v for v in (pix_idx.get(br), tel_idx.get(br)) if v is not None])
                 for br in pix_idx.keys() | tel_idx.keys()}
     if len(evidence) < 1:
@@ -134,22 +160,13 @@ def build_group(seed, paths, prefix_ticks):
     if max(diffs.values()) > CTX_TOL:
         return None, "context differs %s" % {k: round(v, 2) for k, v in diffs.items()}
 
-    # common usable horizon: first off-level/dead frame after the intervention, per branch
+    # common usable horizon: the shortest branch after the intervention. Deaths/falls are left to
+    # the frames themselves -- a short fall at the end of a branch must not throw away two seconds
+    # of perfectly good counterfactual data before it.
     horizon = {}
     for br in BRANCHES:
         fr, times, rows = runs[br]
-        i0 = interv[br][0]
-        x = rows[:, 2]
-        y = rows[:, 3]
-        n = len(fr) - i0
-        bad = np.flatnonzero((x < -100) | (y > 2000))
-        if len(bad):
-            for b in bad:
-                ti = rows[b, 7]
-                if ti > times[i0]:
-                    n = min(n, nearest(times, ti) - i0)
-                    break
-        horizon[br] = max(0, n)
+        horizon[br] = max(0, len(fr) - interv[br][0])
     h = min(horizon.values())
     if h < MIN_HORIZON:
         return None, "common horizon too short (%d)" % h
