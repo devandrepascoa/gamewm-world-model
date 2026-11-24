@@ -121,6 +121,12 @@ def main():
             env["SUPERTUX_SKIP_INTRO"] = "1"
             if args.turbo_hz:
                 env["SUPERTUX_TURBO_HZ"] = str(args.turbo_hz)
+            cap_every = int(os.environ.get("SUPERTUX_CAPTURE_EVERY", "4") or 4)
+            if args.frames_npy:
+                env["SUPERTUX_CAPTURE_EVERY"] = str(cap_every)
+                (logdir / "capture_meta.json").write_text(
+                    '{"capture_every_ticks": %d, "width": %d, "height": %d}\n'
+                    % (cap_every, int(args.width), int(args.height)))
             if args.frames_npy or args.capture:
                 fifo = logdir / "frames.fifo"
                 if fifo.exists():
@@ -146,8 +152,6 @@ def main():
                                 if len(b) < n:
                                     break
                                 i += 1
-                                if i % stride:
-                                    continue
                                 f = np.frombuffer(b, dtype=np.uint8).reshape(
                                     int(args.height), int(args.width), 3)
                                 buf.append(cv2.resize(f, (96, 64), interpolation=cv2.INTER_AREA))

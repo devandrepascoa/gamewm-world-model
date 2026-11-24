@@ -61,6 +61,10 @@ def load_run(d: Path):
     times = np.load(ft)
     if not (d / "actions.csv").is_file():
         return None                     # capture still in flight
+    every = 1
+    meta = d / "capture_meta.json"
+    if meta.is_file():
+        every = max(1, int(json.loads(meta.read_text()).get("capture_every_ticks", 1)))
     rows = []
     with open(d / "actions.csv") as fh:
         head = fh.readline().strip().split(",")
@@ -81,6 +85,10 @@ def load_run(d: Path):
     rows = np.asarray(rows, dtype=np.float64) if rows else np.zeros((0, 8))
     if len(times) != len(fr) or not np.all(np.diff(times) > 0):
         return None                     # truncated / non-monotonic capture
+    # the engine captures every Nth tick; if the two streams disagree by more than a couple of
+    # ticks the bundle is truncated or from a different capture, so refuse it
+    if every > 1 and abs(len(rows) - len(fr) * every) > 2 * every:
+        return None
     return fr, np.asarray(times, dtype=np.float64), rows
 
 
