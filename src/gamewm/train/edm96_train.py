@@ -157,7 +157,8 @@ def _dataset_content_sha256(data_root) -> str:
     same-shape shard or mask replacement invalidates a resume. Cached per process on the manifest
     stat so checkpoint writes do not re-read ~18 GB.
     """
-    man = _dataset_dir(data_root) / "manifest.json"
+    root = _dataset_dir(data_root)
+    man = root / "manifest.json"
     try:
         st = man.stat()
         key = (str(root), st.st_mtime_ns, st.st_size)
