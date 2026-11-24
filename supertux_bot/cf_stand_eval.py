@@ -27,10 +27,11 @@ import torch
 from gamewm.models import edm96                        # noqa: E402
 from gamewm.train import edm96_train as T              # noqa: E402
 
-KEY = {"stand_left": 4, "stand_right": 8}              # 12-id space: LEFT=4, RIGHT=8
+KEY = {"stand_left": 5, "stand_right": 9}              # 12-id: LEFT+ACT=5, RIGHT+ACT=9
+DIR_OF = {5: 1, 4: 1, 9: 2, 8: 2}                      # direction bits (>>2), ACT ignored
 #: sprint-then-reverse behaviours: the change point is a LEFT press while already moving RIGHT,
 #: which is the interactive case the user reported (right survives, left collapses).
-REVERSE = {"reverse": 4, "oscillate": 4, "osc_jump": 4}
+REVERSE = {"reverse": 5, "oscillate": 5, "osc_jump": 5}
 HORIZONS = ((8, "0.5s"), (16, "1.0s"), (32, "2.0s"), (48, "3.0s"))
 
 
@@ -48,8 +49,9 @@ def reversal_start(acts: np.ndarray, right_id: int = 8, left_id: int = 4,
     reversal at all. Without this check the "reverse" numbers silently measured stand-starts.
     """
     for i in range(4, len(acts) - 6):
-        if acts[i] == left_id and acts[i - 1] == right_id:
-            if np.all(acts[i:i + 4] == left_id) and np.all(acts[i - 4:i] == right_id):
+        dl = acts.astype(int) >> 2
+        if dl[i] == DIR_OF[left_id] and dl[i - 1] == DIR_OF[right_id]:
+            if np.all(dl[i:i + 4] == DIR_OF[left_id]) and np.all(dl[i - 4:i] == DIR_OF[right_id]):
                 if states is not None:
                     vx = states[:, 2]
                     if abs(float(vx[i - 1])) < min_speed:
@@ -61,8 +63,12 @@ def reversal_start(acts: np.ndarray, right_id: int = 8, left_id: int = 4,
 
 
 def key_start(acts: np.ndarray, key_id: int):
-    """First frame of a sustained run of the key in the 12-id action space."""
-    on = acts.astype(int) == key_id
+    """First frame of a sustained run of the key DIRECTION (the ACT bit is ignored).
+
+    The coverage behaviours hold the action key, so a leftward press is id 5 (LEFT+ACT), not 4.
+    """
+    want = DIR_OF[int(key_id)]
+    on = (acts.astype(int) >> 2) == want
     run = 0
     for i, v in enumerate(on):
         run = run + 1 if v else 0
@@ -116,7 +122,7 @@ def main(argv=None):
             ctx = frames[ks - 3:ks + 1]
             gt = frames[ks + 1:ks + 1 + args.steps]
             out = {}
-            for label, aid in (("cmd", key_id), ("opp", 8 if key_id == 4 else 4)):
+            for label, aid in (("cmd", key_id), ("opp", 9 if DIR_OF[key_id] == 1 else 5)):
                 obs = torch.from_numpy(ctx.astype(np.float32) / 127.5 - 1.0)
                 obs = obs.permute(0, 3, 1, 2)[None].to(dev)
                 seq = []
