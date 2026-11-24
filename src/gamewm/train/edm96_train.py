@@ -362,11 +362,22 @@ def ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev):
     b = int(cfg.micro_batch)
     groups = getattr(train_ds, "_groups", None)
     pair_frac = float(getattr(cfg, "pair_frac", 0.0))
-    if groups and pair_frac > 0.0 and rng.random() < pair_frac and b % 4 == 0:
+    if pair_frac > 0.0 and rng.random() < pair_frac:
+        if not groups:
+            raise RuntimeError("--pair-frac > 0 but no counterfactual groups are loaded")
+        if b % 4:
+            raise RuntimeError("paired micro-batches need a batch size divisible by 4")
         # complete four-branch groups: same context, four commands (b//4 groups -> b windows)
         w = train_ds.sample_groups(b // 4, rng, seq_targets=seq_targets)
+        w.source = "paired"
     else:
-        w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg))
+        # base half is drawn from NON-paired runs only, or the two halves would overlap
+        if pair_frac > 0.0:
+            w = train_ds.sample_base(b, rng, seq_targets=seq_targets)
+            w.source = "base"
+        else:
+            w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg))
+            w.source = "real"
     obs = to_tensor(w.obs, dev)
     targets = to_tensor(w.targets, dev)
     act = to_tensor(w.act, dev)

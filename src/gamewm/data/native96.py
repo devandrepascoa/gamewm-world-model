@@ -407,6 +407,47 @@ class Native96:
                                for b in ("left", "right", "jump", "noop"))]
         return len(self._groups)
 
+    def sample_base(self, batch, rng, seq_targets=1):
+        """Sample windows from NON-paired runs only, so the base half of a paired batch is real.
+
+        The merged pool contains branch rows too; drawing the "base" half from it would leak paired
+        windows into both halves of the batch.
+        """
+        groups = getattr(self, "_groups", None) or []
+        paired = set()
+        for g in groups:
+            for br in ("left", "right", "jump", "noop"):
+                paired.add("%s__%s" % (g["seed"], br))
+        base_idx = [i for i, n in enumerate(self.names) if n not in paired]
+        if not base_idx:
+            raise RuntimeError("no non-paired runs available for base sampling")
+        length = CONTEXT + int(seq_targets)
+        picks = rng.integers(0, len(base_idx), size=int(batch))
+        rows, acts, rids, sts = [], [], [], []
+        for p in picks:
+            r = int(base_idx[int(p)])
+            n = len(self._actions[self.names[r]])
+            for _ in range(20):
+                st = int(rng.integers(1, max(2, n - length)))
+                if self.is_eligible(r, st, length):
+                    break
+            else:
+                st = 1
+            frames, slots = self._clip_arrays(r, st, length)
+            rows.append(frames)
+            acts.append(slots)
+            rids.append(r)
+            sts.append(st)
+        frames = np.stack(rows).astype(np.float32)
+        return NativeWindow(
+            obs=np.ascontiguousarray(frames[:, :CONTEXT]),
+            targets=np.ascontiguousarray(frames[:, CONTEXT:]),
+            act=np.asarray(acts, dtype=np.int64),
+            ok=np.ones(len(rows), dtype=bool),
+            starts=np.asarray(sts, dtype=np.int64),
+            run_ids=np.asarray(rids, dtype=np.int64),
+        )
+
     def sample_groups(self, n_groups, rng, seq_targets=1):
         """Sample complete four-branch groups at a matched window offset (4*n windows).
 

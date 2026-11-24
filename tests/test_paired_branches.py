@@ -173,3 +173,36 @@ def test_missing_timing_is_rejected(tmp_path):
     (paths["left"] / "frame_times.npy").unlink()
     res, why = BP.build_group("seedI", paths, 0)
     assert res is None and why, "a run without capture timing must not be accepted"
+
+
+def test_base_pool_excludes_paired_runs(tmp_path, monkeypatch):
+    """The base half of a paired batch must never draw a branch row."""
+    runs = tmp_path / "runs"
+    for s in ("seedJ", "seedK"):
+        _make_group(runs, s)
+    ds_dir = tmp_path / "data" / "supertux_l1_96_16"
+    assert BP.main(["--runs", str(runs), "--out", str(ds_dir)]) == 0
+    # the base pool needs at least one non-paired run, as it does in the real mix
+    real = "runs_l1_real_example"
+    n = int(DUR * FPS)
+    for sub, arr in (("shards", _frames(n, 99)),
+                     ("actions", np.zeros(n, np.int64)),
+                     ("states", np.tile(np.array([[4000.0, 577.0, 0.0, 0.0, 1.0]]), (n, 1))),
+                     ("valid", np.ones(n, bool)),
+                     ("mixed", np.zeros(n, bool)),
+                     ("valid_val", np.zeros(n, bool))):
+        np.save(ds_dir / sub / "train" / (real + ".npy"), arr)
+    man = json.loads((ds_dir / "manifest.json").read_text())
+    man["levels"].append({"name": real, "split": "train", "frames": n})
+    man["counts"]["train"] = len(man["levels"])
+    (ds_dir / "manifest.json").write_text(json.dumps(man))
+
+    from gamewm.data.native96 import Native96
+    monkeypatch.setenv("GAMEWM_ROOT", str(tmp_path))
+    ds = Native96("train", "train", root=str(tmp_path))
+    ds.load_groups(ds_dir / "groups.json")
+    rng = np.random.default_rng(0)
+    w = ds.sample_base(8, rng)
+    names = [ds.names[int(r)] for r in w.run_ids]
+    assert names, "base sampling returned nothing"
+    assert all("__" not in n for n in names), "paired run leaked into the base half: %s" % names
