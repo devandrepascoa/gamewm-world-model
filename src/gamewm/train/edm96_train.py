@@ -155,8 +155,7 @@ def _dataset_content_sha256(data_root) -> str:
     same-shape shard or mask replacement invalidates a resume. Cached per process on the manifest
     stat so checkpoint writes do not re-read ~18 GB.
     """
-    root = Path(str(data_root or os.environ.get("GAMEWM_ROOT", ""))) / "data" / "supertux_l1_96_16"
-    man = root / "manifest.json"
+    man = _dataset_dir(data_root) / "manifest.json"
     try:
         st = man.stat()
         key = (str(root), st.st_mtime_ns, st.st_size)
@@ -180,10 +179,24 @@ def _dataset_content_sha256(data_root) -> str:
     return fp
 
 
+def _dataset_dir(data_root) -> Path:
+    """Single source of truth for which dataset directory a run reads."""
+    root = data_root or os.environ.get("GAMEWM_ROOT") or ""
+    name = os.environ.get("GAMEWM_DATASET") or "supertux_l1_96_16"
+    return Path(str(root)) / "data" / name
+
+
 def _pairs_sha256(data_root) -> str:
     """Hash of the counterfactual group metadata; a changed pairs set must invalidate a resume."""
-    root = Path(str(data_root or os.environ.get("GAMEWM_ROOT", ""))) / "data" / "supertux_l1_96_16"
-    p = root / "groups.json"
+    p = _dataset_dir(data_root) / "groups.json"
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _cohorts_sha256(data_root) -> str:
+    p = _dataset_dir(data_root) / "cohorts.json"
     try:
         return hashlib.sha256(p.read_bytes()).hexdigest()
     except OSError:
@@ -234,6 +247,8 @@ def config_doc(cfg: TrainConfig) -> dict:
             "pair_frac": float(getattr(cfg, "pair_frac", 0.0)),
             "strata_weights": list(getattr(cfg, "strata_weights", []) or []),
             "history_corrupt_prob": float(getattr(cfg, "history_corrupt_prob", 0.5)),
+            "stratified_sample": bool(getattr(cfg, "stratified_sample", False)),
+            "cohorts_sha256": _cohorts_sha256(data_root),
             "context": edm96.SLOTS - 1,
             "target": 1,
             "fps": 16,
@@ -327,8 +342,7 @@ def autocast_ctx(dev: torch.device, amp_dtype):
 # ---------------------------------------------------------------------------- data helpers
 def build_data(cfg: TrainConfig):
     train_ds = Native96("train", "train", root=cfg.data_root)
-    _dr = cfg.data_root or os.environ.get("GAMEWM_ROOT") or ""
-    _gp = Path(str(_dr)) / "data" / os.environ.get("GAMEWM_DATASET", "supertux_l1_96_16") / "groups.json"
+    _gp = _dataset_dir(cfg.data_root) / "groups.json"
     if _gp.is_file():
         n_groups = train_ds.load_groups(_gp)
         print("[edm96] counterfactual groups: %d" % n_groups, flush=True)

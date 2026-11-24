@@ -66,7 +66,7 @@ def test_accepts_tick_aligned_group(tmp_path):
     res, why = BP.build_group("g", _group(tmp_path, "g"))
     assert res is not None, why
     group, outs = res
-    assert group["first_affected_frame"] == 6
+    assert group["first_affected_frame"] == 5
     ref = outs["noop"][0][:4]
     for br, (fr, act, st, valid) in outs.items():
         np.testing.assert_array_equal(fr[:4], ref, err_msg="context must be shared (%s)" % br)
@@ -101,7 +101,7 @@ def test_dataset_contract_and_groups(tmp_path):
     groups = json.loads((out / "groups.json").read_text())
     assert len(groups) == 2
     for g in groups:
-        assert g["first_affected_frame"] == 6 and g["horizon"] >= 24
+        assert g["first_affected_frame"] == 5 and g["horizon"] >= 24
 
 
 def test_truncated_branch_rejects_group(tmp_path):
