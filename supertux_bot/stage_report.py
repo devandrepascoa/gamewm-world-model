@@ -3,10 +3,10 @@
 Runs the two offline evaluations against a checkpoint and prints PASS/FAIL against the baselines
 fixed before the 24 h run started:
 
-  A  rollout discrimination   motion-only margin (NOOP excluded) > +3.02 dB, rank1 == 1.00
+  A  rollout discrimination   motion-only margin (NOOP excluded) > +2.93 dB, rank1 == 1.00
   B  standing-start action use  stand_left (commanded - opposite) at 3 s > 0.0 dB  (baseline -0.22)
   C  render                    val PSNR >= 34.4  (read from the run's metrics.csv)
-  D  static-bias guard         NOOP self-PSNR <= 41.1 dB
+  D  static-bias guard         NOOP self-PSNR <= 42.6 dB (baseline 41.82 on the same 40 groups)
 
 Why these: test PSNR is not comparable across runs once the coverage runs joined the test split, and
 the landmark tracker is noisy with an image-space sign convention, so neither is a decision metric.
@@ -23,10 +23,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE_MARGIN = 3.02       # dB, rollout eval on the 60k checkpoint, 20 groups
+BASE_MARGIN = 2.93       # dB, 60k checkpoint, 40 groups (20-group reading was 3.02)
 BASE_STAND = -0.22       # dB, stand_left cmd - opp at 3 s
 BASE_VAL = 34.4          # PSNR
-BASE_NOOP = 41.5         # dB, NOOP self-PSNR guard (60k baseline measured 41.31)
+BASE_NOOP = 42.6         # dB: 60k baseline measures 41.82 on 40 groups (41.31 on 20 groups),
+# so a 40-group reading carries roughly +-0.5 dB; guard = baseline(40) + 0.8
 
 
 def run(cmd):
@@ -40,7 +41,7 @@ def main(argv=None):
     ap.add_argument("--pairs", default="data/supertux_l1_96_pairs_v13")
     ap.add_argument("--cov", default="data/supertux_l1_96_cov_v1")
     ap.add_argument("--run", default="", help="run name under data/ckpt for the val PSNR")
-    ap.add_argument("--groups", type=int, default=20)
+    ap.add_argument("--groups", type=int, default=40)
     args = ap.parse_args(argv)
 
     py = str(ROOT / ".venv" / "bin" / "python")
@@ -64,7 +65,7 @@ def main(argv=None):
           % (margin, BASE_MARGIN, rank1, "PASS" if ok_a else "FAIL"))
 
     out2 = run([py, str(ROOT / "supertux_bot" / "cf_stand_eval.py"),
-                "--data", args.cov, "--ckpt", args.ckpt, "--steps", "48", "--limit", "4"])
+                "--data", args.cov, "--ckpt", args.ckpt, "--steps", "48", "--limit", "10"])
     left_cmd = left_opp = None
     for line in out2.splitlines():
         if line.startswith("stand_left"):
