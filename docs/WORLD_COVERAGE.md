@@ -1,5 +1,23 @@
 # World-coverage training: what changed and what it bought
 
+> **TL;DR (read this before the rest).** This document is a chronological record, so the early
+> sections contain claims that were later withdrawn. The current state is:
+>
+> | question | answer (at step 30k of `edm96_world`) |
+> |---|---|
+> | render cost of the coverage mix | **−0.11 dB**, inside the 0.20 tolerance; the aggressive-rate dip healed |
+> | action discrimination (`rank1`, motion branches) | **1.00, unchanged** |
+> | rollout margin | **+2.82 dB vs +2.93 baseline** — no gain, statistically indistinguishable |
+> | LEFT from a standstill, held-out | **+0.90 dB, exactly the baseline** — no gain |
+> | static-bias guard | 41.78 dB vs 42.6 limit — inside |
+> | root cause of the LEFT problem | the game's camera pans left at **0.25–0.8 px/frame** vs **1.2–1.5** right, so leftward training data is intrinsically 4–5× weaker; 65 % of `cov_v1` is below 0.6 px/frame |
+> | the fix implied | mirror rightward runs (`mix_l15`: 11 % of draws at 1.21 px/frame), built and smoke-tested, **not yet trained** |
+>
+> Withdrawn claims, each with its correction in place: the "+2.84 dB dose response" (two-sample metric),
+> "coverage fixes LEFT from a standstill" (measured on training runs), and "coverage data is 57 %
+> static" (mean pixel difference is not a motion measure).
+
+
 Run: `edm96_world` — 24 h, warm-started from `edm96_pairs/last.pt` (val 34.405 / test 33.605),
 lr 2e-4 → 1.5e-4, pair_frac 0.45, feedback 1.0, gen 0, corrupt 0.375, stratified sampler.
 
