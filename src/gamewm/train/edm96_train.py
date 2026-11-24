@@ -562,10 +562,9 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
     # produce the frame closest to what actually happened. This needs no landmark tracking and is
     # the most direct test of "does the model use the command".
     if gt_next is not None:
-        gtn = np.asarray(gt_next, dtype=np.float32)
-        if gtn.ndim == 4 and gtn.shape[1] == 3:
-            gtn = gtn.transpose(0, 2, 3, 1)
-        gt_u8 = gtn.astype(np.uint8)
+        # gt_next arrives normalised in [-1,1]; convert exactly like the sampler does
+        _gt = gt_next if torch.is_tensor(gt_next) else torch.as_tensor(gt_next)
+        gt_u8 = edm96.to_uint8(_gt.float().cpu()).permute(0, 2, 3, 1).numpy()
         # map the outgoing action id to the probe branch name
         def _branch_of(aid):
             h_dir, jmp = int(aid) >> 2, (int(aid) >> 1) & 1
