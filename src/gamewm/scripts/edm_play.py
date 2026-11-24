@@ -323,8 +323,16 @@ def load_checkpoint_model(ckpt_path, config_path=None, device=None):
                              % (key, model_cfg[key], expected))
     if len(model_cfg["channels"]) != len(model_cfg["depths"]):
         raise SystemExit("checkpoint/model mismatch: channels/depths lengths differ")
-    dev = torch.device(device) if device is not None else (
-        torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"))
+    if device is not None:
+        dev = torch.device(device)
+    elif torch.cuda.is_available():
+        dev = torch.device("cuda")
+    elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+        # Apple silicon: without this the demo silently runs on CPU, which cannot sample this model in
+        # real time. Measured on the laptop's CUDA it is ~20 ms/frame; CPU is one to two orders slower.
+        dev = torch.device("mps")
+    else:
+        dev = torch.device("cpu")
     denoiser = edm96.build_denoiser(edm96.make_denoiser_config(model_cfg), dev)
     weights = ckpt.get("ema") if ckpt.get("ema") is not None else ckpt.get("model")
     if weights is None:
@@ -756,7 +764,8 @@ def build_argparser():
                     help="smoke-only: random uint8 context instead of a dataset window")
     ap.add_argument("--random-init", action="store_true",
                     help="smoke-only: random-initialised model instead of --ckpt")
-    ap.add_argument("--device", default=None, choices=["cuda", "cpu"])
+    ap.add_argument("--device", default=None, choices=["cuda", "cpu", "mps"],
+                    help="default: cuda if present, else mps (Apple), else cpu")
     ap.add_argument("--report-json", default=None, help="optional path for a JSON report")
     return ap
 
