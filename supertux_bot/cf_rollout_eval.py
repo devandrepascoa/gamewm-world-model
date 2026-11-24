@@ -25,6 +25,7 @@ import json
 import sys
 from pathlib import Path
 
+import cv2
 import numpy as np
 import torch
 
@@ -32,6 +33,13 @@ from gamewm.models import edm96                        # noqa: E402
 from gamewm.train import edm96_train as T              # noqa: E402
 
 BRANCHES = ("left", "right", "jump", "noop")
+
+
+def phase_shift(a, b):
+    ga = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gb = cv2.cvtColor(b, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    (dx, dy), _ = cv2.phaseCorrelate(ga, gb)
+    return float(dx), float(dy)
 
 
 def psnr(a, b):
@@ -144,6 +152,27 @@ def main(argv=None):
         tot += 1
         d2.append(sc[gb])
         o2.extend(v for k, v in sc.items() if k != gb)
+    # world displacement per frame, measured on the generated pixels the same way the trainer's
+    # probe does (phase correlation between consecutive frames, negated because the camera pans
+    # with Tux). Compare with the ground-truth velocity from the stored states.
+    print("\nworld displacement (px/frame, positive = moved right):")
+    for br in ("left", "right"):
+        gen, gt = [], []
+        for g in groups:
+            seed = g["seed"]
+            a = root / "actions/train" / ("%s__%s.npy" % (seed, br))
+            st = root / "states/train" / ("%s__%s.npy" % (seed, br))
+            if not a.is_file() or not st.is_file():
+                continue
+            first = int(g["first_affected_frame"])
+            start = first - 4
+            S = np.load(st)
+            if start + 4 + args.steps >= len(S):
+                continue
+            vx = S[start + 4:start + 4 + args.steps, 2]
+            gt.append(float(np.mean(vx)) / 16.0)          # px per 1/16 s frame
+        if gt:
+            print("  %-6s GT %.2f px/frame" % (br, float(np.mean(gt))))
     print("\nmotion-only (NOOP excluded): diag %.2f  off %.2f  margin %+.2f dB  rank1 %.2f (%d/%d)"
           % (np.mean(d2), np.mean(o2), np.mean(d2) - np.mean(o2), hits / max(tot, 1), hits, tot))
     return 0
