@@ -102,3 +102,42 @@ def test_dataset_contract_and_groups(tmp_path):
     assert len(groups) == 2
     for g in groups:
         assert g["first_affected_frame"] == 6 and g["horizon"] >= 24
+
+
+def test_truncated_branch_rejects_group(tmp_path):
+    """A branch cut short must reject the whole group, not silently shorten the horizon."""
+    paths = _group(tmp_path, "cut")
+    d = paths["right"]
+    fr = np.load(d / "frames.npy")
+    keep = 12                      # far less than MIN_HORIZON after the key start
+    np.save(d / "frames.npy", fr[:keep])
+    np.save(d / "frame_times.npy", np.load(d / "frame_times.npy")[:keep])
+    lines = (d / "capture_ticks.txt").read_text().splitlines()[:keep]
+    (d / "capture_ticks.txt").write_text("".join(l + "\n" for l in lines))
+    rows = (d / "actions.csv").read_text().splitlines()
+    (d / "actions.csv").write_text("\n".join(rows[: keep + 1]) + "\n")
+    res, why = BP.build_group("cut", paths)
+    assert res is None and why, "a truncated branch must reject the group"
+
+
+def test_grouped_batch_shares_one_context(tmp_path, monkeypatch):
+    """A grouped draw returns four windows per group and they share the context frames."""
+    runs = tmp_path / "runs"
+    for seed in ("bA", "bB", "bC"):
+        _group(runs, seed)
+    out = tmp_path / "data" / "supertux_l1_96_16"
+    assert BP.main(["--runs", str(runs), "--out", str(out)]) == 0
+
+    from gamewm.data.native96 import Native96
+    monkeypatch.setenv("GAMEWM_ROOT", str(tmp_path))
+    ds = Native96("train", "train", root=str(tmp_path))
+    assert ds.load_groups(out / "groups.json") == 3
+    win = ds.sample_groups(2, np.random.default_rng(0), seq_targets=1)
+    assert win.obs.shape[0] == 8 and win.targets.shape[1] == 1
+    for g in (0, 1):
+        base = win.obs[4 * g]
+        for k in range(1, 4):
+            np.testing.assert_array_equal(win.obs[4 * g + k], base,
+                                          err_msg="group %d window %d context" % (g, k))
+        acts = [tuple(int(v) for v in a) for a in win.act[4 * g: 4 * g + 4]]
+        assert len(set(acts)) >= 2, "branches must carry different actions: %s" % acts
