@@ -28,12 +28,24 @@ from gamewm.models import edm96                        # noqa: E402
 from gamewm.train import edm96_train as T              # noqa: E402
 
 KEY = {"stand_left": 4, "stand_right": 8}              # 12-id space: LEFT=4, RIGHT=8
+#: sprint-then-reverse behaviours: the change point is a LEFT press while already moving RIGHT,
+#: which is the interactive case the user reported (right survives, left collapses).
+REVERSE = {"reverse": 4, "oscillate": 4, "osc_jump": 4}
 HORIZONS = ((8, "0.5s"), (16, "1.0s"), (32, "2.0s"), (48, "3.0s"))
 
 
 def psnr(a, b):
     mse = float(np.mean((a.astype(np.float32) - b.astype(np.float32)) ** 2))
     return 10.0 * np.log10(255.0 ** 2 / max(mse, 1e-6))
+
+
+def reversal_start(acts: np.ndarray, right_id: int = 8, left_id: int = 4):
+    """First index where a RIGHT run is followed by a sustained LEFT run."""
+    for i in range(4, len(acts) - 6):
+        if acts[i] == left_id and acts[i - 1] == right_id:
+            if np.all(acts[i:i + 4] == left_id) and np.all(acts[i - 4:i] == right_id):
+                return i
+    return None
 
 
 def key_start(acts: np.ndarray, key_id: int):
@@ -70,22 +82,27 @@ def main(argv=None):
         for f in sorted((root / "shards" / split).glob("*.npy")):
             name = f.stem
             bev = next((b for b in KEY if name.endswith("_" + b)), None)
+            mode = "stand"
+            if bev is None:
+                bev = next((b for b in REVERSE if name.endswith("_" + b)), None)
+                mode = "reverse"
             if bev is None:
                 continue
-            if sum(1 for r in rows if r[0] == bev) >= args.limit:
+            if sum(1 for r in rows if r[0] == bev and r[3] == mode) >= args.limit:
                 continue
             frames = np.load(f)
             acts = np.load(root / "actions" / split / f.name)
             st = np.load(root / "states" / split / f.name)
             # stored acts[i] = mask[i+1]; recover mask[i] = acts[i-1]
             raw = np.concatenate([acts[:1], acts[:-1]])
-            ks = key_start(raw, KEY[bev])
+            ks = reversal_start(raw) if mode == "reverse" else key_start(raw, KEY[bev])
+            key_id = REVERSE[bev] if mode == "reverse" else KEY[bev]
             if ks is None or ks < 5 or ks + 4 + args.steps >= len(frames):
                 continue
             ctx = frames[ks - 3:ks + 1]
             gt = frames[ks + 1:ks + 1 + args.steps]
             out = {}
-            for label, aid in (("cmd", KEY[bev]), ("opp", 8 if KEY[bev] == 4 else 4)):
+            for label, aid in (("cmd", key_id), ("opp", 8 if key_id == 4 else 4)):
                 obs = torch.from_numpy(ctx.astype(np.float32) / 127.5 - 1.0)
                 obs = obs.permute(0, 3, 1, 2)[None].to(dev)
                 seq = []
@@ -100,14 +117,14 @@ def main(argv=None):
                 seq = np.stack(seq)
                 out[label] = {tag: psnr(seq[:h], gt[:h]) for h, tag in HORIZONS
                               if h <= len(gt) and h <= len(seq)}
-            rows.append((bev, name, out))
+            rows.append((bev, name, out, mode))
             print("  %-26s %-12s cmd %s" % (name[:26], bev,
                                            " ".join("%s=%.2f" % (k, v) for k, v in out["cmd"].items())))
 
     if not rows:
         print("no stand_starts found")
         return 1
-    for bev in ("stand_left", "stand_right"):
+    for bev in ("stand_left", "stand_right", "reverse", "oscillate", "osc_jump"):
         sel = [r[2] for r in rows if r[0] == bev]
         if not sel:
             continue

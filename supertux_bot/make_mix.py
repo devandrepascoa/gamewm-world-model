@@ -26,6 +26,8 @@ def main(argv=None):
                     help="allow overwriting an existing dataset root")
     ap.add_argument("--extra", action="append", default=[],
                     help="extra native96 dataset roots to symlink in (repeatable)")
+    ap.add_argument("--extra-repeat", type=int, default=1,
+                    help="link each extra root this many times (weights its share of draws)")
     args = ap.parse_args(argv)
 
     real, pairs = Path(args.real).resolve(), Path(args.pairs).resolve()
@@ -71,19 +73,28 @@ def main(argv=None):
         if not (ex / "manifest.json").is_file():
             raise SystemExit("extra dataset missing manifest.json: %s" % ex)
         n_ex = 0
-        for sub in SUBS:
-            for split in ("train", "test"):
-                src_dir = ex / sub / split
-                if not src_dir.is_dir():
-                    continue
-                (out / sub / split).mkdir(parents=True, exist_ok=True)
-                for src in sorted(src_dir.glob("*.npy")):
-                    dst = out / sub / split / src.name
-                    if dst.exists():
-                        raise SystemExit("collision with %s" % dst.name)
-                    os.symlink(src, dst)
-                    n_ex += 1
+        repeats = max(1, int(getattr(args, "extra_repeat", 1)))
+        for rep in range(repeats):
+            for sub in SUBS:
+                for split in ("train", "test"):
+                    src_dir = ex / sub / split
+                    if not src_dir.is_dir():
+                        continue
+                    (out / sub / split).mkdir(parents=True, exist_ok=True)
+                    for src in sorted(src_dir.glob("*.npy")):
+                        name = src.name if rep == 0 else src.stem + "_r%d.npy" % (rep + 1)
+                        dst = out / sub / split / name
+                        if dst.exists():
+                            raise SystemExit("collision with %s" % dst.name)
+                        os.symlink(src, dst)
+                        n_ex += 1
         m = json.loads((ex / "manifest.json").read_text())
+        if repeats > 1:
+            base_levels = list(m.get("levels", []))
+            m = dict(m)
+            m["levels"] = base_levels + [
+                dict(e, name=e["name"] + "_r%d" % (rep + 1))
+                for rep in range(1, repeats) for e in base_levels]
         extra_man.append((ex, m))
         print("  extra %s -> %d links" % (ex.name, n_ex))
 
