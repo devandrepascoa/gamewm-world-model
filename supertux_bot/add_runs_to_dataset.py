@@ -28,6 +28,27 @@ def mask_to_id(m: int) -> int:
     return d * 4 + (2 if (m & 4) else 0) + (1 if (m & 8) else 0)
 
 
+def mirror_action(acts: np.ndarray) -> np.ndarray:
+    """Swap LEFT and RIGHT, keeping the jump and action bits.
+
+    The engine's camera pans right at ~20 px/frame but left at only ~0.8 px/frame (measured by phase
+    correlation on real corpus segments), so no recording of play contains a leftward camera pan. A
+    horizontally mirrored copy of a rightward run is statistically identical to one, so mirroring the
+    data is the only way to give the model leftward panning without touching the engine.
+    """
+    out = acts.astype(np.int64).copy()
+    d = out // 4
+    rest = out % 4
+    new_d = np.where(d == 1, 2, np.where(d == 2, 1, d))
+    return new_d * 4 + rest
+
+
+def mirror_run(frames, acts, states, valid):
+    return (frames[:, :, ::-1].copy(), mirror_action(acts),
+            np.stack([-states[:, 0], states[:, 1], -states[:, 2], states[:, 3], states[:, 4]], axis=1),
+            valid)
+
+
 def load_run(d: Path):
     fr = d / "frames.npy"
     tl = d / "capture_ticks.txt"
@@ -76,6 +97,8 @@ def main(argv=None):
     ap.add_argument("--runs", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--test-frac", type=float, default=0.1)
+    ap.add_argument("--mirror", action="store_true",
+                    help="also emit a horizontally mirrored copy of every run (<name>_m)")
     args = ap.parse_args(argv)
     src = Path(args.runs).resolve()
     out = Path(args.out).resolve()
@@ -104,6 +127,14 @@ def main(argv=None):
         np.save(tmp / "valid" / split / (name + ".npy"), valid)
         levels[split].append(name)
         kept += 1
+        if args.mirror:
+            mname = name + "_m"
+            mf, ma, ms, mv = mirror_run(frames, acts, st, valid)
+            np.save(tmp / "shards" / split / (mname + ".npy"), mf)
+            np.save(tmp / "actions" / split / (mname + ".npy"), ma)
+            np.save(tmp / "states" / split / (mname + ".npy"), ms)
+            np.save(tmp / "valid" / split / (mname + ".npy"), mv)
+            levels[split].append(mname)
     if not kept:
         shutil.rmtree(tmp, ignore_errors=True)
         raise SystemExit("no usable runs in %s" % src)

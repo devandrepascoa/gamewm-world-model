@@ -157,3 +157,24 @@ This means:
   measures total pixel change (snow, enemies, parallax), not camera pan;
 - it also explains why leftward coverage data cannot teach a left-panning camera: the game does not
   produce one.
+
+## SECOND CORRECTION (2026-11-24, 20:00): "static coverage data" was a bad metric
+
+Measuring camera pan by phase correlation on both sides:
+
+    real corpus holding RIGHT   dx = -1.45 px/frame   (n=30 segments)
+    real corpus holding LEFT    dx = +0.77 px/frame   (n=24 segments)
+    coverage stand_right        dx =  0.0 .. 0.1 px/frame at frames 40/80/160
+
+Two things follow:
+
+1. The camera pans about **1.5 px/frame rightward and 0.8 px/frame leftward** - roughly 2x slower
+   to the left, NOT one-way as the previous section concluded. That claim is corrected.
+2. Mean pixel difference per frame is a poor proxy for "static" in a low-texture snow scene: a 1-2 px
+   pan over a mostly uniform background yields a mean difference well under 0.5, which is what my
+   "57 % near-identical frames" alarm was actually detecting. The coverage runs' pan (1.5-2 px/frame)
+   is comparable to real play (0.8-1.5), so the "static-heavy data" conclusion is **withdrawn**.
+
+What survives: the corpus is still R/L 5.7-6.4 by action count, and mirroring remains a sound way to
+double the number of leftward-panning examples (it yields statistically rightward-quality runs with
+LEFT actions), but the motivation is action balance, not a broken camera.
