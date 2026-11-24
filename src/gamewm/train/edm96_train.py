@@ -62,7 +62,9 @@ MET_COLS = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
             "act_effect", "act_respect", "act_dir_ok", "act_pair_l1",
             "act_jump1_up", "act_jump_effect", "act_jump_respect", "act_jump_ok",
             # landmark-tracked world displacement (px/frame): the gate-relevant measurement
-            "act_track_left", "act_track_right", "act_track_noop", "act_track_jump"]
+            "act_track_left", "act_track_right", "act_track_noop", "act_track_jump",
+            # teacher-forced counterfactual: does the branch matching the GT action win?
+            "act_cf_psnr_correct", "act_cf_psnr_best_other", "act_cf_match"]
 #: One-step validation PSNR at these sigmas fills metrics.csv ``val_h1..h4``.
 VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
 
@@ -516,7 +518,7 @@ def _phase_shift(a, b):
 
 @torch.no_grad()
 def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
-                         steps=None, horizon=32):
+                         steps=None, horizon=32, gt_next=None):
     """Counterfactual action probe: identical context and identical sampler noise per step, only
     the HELD action differs (LEFT / RIGHT / JUMP / NOOP). Returns signed cumulative phase shift per
     branch and the conditioning-respect ratios over time.
@@ -555,6 +557,39 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
         return -float(np.sum(shifts[name][0][:h])), -float(np.sum(shifts[name][1][:h]))
 
     out = {}
+    # Teacher-forced counterfactual match: the branch that matches the ground-truth action should
+    # produce the frame closest to what actually happened. This needs no landmark tracking and is
+    # the most direct test of "does the model use the command".
+    if gt_next is not None:
+        gtn = np.asarray(gt_next, dtype=np.float32)
+        if gtn.ndim == 4 and gtn.shape[1] == 3:
+            gtn = gtn.transpose(0, 2, 3, 1)
+        gt_u8 = gtn.astype(np.uint8)
+        # map the outgoing action id to the probe branch name
+        def _branch_of(aid):
+            h_dir, jmp = int(aid) >> 2, (int(aid) >> 1) & 1
+            if jmp:
+                return "jump"
+            return {1: "left", 2: "right", 0: "noop"}.get(h_dir, "noop")
+        correct, wrong = [], []
+        for b in range(gt_u8.shape[0]):
+            want = _branch_of(int(act_ctx[b, -1].item()))
+            scores = {}
+            for name, seq in frames.items():
+                if name not in ("left", "right", "jump", "noop"):
+                    continue
+                pred = seq[0].astype(np.float32)
+                mse = float(np.mean((pred - gt_u8[b].astype(np.float32)) ** 2))
+                scores[name] = 10.0 * np.log10(255.0 ** 2 / max(mse, 1e-6))
+            if want in scores:
+                correct.append(scores[want])
+                others = [v for k, v in scores.items() if k != want]
+                if others:
+                    wrong.append(max(others))
+        if correct and wrong:
+            out["act_cf_psnr_correct"] = float(np.mean(correct))
+            out["act_cf_psnr_best_other"] = float(np.mean(wrong))
+            out["act_cf_match"] = float(np.mean(correct) - np.mean(wrong))
     for h, tag in ((min(16, horizon), "1s"), (min(32, horizon), "2s")):
         if h <= 0:
             continue
@@ -1182,7 +1217,8 @@ def train(cfg: TrainConfig):
                 h = vs["val_h"] + [None] * (4 - len(vs["val_h"]))
                 th = ts["val_h"] + [None] * (4 - len(ts["val_h"]))
                 pr = (probe_action_respect(eval_model, media_sampler,
-                                           val_batch["obs"][:2], val_batch["act"][:2], cfg, dev)
+                                           val_batch["obs"][:2], val_batch["act"][:2], cfg, dev,
+                                           gt_next=val_batch["targets"][:2, 0])
                       if getattr(cfg, "action_probe", True) else {})
                 if getattr(cfg, "action_probe", True) and dev.type == "cuda":
                     # the probe allocates odd-shaped rollout tensors; release the cached blocks so
@@ -1208,12 +1244,17 @@ def train(cfg: TrainConfig):
                                 "%.3f" % pr.get("act_track_left_1s", 0.0),
                                 "%.3f" % pr.get("act_track_right_1s", 0.0),
                                 "%.3f" % pr.get("act_track_noop_1s", 0.0),
-                                "%.3f" % pr.get("act_track_jump_1s", 0.0)])
+                                "%.3f" % pr.get("act_track_jump_1s", 0.0),
+                                "%.3f" % pr.get("act_cf_psnr_correct", 0.0),
+                                "%.3f" % pr.get("act_cf_psnr_best_other", 0.0),
+                                "%.3f" % pr.get("act_cf_match", 0.0)])
                 print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB"
-                      " | act L/R respect %.2f dir_ok %d | jump respect %.2f ok %d" %
+                      " | act L/R respect %.2f dir_ok %d | jump respect %.2f ok %d"
+                      " | cf_match %+.2f dB" %
                       (step, vs["val_loss"], vs["val_psnr"], ts["val_loss"], ts["val_psnr"],
                        pr.get("act_respect_1s", 0.0), int(pr.get("act_dir_ok_1s", 0.0)),
-                       pr.get("act_jump_respect_1s", 0.0), int(pr.get("act_jump_ok_1s", 0.0))),
+                       pr.get("act_jump_respect_1s", 0.0), int(pr.get("act_jump_ok_1s", 0.0)),
+                       pr.get("act_cf_match", 0.0)),
                       flush=True)
 
             if (not cfg.probe and int(cfg.media_every) > 0
