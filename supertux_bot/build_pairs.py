@@ -127,9 +127,11 @@ def build_group(seed, paths):
     if horizon < MIN_HORIZON:
         return None, "common horizon too short (%d)" % horizon
 
-    # the mask captured WITH frame k is the one applied while frame k+1 was produced, so the first
-    # frame whose supervised action is the key sits one index after the first key-masked capture
-    group = {"seed": seed, "anchor": 0, "first_affected_frame": CONTEXT + 2,
+    # MEASURED: the first moving frame is the first key-masked frame itself (telemetry dx starts at
+    # the same index), i.e. the mask logged WITH frame k is what produced frame k. The loader's
+    # convention is slot[j] = actions[start-1+j] for target frame start+j, so the stored action
+    # array must be shifted by one (act[i] = mask[i+1]) to line the key up with its frame.
+    group = {"seed": seed, "anchor": 0, "first_affected_frame": CONTEXT + 1,
              "key_start": {br: int(idx.get(br, lo_ref)) for br in BRANCHES},
              "horizon": int(horizon), "ctx_diffs": {k: round(v, 3) for k, v in diffs.items()}}
     outs = {}
@@ -139,9 +141,12 @@ def build_group(seed, paths):
         hi = lo + (CONTEXT + 1) + horizon
         frames = fr[lo:hi]
         masks = cap[lo:hi]
+        # shift by one: the mask logged with frame i produced frame i, while the loader assumes
+        # action slot j produced frame start+j
+        shifted = np.concatenate([masks[1:], masks[-1:]]) if len(masks) else masks
         act = np.asarray([(1 if int(m) & 1 else (2 if int(m) & 2 else 0)) * 4
                           + (1 if int(m) & 4 else 0) * 2
-                          + (1 if int(m) & 8 else 0) for m in masks], dtype=np.int64)
+                          + (1 if int(m) & 8 else 0) for m in shifted], dtype=np.int64)
         if times is not None and len(times) >= hi:
             ft = times[lo:hi]
         else:
