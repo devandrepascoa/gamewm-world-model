@@ -1,0 +1,78 @@
+# World-coverage stage — results report
+
+Run `edm96_world`, 2026-11-24. Warm-started from `edm96_pairs/last.pt` (val 34.405 / test 33.605),
+24 h budget, `lr 1.5e-4` (cut from 2e-4, see below), `pair_frac 0.45`, feedback 1.0, gen 0, history
+corruption 0.375, stratified sampler `0.30/0.20/0.30/0.20`, on `data/mix_l9`.
+Reported at the 30,000-step checkpoint (20 % of the budget); val was flat from 25k.
+
+## The question
+Does a world model learn to obey LEFT when the training corpus barely contains it? Measured on the real
+corpus: **R/L 4.2–6.4** by action count, **1.3 sharp reversals per 1,000 frames**, and the camera pans
+left at **0.25–0.8 px/frame** against **1.2–1.5** rightward (phase correlation, the instrument validated
+against play). LEFT windows are therefore both rare *and* weak.
+
+## What was built
+- **84 coverage runs** over seven scripted behaviours (`left_long`, `left_jump`, `stand_left`,
+  `stand_right`, `oscillate`, `reverse`, `osc_jump`), recorded at the native cadence (one frame per
+  4 engine ticks) with engine-logged action masks.
+- **`mix_l9`** = real corpus + 54 audited counterfactual groups (`pairs_v13`, 216/216 windows verified)
+  + those 84 runs → 1,258 levels.
+- **Sampler rebalanced** and verified by drawing: `left` went from 5.6 % of eligible windows to
+  **29.2 %** of draws.
+- Later: an exact mirror augmentation (`--mirror-prob`), which balances a batch to R/L 1.03 at 0.5 while
+  the run continued.
+
+## Results
+
+### Appearance metrics: null
+| metric (largest sample) | baseline | 30k |
+|---|---|---|
+| rollout margin, NOOP excluded, n=54 | +3.01 dB | +2.96 dB |
+| `rank1` among motion branches | 1.00 | 1.00 |
+| NOOP self-PSNR (static prior) | 40.87 dB | 40.88 dB |
+| val (8-window protocol) | 34.439 | 34.334 |
+| test (32-window protocol) | 34.680 | 34.567 |
+
+Nothing moved except render, which cost **−0.11 dB on both splits**. At n=40 the 20k/30k readings looked
+like a decline (2.86, 2.82; static 41.92) — those were sampling noise and are not used.
+
+### Motion: RIGHT was broken and got fixed, LEFT was not
+Command-minus-opposite camera pan on **held-out** runs (`data/holdout_cov`, never trained on), 32 steps,
+three independent noise seeds:
+
+| branch | baseline | 30k | verdict |
+|---|---|---|---|
+| stand_right | +0.08 / −0.14 / +0.19 | **−0.80 / −0.77 / −0.72** | **fixed** — from no directional motion to 0.76 px/frame in the commanded direction (~45 % of GT rate) |
+| stand_left | mean 0.73 | mean 0.73 | unchanged |
+
+This is why appearance metrics said "null": they measure whether the picture looks right, not whether it
+moves. The trainer's own landmark tracker cannot answer it either — it reports 0.0 when its lock fails.
+
+### Why the asymmetry
+The coverage runs that actually move are the rightward ones (`stand_right` 1.24 px/frame); the leftward
+ones are parked (`left_long` 0.12, `left_jump` 0.23, `stand_left` 0.25). 65 % of the coverage set is
+below 0.6 px/frame. The dataset had rightward motion to teach and none for LEFT.
+
+## Claims retracted during this stage
+1. **"+2.84 dB dose response"** for paired data — measured with a two-sample metric, gone at n=16.
+2. **"Coverage fixes LEFT from a standstill (+1.5…+3.02 dB)"** — measured on runs that were *in* the
+   training mix. On held-out data LEFT is +0.90 vs the baseline's +0.90.
+3. **"Coverage data is 57 % static"** — mean pixel difference is not a motion measure in a low-texture
+   snow scene; a 1–2 px pan reads as static. The pan metric replaced it.
+4. **"The render cost healed"** — the *LR transient* healed; the −0.11 dB from the data remains,
+   confirmed on both val and test.
+
+## What this means, and the next test
+The bottleneck is not *how often* the model sees leftward windows — the sampler already balanced those
+and nothing changed. It is that the leftward windows available carry 4–5× less motion.
+
+**`--mirror-prob 0.5`** flips a training window and swaps LEFT/RIGHT ids, producing leftward windows at
+rightward quality with no extra disk (a mirrored corpus copy would need 18 GB against 13 GB free).
+Implemented, unit-checked (exact flip, exact id swap), and verified to balance batches to R/L 1.03.
+
+**Pre-registered prediction:** coverage training moved RIGHT separation from +0.08 to −0.76. If mirroring
+works by the same mechanism, **LEFT separation should rise from 0.73 toward ~0.76** on `cf_pan_eval`.
+If it does not move, the constraint is not the leftward data, and the next lever is architectural.
+
+Judge it on `data/holdout_cov`, with `cf_pan_eval --noise-seed` varied (a single draw hid this effect
+once already), and do not use PSNR-style metrics — they are blind to the phenomenon of interest.
