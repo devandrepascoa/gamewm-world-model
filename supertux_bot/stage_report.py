@@ -4,7 +4,8 @@ Runs the two offline evaluations against a checkpoint and prints PASS/FAIL again
 fixed before the 24 h run started:
 
   A  rollout discrimination   motion-only margin (NOOP excluded) > +2.93 dB, rank1 == 1.00
-  B  standing-start action use  stand_left (commanded - opposite) at 3 s > 0.0 dB  (baseline -0.22)
+  B  standing-start action use  stand_left (commanded - opposite) at 3 s > 0.0 dB on HELD-OUT runs
+                                (baseline +0.90 dB measured on data/holdout_cov)
   C  render                    val within 0.2 dB of the starting checkpoint (protocol-relative)
   D  static-bias guard         NOOP self-PSNR <= 42.6 dB (baseline 41.82 on the same 40 groups)
 
@@ -24,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_MARGIN = 2.93       # dB, 60k checkpoint, 40 groups (20-group reading was 3.02)
-BASE_STAND = -0.22       # dB, stand_left cmd - opp at 3 s
+BASE_STAND = 0.90        # dB, stand_left cmd - opp at 3 s, HELD-OUT baseline (cov_v1 in-mix reads -0.22 and is invalid)
 # The absolute val level is protocol-specific: the same checkpoint scores 34.44 on the run's 8-window
 # protocol and 35.15 on 32 windows (measured, edm96_pairs/last.pt, mix_l9). So C is expressed as a
 # tolerated deficit against the run's STARTING checkpoint, not a universal PSNR bar. The val windows
@@ -44,7 +45,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--pairs", default="data/supertux_l1_96_pairs_v13")
-    ap.add_argument("--cov", default="data/supertux_l1_96_cov_v1")
+    # MUST be a set the run never trained on. cov_v1 is in mix_l9, so using it reports memorisation
+    # as capability (that mistake produced a retracted claim once already).
+    ap.add_argument("--cov", default="data/holdout_cov",
+                    help="HELD-OUT coverage runs; never a set that is in the training mix")
     ap.add_argument("--run", default="", help="run name under data/ckpt for the val PSNR")
     ap.add_argument("--groups", type=int, default=40)
     args = ap.parse_args(argv)
