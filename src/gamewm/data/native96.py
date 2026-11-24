@@ -539,7 +539,17 @@ class Native96:
         return NativeClip(out, act, ok, starts[picks].astype(np.int64),
                           run_ids[picks].astype(np.int64))
 
-    def sample(self, batch, rng, seq_targets=1, val=None, strata_weights=None):
+    @staticmethod
+    def _mirror_actions(act):
+        """Swap LEFT and RIGHT ids, keeping the jump and action bits."""
+        a = act.astype(np.int64).copy()
+        d = a // 4
+        rest = a % 4
+        new_d = np.where(d == 1, 2, np.where(d == 2, 1, d))
+        return new_d * 4 + rest
+
+    def sample(self, batch, rng, seq_targets=1, val=None, strata_weights=None,
+               mirror_prob=0.0):
         """Sample ordinary (``seq_targets=1``) / feedback (``seq_targets=2``) windows.
 
         Returns :class:`NativeWindow`. Deterministic given ``rng``.
@@ -551,10 +561,23 @@ class Native96:
         clip = self.sample_clip(batch, rng, length=length, val=val,
                                 strata_weights=strata_weights)
         frames = clip.frames.reshape(int(batch), length, CHANNELS, HEIGHT, WIDTH)
+        act = clip.act
+        if mirror_prob and mirror_prob > 0.0:
+            # Mirroring a window horizontally and swapping LEFT/RIGHT turns a rightward segment into a
+            # statistically identical leftward one. This is the only way to obtain leftward camera
+            # motion at full quality: the game pans left at ~0.25-0.8 px/frame against ~1.2-1.5 right,
+            # and the corpus is R/L 4-6, so the real leftward examples are both rare and weak.
+            pick = rng.random(int(batch)) < float(mirror_prob)
+            if pick.any():
+                frames = frames.copy()
+                frames[pick] = frames[pick][:, :, :, ::-1, :]
+                act = act.copy()
+                act[pick] = self._mirror_actions(act[pick])
+        frames = np.ascontiguousarray(frames)
         return NativeWindow(
             obs=np.ascontiguousarray(frames[:, :CONTEXT]),
             targets=np.ascontiguousarray(frames[:, CONTEXT:]),
-            act=clip.act,
+            act=act,
             ok=clip.ok,
             starts=clip.starts,
             run_ids=clip.run_ids,

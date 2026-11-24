@@ -91,6 +91,10 @@ class TrainConfig:
     sigma_max: float = 20.0
     history_sigma_max: float = 0.06
     stratified_sample: bool = False   # draw batches from NOOP/LEFT/RIGHT/jump-onset strata
+    #: probability of horizontally mirroring a training window and swapping LEFT/RIGHT ids. The game
+    #: pans left at ~0.25-0.8 px/frame against ~1.2-1.5 right, so real leftward motion is both rare and
+    #: weak; mirroring produces full-quality leftward windows with no extra disk.
+    mirror_prob: float = 0.0
     action_probe: bool = True         # counterfactual action probe at each validation
     strata_weights: tuple = (0.25, 0.25, 0.25, 0.25)  # jump_onset, noop, left, right
     feedback_frac: float = 0.25       # ordinary: share of 6-frame feedback windows
@@ -253,6 +257,7 @@ def config_doc(cfg: TrainConfig) -> dict:
             "strata_weights": list(getattr(cfg, "strata_weights", []) or []),
             "history_corrupt_prob": float(getattr(cfg, "history_corrupt_prob", 0.5)),
             "stratified_sample": bool(getattr(cfg, "stratified_sample", False)),
+            "mirror_prob": float(getattr(cfg, "mirror_prob", 0.0)),
             "cohorts_sha256": _cohorts_sha256(data_root),
             "context": edm96.SLOTS - 1,
             "target": 1,
@@ -413,7 +418,8 @@ def ordinary_micro_batch(train_ds, cfg, rng, torch_gen, dev):
                                      strata_weights=_strata(cfg))
             w.source = "base"
         else:
-            w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg))
+            w = train_ds.sample(b, rng, seq_targets=seq_targets, strata_weights=_strata(cfg),
+                                mirror_prob=float(getattr(cfg, "mirror_prob", 0.0)))
             w.source = "real"
     obs = to_tensor(w.obs, dev)
     targets = to_tensor(w.targets, dev)
@@ -1382,6 +1388,9 @@ def main(argv=None):
     ap.add_argument("--lr", type=float, default=None)
     ap.add_argument("--lr-warmup-steps", type=int, default=0,
                     help="linear warmup from ~0 to --lr over this many steps (0 disables)")
+    ap.add_argument("--mirror-prob", type=float, default=0.0,
+                    help="probability of horizontally mirroring a training window and swapping "
+                         "LEFT/RIGHT; the only way to train on full-quality leftward motion")
     ap.add_argument("--lr-min-frac", type=float, default=1.0,
                     help="cosine floor as a fraction of --lr (1.0 disables the schedule)")
     ap.add_argument("--phase-frac", type=float, default=None,
