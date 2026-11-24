@@ -64,7 +64,9 @@ MET_COLS = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
             # landmark-tracked world displacement (px/frame): the gate-relevant measurement
             "act_track_left", "act_track_right", "act_track_noop", "act_track_jump",
             # teacher-forced counterfactual: does the branch matching the GT action win?
-            "act_cf_psnr_correct", "act_cf_psnr_best_other", "act_cf_match"]
+            "act_cf_psnr_correct", "act_cf_psnr_best_other", "act_cf_match",
+            # fraction of the four landmark measurements that actually locked (0.0 dx is ambiguous)
+            "act_track_ok"]
 #: One-step validation PSNR at these sigmas fills metrics.csv ``val_h1..h4``.
 VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
 
@@ -623,10 +625,16 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
             np.abs(frames["left"][:hh].astype(np.int16) - frames["right"][:hh].astype(np.int16)).mean()
             / 255.0)
         # world px/frame from a static landmark: robust where phase correlation aliases
+        _ok = 0
         for br in ("left", "right", "noop", "jump1"):
             m = tracker.measure([_ctx_u8] + list(frames[br][:hh]), box=_box)
             key = "act_track_%s_%s" % ("jump" if br == "jump1" else br, tag)
-            out[key] = float(m.get("dx_per_frame", 0.0)) if m.get("ok") else 0.0
+            ok = bool(m.get("ok"))
+            _ok += int(ok)
+            out[key] = float(m.get("dx_per_frame", 0.0)) if ok else 0.0
+        # a failed landmark lock currently reads as 0.0 px/frame, which is indistinguishable from
+        # "the world did not move". Record how many of the four measurements actually succeeded.
+        out["act_track_ok_" + tag] = _ok / 4.0
     return out
 
 
@@ -1277,7 +1285,8 @@ def train(cfg: TrainConfig):
                                 "%.3f" % pr.get("act_track_jump_1s", 0.0),
                                 "%.3f" % pr.get("act_cf_psnr_correct", 0.0),
                                 "%.3f" % pr.get("act_cf_psnr_best_other", 0.0),
-                                "%.3f" % pr.get("act_cf_match", 0.0)])
+                                "%.3f" % pr.get("act_cf_match", 0.0),
+                                "%.0f" % pr.get("act_track_ok_1s", 0.0)])
                 print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB"
                       " | act L/R respect %.2f dir_ok %d | jump respect %.2f ok %d"
                       " | cf_match %+.2f dB" %
