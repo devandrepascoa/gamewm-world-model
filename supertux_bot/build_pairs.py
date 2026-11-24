@@ -255,7 +255,18 @@ def main(argv=None):
             np.save(tmp / "shards/train" / (name + ".npy"), fr)
             np.save(tmp / "actions/train" / (name + ".npy"), act)
             np.save(tmp / "states/train" / (name + ".npy"), st)
-            np.save(tmp / "valid/train" / (name + ".npy"), np.ones(len(act), bool))
+            # validity from the engine telemetry: a frame is unusable once Tux left the level or
+            # fell out of the world, and the frames right at a respawn are not a continuation
+            xs = st[:, 0]
+            ys = st[:, 1]
+            bad = (xs < -100.0) | (ys > 2000.0)
+            if bad.any():
+                first = int(np.argmax(bad))
+                valid = np.zeros(len(act), bool)
+                valid[:first] = True
+            else:
+                valid = np.ones(len(act), bool)
+            np.save(tmp / "valid/train" / (name + ".npy"), valid)
             np.save(tmp / "mixed/train" / (name + ".npy"), np.zeros(len(act), bool))
             np.save(tmp / "valid_val/train" / (name + ".npy"), np.zeros(len(act), bool))
         groups.append(group)

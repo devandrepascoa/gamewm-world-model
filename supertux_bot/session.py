@@ -144,10 +144,12 @@ def main():
 
                     frame_times = []
 
-                    def _reader(path=str(fifo), n=frame_size, buf=frames_buf):
+                    stop_flag = threading.Event()
+
+                    def _reader(path=str(fifo), n=frame_size, buf=frames_buf, stop=stop_flag):
                         i = 0
                         with open(path, "rb") as fh:
-                            while True:
+                            while not stop.is_set():
                                 b = fh.read(n)
                                 if len(b) < n:
                                     break
@@ -247,10 +249,19 @@ def main():
     finally:
         if args.frames_npy:
             try:
+                # stop the writer, drain and join the reader before touching the bundle
+                try:
+                    stop_flag.set()
+                except NameError:
+                    pass
+                if 'reader' in dir() and reader.is_alive():
+                    reader.join(timeout=10.0)
                 import numpy as _np
                 _frames = _np.stack(frames_buf) if frames_buf else _np.zeros(
                     (0, int(args.height), int(args.width), 3), _np.uint8)
                 Path(args.frames_npy).parent.mkdir(parents=True, exist_ok=True)
+                if len(_frames) == 0:
+                    raise RuntimeError("capture produced no frames")
                 _np.save(args.frames_npy, _frames)
                 _np.save(str(Path(args.frames_npy).with_name("frame_times.npy")),
                          _np.asarray(frame_times, _np.float64))
