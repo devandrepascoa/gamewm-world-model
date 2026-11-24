@@ -93,10 +93,11 @@ def main(argv=None):
     for split in ("train", "test"):
         for f in sorted((root / "shards" / split).glob("*.npy")):
             name = f.stem
-            bev = next((b for b in KEY if name.endswith("_" + b)), None)
+            base = name[:-3] if name.endswith("_s2") else name   # cov_v2 runs carry an _s2 suffix
+            bev = next((b for b in KEY if base.endswith("_" + b)), None)
             mode = "stand"
             if bev is None:
-                bev = next((b for b in REVERSE if name.endswith("_" + b)), None)
+                bev = next((b for b in REVERSE if base.endswith("_" + b)), None)
                 mode = "reverse"
             if bev is None:
                 continue
