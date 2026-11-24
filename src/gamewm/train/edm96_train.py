@@ -928,6 +928,9 @@ def lr_at(step, base_lr, warmup, total, min_frac):
     prog = min(max((step - warmup) / float(span), 0.0), 1.0)
     import math as _m
     return float(base_lr) * (min_frac + (1.0 - min_frac) * 0.5 * (1.0 + _m.cos(_m.pi * prog)))
+
+
+def load_checkpoint(path: Path, dev):
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     if not isinstance(ckpt, dict) or "model" not in ckpt:
         raise SystemExit("not an edm96 checkpoint (missing 'model'): %s" % path)
