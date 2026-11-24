@@ -136,3 +136,24 @@ to change this: adding the action key, seeding from corpus states that were alre
 running right for 4 s before reversing. The real corpus DOES scroll left (14.2 mean pixel change per
 frame while holding LEFT), so this is a harness limitation, not a game rule - the likely fix is to
 replay recorded action sequences through the engine instead of spawning and pushing.
+
+## Resolved: the camera is effectively one-way (2026-11-24, 19:45)
+
+Measuring scene shift by phase correlation inside real corpus runs while the bot holds LEFT:
+
+    image shift dx = +0.77 px/frame (n=24 segments), 38 % of segments shift the other way
+
+The sign convention is that a camera panning left shifts the scene right, so a leftward pan of
+about 0.8 px/frame - against roughly 20 px/frame for rightward running at 325 px/s. In other words
+**the camera barely follows leftward motion**: Tux walks left across a nearly static view and leaves
+the left edge within a couple of seconds.
+
+This means:
+- the coverage captures that produced 76 % near-identical frames were NOT broken - they reproduce the
+  game's own behaviour, and the 1.5-2 px/frame drift they show is close to the 0.8 measured in play;
+- "pressing LEFT makes the character disappear after 2-3 s" is a property of the game's camera, not a
+  model failure. The model is trained on data that shows exactly that;
+- the earlier "real corpus scrolls left at 14.2 mean pixel change" reading was wrong: that figure
+  measures total pixel change (snow, enemies, parallax), not camera pan;
+- it also explains why leftward coverage data cannot teach a left-panning camera: the game does not
+  produce one.
