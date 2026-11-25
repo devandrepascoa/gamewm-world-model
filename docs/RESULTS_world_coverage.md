@@ -108,3 +108,42 @@ If it does not move, the constraint is not the leftward data, and the next lever
 
 Judge it on `data/holdout_cov`, with `cf_pan_eval --noise-seed` varied (a single draw hid this effect
 once already), and do not use PSNR-style metrics — they are blind to the phenomenon of interest.
+
+---
+
+## 50k: the conditioning INVERTED (supersedes the sections above)
+
+Command-minus-opposite camera pan on held-out runs, two independent noise seeds:
+
+| checkpoint | stand_left (LEFT cmd) | stand_right (RIGHT cmd) |
+|---|---|---|
+| baseline | +0.73 | +0.08 (no directional motion) |
+| 30k | ~+0.8 | -0.78 |
+| 40k | ~+0.7 | -0.44 |
+| **50k** | **+1.66 / +2.03** | **-0.28 / -0.30** |
+
+Components at 50k:
+
+    stand_left   GT +1.63   commanded LEFT +1.66 / +1.94   opposite RIGHT -0.00 / -0.09
+    stand_right  GT -1.17   commanded RIGHT -0.36 / -0.39  opposite LEFT  -0.08 / -0.09
+
+**LEFT is now the well-conditioned direction**: commanded leftward pan matches ground truth (1.66-1.94
+against 1.63) while the opposite command produces nothing. RIGHT has decayed to a quarter of its rate
+(-0.78 -> -0.44 -> -0.30).
+
+So the stage did NOT produce a null result, and it did not simply fix RIGHT either. Over 50k steps on a
+mix that weights LEFT at 30 % of draws and whose added data is left-heavy, the model's directional
+conditioning **tilted toward LEFT and away from RIGHT**. The failure moved rather than disappeared.
+
+That also explains criterion B improving at 50k (+1.41 vs baseline +0.90): the same effect through a
+PSNR instrument.
+
+The remedy for *both* directions is `--mirror-prob 0.5`, which balances every batch to R/L 1.03 instead
+of over-weighting one - already implemented, verified, and staged in launch_rev.sh.
+
+### What the four criteria say at 50k
+
+    A rollout      +2.94 dB vs +2.93 base, rank1 1.00    PASS (no change)
+    B stand-start  +1.41 dB vs +0.90 held-out base       PASS (first time above baseline)
+    C render       34.530 vs 34.405 start                PASS (+0.125, best of the project)
+    D static guard 42.31 vs 42.6 limit                   PASS (but rising: 40.87 -> 41.85 -> 42.31)
