@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -60,18 +61,49 @@ BEHAVIOURS = {
 }
 
 
+def reap_orphan_engines():
+    """Kill game engines left behind by a previous capture that was killed abruptly.
+
+    session.py stops its engine in a ``finally`` block, but a SIGKILL to the session (an aborted run,
+    a watchdog timeout) skips it and the engine is reparented to init, where it keeps consuming ~4 % of
+    a core forever. Sixteen of them had accumulated by 2026-11-25 (up to a day old) and were competing
+    with the trainer for CPU. Sweeping at start is cheap and makes the leak self-healing.
+    """
+    killed = 0
+    for pid_dir in Path("/proc").iterdir():
+        if not pid_dir.name.isdigit():
+            continue
+        try:
+            cmd = (pid_dir / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "ignore")
+            ppid = next(l for l in (pid_dir / "status").read_text().splitlines()
+                        if l.startswith("PPid:")).split()[1]
+        except (OSError, StopIteration, UnicodeDecodeError):
+            continue
+        if "supertux_bot/bot.py" in cmd and ppid == "1":
+            try:
+                os.kill(int(pid_dir.name), signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+    if killed:
+        print("[coverage] reaped %d orphaned engine process(es)" % killed, flush=True)
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--n", type=int, default=12, help="seeds; each yields one run per behaviour")
     ap.add_argument("--duration", type=float, default=6.0)
     ap.add_argument("--turbo-hz", type=int, default=720)
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--no-reap", action="store_true",
+                    help="skip the orphaned-engine sweep (default: reap)")
     ap.add_argument("--seed-offset", type=int, default=500)
     ap.add_argument("--out", default="runs_cov_v1")
     ap.add_argument("--level", default="data/levels/world1/welcome_antarctica.stl")
     ap.add_argument("--behaviours", default="", help="comma list; default all")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
+    if not args.no_reap:
+        reap_orphan_engines()
 
     data = ROOT / "data" / "supertux_l1_96_16"
     seeds = seed_positions(args.n, data / "states" / "train", seed_offset=args.seed_offset)

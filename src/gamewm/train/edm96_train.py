@@ -65,6 +65,8 @@ MET_COLS = ["step", "val_loss", "val_psnr", "test_loss", "test_psnr",
             "act_track_left", "act_track_right", "act_track_noop", "act_track_jump",
             # teacher-forced counterfactual: does the branch matching the GT action win?
             "act_cf_psnr_correct", "act_cf_psnr_best_other", "act_cf_match",
+            # generated camera pan vs ground truth, px/frame - the motion axis (appearance plateaus first)
+            "act_pan_gt", "act_pan_left", "act_pan_right", "act_pan_noop",
             # fraction of the four landmark measurements that actually locked (0.0 dx is ambiguous)
             "act_track_ok"]
 #: One-step validation PSNR at these sigmas fills metrics.csv ``val_h1..h4``.
@@ -524,6 +526,22 @@ def _probe_action(name, i):
     return ACTION_PROBE_IDS[name]
 
 
+def _mean_pan(frames, stride=2):
+    """Mean horizontal scene shift between consecutive frames, px/frame (phase correlation).
+
+    This is the motion instrument validated against real play; it is what showed that commanded LEFT
+    reaches ground-truth pan rate late in the world-coverage run. Logging it here makes that visible in
+    metrics.csv and therefore on the dashboard, which otherwise only shows appearance metrics that
+    plateau long before the motion behaviour changes.
+    """
+    if len(frames) < 3:
+        return 0.0
+    out = []
+    for i in range(0, len(frames) - 1, max(1, stride)):
+        out.append(_phase_shift(frames[i], frames[i + 1])[0])
+    return float(np.mean(out)) if out else 0.0
+
+
 def _phase_shift(a, b):
     ga = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY).astype(np.float32)
     gb = cv2.cvtColor(b, cv2.COLOR_RGB2GRAY).astype(np.float32)
@@ -632,6 +650,12 @@ def probe_action_respect(eval_model, sampler, obs0, act_ctx, cfg, dev,
         hh = min(h, frames["left"].shape[0])
         # one landmark chosen from the shared GT context, reused by every branch
         _ctx_u8 = edm96.to_uint8(obs0[:1, -1].float())[0].permute(1, 2, 0).cpu().numpy()
+        _ctx_frames = [edm96.to_uint8(obs0[0, i].float()).permute(1, 2, 0).cpu().numpy()
+                       for i in range(obs0.shape[1])]
+        # generated motion vs the ground-truth motion of the same window
+        out["act_pan_gt_" + tag] = _mean_pan(list(_ctx_frames))
+        for br in ("left", "right", "noop"):
+            out["act_pan_%s_%s" % (br, tag)] = _mean_pan(list(frames[br][:hh]))
         _box = tracker.pick_landmark(_ctx_u8)
         out["act_pair_l1_" + tag] = float(
             np.abs(frames["left"][:hh].astype(np.int16) - frames["right"][:hh].astype(np.int16)).mean()
@@ -1298,7 +1322,11 @@ def train(cfg: TrainConfig):
                                 "%.3f" % pr.get("act_cf_psnr_correct", 0.0),
                                 "%.3f" % pr.get("act_cf_psnr_best_other", 0.0),
                                 "%.3f" % pr.get("act_cf_match", 0.0),
-                                "%.0f" % pr.get("act_track_ok_1s", 0.0)])
+                                "%.0f" % pr.get("act_track_ok_1s", 0.0),
+                                "%.2f" % pr.get("act_pan_gt_1s", 0.0),
+                                "%.2f" % pr.get("act_pan_left_1s", 0.0),
+                                "%.2f" % pr.get("act_pan_right_1s", 0.0),
+                                "%.2f" % pr.get("act_pan_noop_1s", 0.0)])
                 print("[edm96] val step %d loss %.5f psnr %.2f dB | test loss %.5f psnr %.2f dB"
                       " | act L/R respect %.2f dir_ok %d | jump respect %.2f ok %d"
                       " | cf_match %+.2f dB" %
