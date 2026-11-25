@@ -33,6 +33,8 @@ cd "$R"
 # The edm96_world watchdog matches '--steps 150000' and would happily resume THIS run with the OLD
 # configuration. Stop the previous run's protection before starting a new one.
 pkill -f edm96_world_supervisor.sh 2>/dev/null || true
+pkill -f world_supervisor.sh 2>/dev/null || true
+pkill -f world_watchdog.sh 2>/dev/null || true
 pkill -f edm96_world_watchdog.sh 2>/dev/null || true
 sleep 2
 if pgrep -f "edm96_world_watchdog.sh" > /dev/null; then
