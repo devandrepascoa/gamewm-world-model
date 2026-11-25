@@ -145,5 +145,7 @@ of over-weighting one - already implemented, verified, and staged in launch_rev.
 
     A rollout      +2.94 dB vs +2.93 base, rank1 1.00    PASS (no change)
     B stand-start  +1.41 dB vs +0.90 held-out base       PASS (first time above baseline)
-    C render       34.530 vs 34.405 start                PASS (+0.125, best of the project)
+    C render       34.530 vs 34.405 start (val)          PASS (+0.125)
+                   34.802 vs 34.680 start (test, 32-win) PASS (+0.122)
+                   both protocols agree, so the render gain is real rather than protocol-specific
     D static guard 42.31 vs 42.6 limit                   PASS (but rising: 40.87 -> 41.85 -> 42.31)
