@@ -1,0 +1,200 @@
+"""Train the goal-v6 diffusion-forcing transformer on the native 96x64 dataset.
+
+Reuses everything around the model and changes only the network:
+  * data: ``native96`` sampler with the strata weights and exact mirroring built earlier
+  * windows: 5 frames = 4 context + 1 target, actions in the same five-slot convention
+  * objective: diffusion forcing (half fully noised windows, half deployment-like histories)
+  * deploy/val: 3-step Euler at sigma_max 5 / sigma_min 0.002 / rho 7 against ground truth
+  * outputs: ``metrics.csv`` + ``log.csv`` + checkpoints in the dashboard's standard layout
+
+Run:
+    GAMEWM_ROOT=$PWD/data/mix_l16 PYTHONPATH=/tmp/gw-edm96/src python -m gamewm.train.dit96_train \
+        --steps 500000 --out data/ckpt/dit96_v6
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from gamewm.data.native96 import Native96
+from gamewm.models.dit96 import (CTX, FRAMES, HEIGHT, SIGMA_DATA, SIGMA_MIN, WIDTH,
+                                 DiffForcingTransformer, df_batch_loss)
+
+MET_COLS = ["step", "loss", "lr", "s_per_update", "val_psnr", "test_psnr", "full_frac"]
+
+
+def euler_sample(model, ctx, act5, steps=3, sigma_max=5.0, sigma_min=SIGMA_MIN, rho=7.0, generator=None):
+    """Sample the 5th frame from 4 clean context frames. ctx (B,4,3,H,W); act5 (B,5)."""
+    b = ctx.shape[0]
+    dev = ctx.device
+    idx = torch.arange(steps, device=dev, dtype=torch.float32)
+    t = (sigma_max ** (1 / rho) + idx / max(steps - 1, 1) *
+         (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))) ** rho
+    t = torch.cat([t, torch.zeros(1, dtype=torch.float32, device=dev)])
+    x = ctx[:, -1] + torch.randn(ctx[:, -1].shape, device=dev, generator=generator) * t[0]
+    ctx_sig = torch.full((b, CTX), SIGMA_MIN, device=dev)
+    for i in range(steps):
+        sig = torch.cat([ctx_sig, t[i].reshape(1, 1).expand(b, 1).to(dev)], dim=1)
+        full = torch.cat([ctx, x.unsqueeze(1)], dim=1)
+        d = model.denoise(full, sig, act5)[:, -1]
+        x = x + (t[i + 1] - t[i]) * (x - d) / t[i]
+    return x.unsqueeze(1)
+
+
+def psnr_u8(a, b):
+    mse = float(np.mean((a.astype(np.float32) - b.astype(np.float32)) ** 2))
+    return 99.0 if mse < 1e-9 else 10.0 * math.log10(255.0 ** 2 / mse)
+
+
+def to_u8(x):
+    return ((x.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).cpu().numpy()
+
+
+def lr_at(step, base, warmup, min_frac, total):
+    if warmup > 0 and step < warmup:
+        return base * (step + 1) / warmup
+    prog = (step - warmup) / max(1, total - warmup)
+    prog = min(max(prog, 0.0), 1.0)
+    return base * (min_frac + (1 - min_frac) * 0.5 * (1 + math.cos(math.pi * prog)))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--steps", type=int, default=500_000)
+    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--lr-warmup-steps", type=int, default=5000)
+    ap.add_argument("--lr-min-frac", type=float, default=0.1)
+    ap.add_argument("--micro-batch", type=int, default=4)
+    ap.add_argument("--grad-accum", type=int, default=2)
+    ap.add_argument("--mirror-prob", type=float, default=0.5)
+    ap.add_argument("--strata-weights", default="0.30,0.20,0.30,0.20")
+    ap.add_argument("--ckpt-every", type=int, default=10_000)
+    ap.add_argument("--val-every", type=int, default=2_500)
+    ap.add_argument("--val-batch", type=int, default=8)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--device", default="cuda")
+    args = ap.parse_args(argv)
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    root = os.environ.get("GAMEWM_ROOT")
+    if not root:
+        raise SystemExit("GAMEWM_ROOT must point at a dataset root")
+    dev = torch.device(args.device)
+    strata = tuple(float(x) for x in args.strata_weights.split(","))
+    rng = np.random.default_rng(args.seed)
+
+    train_ds = Native96("train", "train", root=root)
+    val_ds = Native96("train", "valid_val", root=root)
+    # the test split has no valid_val holdout of its own; sample it unvalidated (as psnr_probe does)
+    test_ds = Native96("test", "train", root=root)
+
+    model = DiffForcingTransformer().to(dev)
+    ema = DiffForcingTransformer().to(dev)
+    ema.load_state_dict(model.state_dict())
+    for p in ema.parameters():
+        p.requires_grad_(False)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    step0 = 0
+    if args.resume and (out / "last.pt").exists():
+        ck = torch.load(out / "last.pt", map_location=dev)
+        model.load_state_dict(ck["model"]); ema.load_state_dict(ck["ema"])
+        opt.load_state_dict(ck["opt"]); step0 = int(ck.get("step", 0))
+        print("[dit96] resumed at step %d" % step0, flush=True)
+
+    n_params = sum(p.numel() for p in model.parameters())
+    print("[dit96] params %.3f M | tokens %d/frame | batch %d x accum %d | steps %d"
+          % (n_params / 1e6, 96, args.micro_batch, args.grad_accum, args.steps), flush=True)
+    (out / "config.json").write_text(json.dumps({
+        "model": "dit96_v6", "params": n_params, "frames": FRAMES, "height": HEIGHT, "width": WIDTH,
+        "lr": args.lr, "warmup": args.lr_warmup_steps, "min_frac": args.lr_min_frac,
+        "micro_batch": args.micro_batch, "grad_accum": args.grad_accum,
+        "mirror_prob": args.mirror_prob, "strata_weights": list(strata),
+        "data_root": str(root), "steps": args.steps}, indent=1))
+
+    met_path = out / "metrics.csv"
+    log_path = out / "log.csv"
+    if not met_path.exists():
+        with met_path.open("w", newline="") as fh:
+            csv.writer(fh).writerow(MET_COLS)
+    log_fh = log_path.open("w", newline="")
+    log_w = csv.writer(log_fh); log_w.writerow(["step", "loss", "lr", "s_per_update", "phase"])
+
+    def evaluate(ds, tag, use_val=True):
+        if ds is None:
+            return float("nan")
+        w = ds.sample(args.val_batch, rng, seq_targets=1, val=use_val)
+        ctx = torch.from_numpy(w.obs.astype(np.float32) / 127.5 - 1.0).to(dev)
+        tgt = w.targets[:, 0]
+        act5 = torch.from_numpy(w.act).to(dev)
+        ema.eval()
+        with torch.no_grad():
+            pred = euler_sample(ema, ctx, act5)
+        ema.train()
+        p = psnr_u8(to_u8(pred[:, 0].float()), to_u8(torch.from_numpy(tgt).to(dev).float()))
+        return p
+
+    gen = torch.Generator(device=dev)
+    gen.manual_seed(args.seed + 1234)
+    t_start = time.time()
+    last_val = float("nan")
+    for step in range(step0, args.steps):
+        lr = lr_at(step, args.lr, args.lr_warmup_steps, args.lr_min_frac, args.steps)
+        for g in opt.param_groups:
+            g["lr"] = lr
+        t0 = time.time()
+        opt.zero_grad(set_to_none=True)
+        tot = 0.0
+        ffull = []
+        for _ in range(args.grad_accum):
+            clip = train_ds.sample_clip(args.micro_batch, rng, length=FRAMES,
+                                        strata_weights=strata, mirror_prob=args.mirror_prob)
+            x = torch.from_numpy(clip.frames.astype(np.float32) / 127.5 - 1.0).to(dev)
+            act = torch.from_numpy(np.asarray(clip.act)).to(dev).long()
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                loss, info = df_batch_loss(model, x, act, generator=gen)
+            (loss / args.grad_accum).backward()
+            tot += float(loss.detach()); ffull.append(info["full_frac"])
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        with torch.no_grad():
+            for pe, pm in zip(ema.parameters(), model.parameters()):
+                pe.mul_(0.999).add_(pm.detach(), alpha=0.001)
+        dt = time.time() - t0
+        loss_avg = tot / args.grad_accum
+        if step % 25 == 0:
+            print("[dit96] step %6d/%d loss %.4f lr %.2e %.3fs" % (step, args.steps, loss_avg, lr, dt), flush=True)
+            log_w.writerow([step, "%.5f" % loss_avg, "%.3e" % lr, "%.4f" % dt, "train"]); log_fh.flush()
+        if step > 0 and step % args.val_every == 0:
+            last_val = evaluate(val_ds, "val")
+            tp = evaluate(test_ds, "test", use_val=False)
+            with met_path.open("a", newline="") as fh:
+                csv.writer(fh).writerow([step, "%.5f" % loss_avg, "%.3e" % lr, "%.4f" % dt,
+                                         "%.3f" % last_val, "%.3f" % tp,
+                                         "%.2f" % (sum(ffull) / len(ffull))])
+            print("[dit96] VAL step %d psnr %.3f | test %.3f" % (step, last_val, tp), flush=True)
+        if step > 0 and step % args.ckpt_every == 0:
+            torch.save({"model": model.state_dict(), "ema": ema.state_dict(),
+                        "opt": opt.state_dict(), "step": step, "args": vars(args)},
+                       out / ("ckpt_%07d.pt" % step))
+            torch.save({"model": model.state_dict(), "ema": ema.state_dict(),
+                        "opt": opt.state_dict(), "step": step, "args": vars(args)}, out / "last.pt")
+            print("[dit96] ckpt %d" % step, flush=True)
+    torch.save({"model": model.state_dict(), "ema": ema.state_dict(),
+                "opt": opt.state_dict(), "step": args.steps, "args": vars(args)}, out / "final.pt")
+    print("[dit96] done in %.2f h" % ((time.time() - t_start) / 3600), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

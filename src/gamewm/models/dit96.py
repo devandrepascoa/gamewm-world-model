@@ -203,13 +203,18 @@ def df_batch_loss(model, x, act, generator=None):
         sigma[~full, -1] = tgt
         sigma[~full, :-1] = ctx_sigma
     noise = torch.randn_like(x)
-    noisy = x + noise * sigma.reshape(B, F_, 1, 1, 1)
-    pred = model.denoise(noisy, sigma, act)
-    w = (sigma ** 2 + SIGMA_DATA ** 2) / (sigma * SIGMA_DATA) ** 2
+    noisy = (x + noise * sigma.reshape(B, F_, 1, 1, 1)).float()   # fp32: EDM weights are large
+    pred = model.denoise(noisy, sigma, act).float()
+    x = x.float()
+    # Clean context frames carry sigma exactly 0, where the EDM weight is infinite. Clamp it and, more
+    # importantly, only supervised frames enter the loss: branch A supervises all five, branch B only
+    # the target. Multiplying an unused frame by inf would poison the backward pass through torch.where.
+    w = (sigma ** 2 + SIGMA_DATA ** 2) / (sigma.clamp_min(SIGMA_MIN) * SIGMA_DATA) ** 2
     err = ((pred - x) ** 2).mean(dim=(2, 3, 4))                                # (B,F)
-    loss_frame = w * err
-    # branch A: mean over frames; branch B: frame 5 only
-    per_ex = torch.where(full, loss_frame.mean(dim=1), loss_frame[:, -1])
+    sup = torch.zeros_like(full).unsqueeze(1).expand(B, F_).clone()
+    sup[:, -1] = True                       # the target frame is always supervised
+    sup[full] = True                        # branch A supervises every frame
+    per_ex = (w * err * sup).sum(dim=1) / sup.sum(dim=1).clamp_min(1).float()
     return per_ex.mean(), {"sigma": sigma.detach(), "full_frac": float(full.float().mean())}
 
 
