@@ -155,8 +155,8 @@ def main(argv=None):
         if ds is None:
             return float("nan")
         w = ds.sample(args.val_batch, rng, seq_targets=1, val=use_val)
-        ctx = torch.from_numpy(w.obs.astype(np.float32) / 127.5 - 1.0).to(dev)
-        tgt = w.targets[:, 0]
+        ctx = torch.from_numpy(np.ascontiguousarray(w.obs)).to(dev)   # already [-1,1]
+        tgt = w.targets[:, 0]   # native96 already returns float32 in [-1,1]
         act5 = torch.from_numpy(w.act).to(dev)
         ema.eval()
         with torch.no_grad():
@@ -180,7 +180,12 @@ def main(argv=None):
         for _ in range(args.grad_accum):
             clip = train_ds.sample_clip(args.micro_batch, rng, length=FRAMES,
                                         strata_weights=strata, mirror_prob=args.mirror_prob)
-            x = torch.from_numpy(clip.frames.astype(np.float32) / 127.5 - 1.0).to(dev)
+            x = torch.from_numpy(np.ascontiguousarray(clip.frames)).to(dev)  # already [-1,1]
+            if step == step0 and _ == 0:
+                # the dataset hands over [-1,1] floats; dividing by 127.5 again turned every
+                # training frame near-black and the model learned to output black. This guard
+                # makes that class of mistake impossible to miss.
+                assert float(x.std()) > 0.1, "training batch looks blank (std %.4f)" % float(x.std())
             act = torch.from_numpy(np.asarray(clip.act)).to(dev).long()
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 loss, info = df_batch_loss(model, x, act, generator=gen)
