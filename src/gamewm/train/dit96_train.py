@@ -28,7 +28,12 @@ from gamewm.data.native96 import Native96
 from gamewm.models.dit96 import (CTX, FRAMES, HEIGHT, SIGMA_DATA, SIGMA_MIN, WIDTH,
                                  DiffForcingTransformer, df_batch_loss)
 
-MET_COLS = ["step", "loss", "lr", "s_per_update", "val_psnr", "test_psnr", "full_frac"]
+MET_COLS = ["step", "loss", "lr", "s_per_update", "val_psnr", "test_psnr", "full_frac", "val_denoise"]
+
+# the parent U-Net reports a SINGLE-STEP DENOISE from a noisy copy of the target at these sigmas, which
+# is a much easier task than sampling from pure noise. Both are logged: val_psnr is deployment-like
+# (3-step Euler from noise) and val_denoise is what the 34.93 dB floor was measured with.
+VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
 
 
 def euler_sample(model, ctx, act5, steps=3, sigma_max=5.0, sigma_min=SIGMA_MIN, rho=7.0, generator=None):
@@ -83,6 +88,10 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--max-step-sec", type=float, default=0.14,
+                    help="duty-cycle cap: sleep after each update so it cannot exceed this wall time. "
+                         "The laptop hit 87 C at 0.089 s/update with the GPU pinned at 100 %%; the cap "
+                         "trades ~35 %% throughput for ~10 C.")
     ap.add_argument("--probe-every", type=int, default=500,
                     help="copy-vs-motion probe cadence (goal v6 instrumentation 3)")
     ap.add_argument("--probe-data", default=None,
@@ -145,11 +154,30 @@ def main(argv=None):
             kind = "stand_right" if "holdout" in item else "reversal"
             probe_clips += probe_collect(item, kind, 32, limit=2)
         print("[dit96] probe clips: %d" % len(probe_clips), flush=True)
+    from gamewm.eval.action_fork import action_fork
+    fork_path = out / "action.csv"
+    if not fork_path.exists():
+        with fork_path.open("w", newline="") as fh:
+            csv.writer(fh).writerow(["step", "rms_delta", "dx_right", "dx_left", "dx_gap"])
     probe_path = out / "probe.csv"
     if probe_clips and not probe_path.exists():
         with probe_path.open("w", newline="") as fh:
             csv.writer(fh).writerow(["step", "n", "pan_err_med", "pan_model_med", "pan_gt_med",
                                      "mse_model_med", "mse_copy_med", "boundary_med", "success_rate"])
+
+    def denoise_psnr(obs, tgt, act5):
+        """Single-step denoise PSNR at the parent's validation sigmas (comparable to 35.13 dB)."""
+        vals = []
+        for sig in VAL_SIGMAS:
+            s = torch.cat([torch.full((obs.shape[0], CTX), SIGMA_MIN, device=dev),
+                           torch.full((obs.shape[0], 1), sig, device=dev)], dim=1)
+            xn = tgt + torch.randn_like(tgt) * sig
+            full = torch.cat([obs, xn.unsqueeze(1)], dim=1)
+            with torch.no_grad():
+                d = ema.denoise(full, s, act5)[:, -1]
+            mse = float(((d.clamp(-1, 1) - tgt) ** 2).mean())
+            vals.append(10.0 * math.log10(4.0 / max(mse, 1e-12)))
+        return float(sum(vals) / len(vals))
 
     def evaluate(ds, tag, use_val=True):
         if ds is None:
@@ -163,7 +191,7 @@ def main(argv=None):
             pred = euler_sample(ema, ctx, act5)
         ema.train()
         p = psnr_u8(to_u8(pred[:, 0].float()), to_u8(torch.from_numpy(tgt).to(dev).float()))
-        return p
+        return p, denoise_psnr(ctx, torch.from_numpy(tgt).to(dev).float(), act5)
 
     gen = torch.Generator(device=dev)
     gen.manual_seed(args.seed + 1234)
@@ -196,19 +224,36 @@ def main(argv=None):
         with torch.no_grad():
             for pe, pm in zip(ema.parameters(), model.parameters()):
                 pe.mul_(0.999).add_(pm.detach(), alpha=0.001)
+        # thermal duty cycle: the cheap transformer pins the GPU at 100 % and overheats, unlike the
+        # conv U-Net which was memory-bound. Cap the wall time per update.
+        if args.max_step_sec > 0:
+            _spent = time.time() - t0
+            if _spent < args.max_step_sec:
+                time.sleep(args.max_step_sec - _spent)
         dt = time.time() - t0
         loss_avg = tot / args.grad_accum
         if step % 25 == 0:
             print("[dit96] step %6d/%d loss %.4f lr %.2e %.3fs" % (step, args.steps, loss_avg, lr, dt), flush=True)
             log_w.writerow([step, "%.5f" % loss_avg, "%.3e" % lr, "%.4f" % dt, "train"]); log_fh.flush()
         if step > 0 and step % args.val_every == 0:
-            last_val = evaluate(val_ds, "val")
-            tp = evaluate(test_ds, "test", use_val=False)
+            last_val, vden = evaluate(val_ds, "val")
+            tp, _ = evaluate(test_ds, "test", use_val=False)
             with met_path.open("a", newline="") as fh:
                 csv.writer(fh).writerow([step, "%.5f" % loss_avg, "%.3e" % lr, "%.4f" % dt,
                                          "%.3f" % last_val, "%.3f" % tp,
-                                         "%.2f" % (sum(ffull) / len(ffull))])
-            print("[dit96] VAL step %d psnr %.3f | test %.3f" % (step, last_val, tp), flush=True)
+                                         "%.2f" % (sum(ffull) / len(ffull)),
+                                         "%.3f" % vden])
+            print("[dit96] VAL step %d sample %.3f | test %.3f | denoise %.3f (parent protocol)"
+                  % (step, last_val, tp, vden), flush=True)
+        if step > 0 and step % args.probe_every == 0:
+            fx = torch.from_numpy(np.ascontiguousarray(clip.frames)).to(dev)
+            fa = torch.from_numpy(np.asarray(clip.act)).to(dev).long()
+            fk = action_fork(ema, fx, fa, SIGMA_MIN, dev)
+            with fork_path.open("a", newline="") as fh:
+                csv.writer(fh).writerow([step, "%.4f" % fk["rms_delta"], "%.3f" % fk["dx_right"],
+                                         "%.3f" % fk["dx_left"], "%.3f" % fk["dx_gap"]])
+            if step % (args.probe_every * 10) == 0:
+                print("[dit96] FORK step %d rms %.4f dx_gap %+.3f" % (step, fk["rms_delta"], fk["dx_gap"]), flush=True)
         if probe_clips and step > 0 and step % args.probe_every == 0:
             rows = probe_run(DitSampler(ema), probe_clips, steps=32)
             sm = probe_sum(rows)
