@@ -125,3 +125,7 @@ The existing paced v11 production run averaged 0.11178 s active and 0.27390 s wa
 ## 2026-11-29 — five-context dashboard parity
 
 The scratch VAE renderer matched all 38 filenames from `edm96_bal` step 2,000, including the current manifest and legacy aliases. Preview and train GT run/start pairs matched the legacy manifest. FFprobe verified every MP4 at 16 Hz, with 48 frames for full clips and 12 for shorts. CPU data loading and writing with stub predictions took 5.0 s. Full GPU report cost remains unmeasured. See [the media protocol](../vae96_design.md#five-context-dashboard-media).
+
+## 2026-11-29 — v13 pre-migration baseline
+
+Logged branch counts (log rows rather than individual updates) are all feedback for `edm96_world` (2,457) and `edm96_bal` (2,400). `edm96_long` logged 991 feedback, 3,024 ordinary and 120 generated rows. The balanced run reached 35.126 dB one-step validation PSNR. Five complete VAE production reports through step 40,500 had median 0.170 s/update including reporting, with 0.036 s forward, 0.067 s backward and 20.96 s/report. Adding one backward and forward plus about 0.005 s in codec work projects 0.278 s/update. The earlier rollout-calibrated Gaussian replacement was withdrawn as a training recipe. The two-target forecast and long-horizon benefit await GPU measurement.

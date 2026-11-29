@@ -27,9 +27,14 @@ class TinyDenoiser(nn.Module):
     def __init__(self):
         super().__init__()
         self.bias = nn.Parameter(torch.tensor(0.01))
+        self.condition = nn.Sequential(nn.Linear(292, 1, bias=False))
+        nn.init.zeros_(self.condition[0].weight)
 
-    def denoise(self, context, noisy, slots, sigma):
-        return 0.45 * noisy + self.bias * context[:, -8:] + 0.0001 * slots[:, -1, None, None, None]
+    def denoise(self, context, noisy, slots, sigma, history_sigma=None):
+        if history_sigma is None:
+            history_sigma = sigma.new_zeros((len(sigma), 4))
+        conditioning = self.condition(F.pad(history_sigma, (288, 0))).reshape(-1, 1, 1, 1)
+        return 0.45 * noisy + self.bias * context[:, -8:] + 0.0001 * slots[:, -1, None, None, None] + conditioning
 
 
 class TinyCodec(nn.Module):
@@ -98,9 +103,9 @@ def stub_nvml(monkeypatch, device):
 
 
 class SyntheticStaging(Staging):
-    def __init__(self, *_):
-        self.frames = torch.empty(32, 7, 3, 64, 96, dtype=torch.uint8)
-        self.slots = torch.empty(32, 7, dtype=torch.int64)
+    def __init__(self, *_, max_length=6):
+        self.frames = torch.empty(32, max_length, 3, 64, 96, dtype=torch.uint8)
+        self.slots = torch.empty(32, max_length, dtype=torch.int64)
 
     def fill(self, offset, count, length, rng):
         pixels = torch.from_numpy(rng.integers(0, 256, (count, length), dtype=np.uint8))
@@ -156,7 +161,7 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
 
     hooks = {
         "Native96": Dataset,
-        "build_pools": lambda _: ({}, {"synthetic": True}),
+        "build_pools": lambda *_, **__: ({}, {"synthetic": True}),
         "fixed_windows": lambda _: (clip[:, :5], slots[:, :5]),
         "frozen_rollout": lambda _: (clip, slots, {"run": "synthetic", "start": 1, "data_root": str(tmp_path)}),
         "load_codec": load_test_codec,
@@ -170,6 +175,15 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     stub_nvml(monkeypatch, FakeNVML())
     for name, value in hooks.items():
         monkeypatch.setattr(trainer, name, value)
+    def evaluation_only(*args, **kwargs):
+        import inspect
+
+        assert not any(frame.function in {"update", "batch_inputs"} for frame in inspect.stack())
+        return original_sampler(*args, **kwargs)
+
+    original_sampler = world.sample_latents
+    monkeypatch.setattr(world, "sample_latents", evaluation_only)
+    monkeypatch.setattr(trainer, "sample_latents", evaluation_only, raising=False)
     monkeypatch.setattr(evaluation, "next_frame", cpu_next)
     monkeypatch.setattr(evaluation, "write_dashboard_media",
                         lambda out, step, root, generate: write_media(out, step, clip[:, 4:], generate(clip, slots)))
@@ -220,6 +234,7 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
         assert all(row["temp"] == "91" for row in log)
         assert float(log[1]["duty_wait_s_per_update"]) == float(log[1]["cooldown_wait_s_per_update"]) == 0
         assert float(log[1]["wall_with_reporting_s_per_update"]) > 0
+        assert float(log[1]["self_forcing_s_per_update"]) == 0
         telemetry = json.loads((out / "runtime.json").read_text())
         assert telemetry["max_sampled_temp"] == 91
         assert telemetry["peak_device_sampled_mib"] == 123
@@ -235,8 +250,9 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     checkpoint = torch.load(out / "latest.pt", weights_only=True)
     assert checkpoint["kind"] == world.KIND and checkpoint["step"] == 2
     assert checkpoint["optimizer"]["state"][0]["step"].item() == 2
+    assert checkpoint["feedback_frac"] == 1.0
     assert {"config.yaml", "runtime.json", "profile.json"} <= {path.name for path in out.iterdir()}
-    assert "2026-11-29_12_passive-gpu-monitoring" in (out / "config.yaml").read_text()
+    assert trainer.GOAL in (out / "config.yaml").read_text()
     names = {
         "compare_step0000002_ctx0_3s.mp4", "long_0000002_ctx0_3s.mp4", "step0000002_ctx0_3s_grid.png",
     }
@@ -270,6 +286,14 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     # Legacy checkpoint and log schema, with an update beyond the saved checkpoint.
     resumed["thermal"] = {"pause_temp": 1, "resume_temp": 0, "duty": 0.01}
     resumed["steps"] = 4
+    for key in ("feedback_frac", "history_rng"):
+        del resumed[key]
+    for key in ("model", "ema"):
+        name = "condition.0.weight"
+        resumed[key][name] = resumed[key][name][:, :288].contiguous()
+    for moment in ("exp_avg", "exp_avg_sq"):
+        state = resumed["optimizer"]["state"][1]
+        state[moment] = state[moment][:, :288].contiguous()
     torch.save(resumed, out / "latest.pt")
     raw_columns = list(scores[0])[:list(scores[0]).index("val_codec_ceiling_psnr")]
     with (out / "metrics.csv").open("w", newline="") as stream:
@@ -407,21 +431,18 @@ def test_process_log_cannot_rotate_a_checkpoint(tmp_path, alias):
 
 
 def test_prefetch_does_not_commit_unconsumed_rng():
-    counts = [(26, 6, 0, 0), (19, 7, 4, 2), (20, 6, 5, 1)]
     serial, parallel = np.random.default_rng(90), np.random.default_rng(90)
     with ThreadPoolExecutor(max_workers=1) as worker:
-        prefetch = trainer.WindowPrefetch(SyntheticStaging(), SyntheticStaging(), worker)
-        prefetch.submit(counts[0], parallel)
+        prefetch = trainer.WindowPrefetch(SyntheticStaging(), SyntheticStaging(), worker, 6)
+        prefetch.submit(parallel)
         pointers = []
-        for i, row in enumerate(counts):
-            next_counts = counts[i + 1] if i + 1 < len(counts) else None
-            expected = SyntheticStaging().prepare(row, serial)
-            observed = prefetch.take(parallel, next_counts)
-            pointers.append(observed[0][0].data_ptr())
+        for i in range(3):
+            expected = SyntheticStaging().fill(0, trainer.BATCH, 6, serial)
+            observed = prefetch.take(parallel, i < 2)
+            pointers.append(observed[0].data_ptr())
             assert parallel.bit_generator.state == serial.bit_generator.state
-            for pair, reference in zip(observed, expected, strict=True):
-                for tensor, truth in zip(pair, reference, strict=True):
-                    torch.testing.assert_close(tensor, truth)
+            for tensor, truth in zip(observed, expected, strict=True):
+                torch.testing.assert_close(tensor, truth)
         assert pointers[0] == pointers[2] and pointers[0] != pointers[1]
 
 
@@ -473,11 +494,12 @@ def test_production_codec_admission(tmp_path, monkeypatch, pooled, fifth, smoke,
     class PoolPreflightReached(Exception):
         pass
 
-    def stop_before_gpu(_):
+    def stop_before_gpu(_, *, lengths):
+        assert lengths == (6,)
         raise PoolPreflightReached
 
     args = SimpleNamespace(out=tmp_path, resume=False, smoke=False, steps=469840, hours=44,
-                           gt_history_only=False, root=tmp_path, codec=tmp_path / "codec.pt")
+                           gt_history_only=False, feedback_frac=None, root=tmp_path, codec=tmp_path / "codec.pt")
     saved = {"self_test": {"reconstruction_psnr": pooled, "frame_psnr": [pooled] * 4 + [fifth]},
              "step": 128000, "smoke": smoke}
     (tmp_path / "manifest.json").write_text("{}")

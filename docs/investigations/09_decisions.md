@@ -83,3 +83,7 @@ The old raw RGB short-horizon thresholds could reject a perfect latent predictio
 ## 2026-11-29 — passive GPU telemetry
 
 The operator removed process-side temperature aborts and all thermal pacing. The NVIDIA driver and firmware own hardware protection because they directly control clocks and emergency thresholds. The trainer observes GPU temperature and memory, warns on driver-reported thermal clock slowdown, and never changes the training schedule on that basis. See [goal v12](../goals/2026-11-29_12_passive-gpu-monitoring.md).
+
+## 2026-11-29 — two-target VAE feedback
+
+Port the six-frame feedback update shared by the two stronger EDM baselines. Reuse the first supervised denoise through RGB8 and the frozen VAE for the second target. Keep real-context noise on 37.5% of windows with per-slot sigma labels. Retire the VAE 80k generated-history switch and the proposed drift-only corruption. The feedback comparison isolates the second target by using the same six-frame pool and noise distribution in the one-target control. See [goal v13](../goals/2026-11-29_13_two-target-feedback.md).

@@ -59,3 +59,7 @@ The laptop's v7 telemetry showed 200 MiB peak allocator reservation on a 6 GB de
 ## 2026-11-29 — v11 to v12
 
 [Goal v12](../goals/2026-11-29_12_passive-gpu-monitoring.md) removes the sampled temperature abort, cooldown waits and duty pacing. NVML observes temperature and memory. Hardware protection stays with the NVIDIA driver and firmware. The evaluation recipe, checkpoints, wall deadline and update budget carry forward.
+
+## 2026-11-29 — v12 to v13
+
+[Goal v13](../goals/2026-11-29_13_two-target-feedback.md) replaces the scheduled generated-history branch with always-on two-target feedback based on the `edm96_world` and `edm96_bal` branch logs. V13 keeps the seven-call sampler for evaluation and deployment and preserves the existing deadline, update budget and release gates.

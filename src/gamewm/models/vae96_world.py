@@ -14,7 +14,9 @@ from gamewm.models.vae96 import CHANNELS, SHAPE, VAE96
 WIDTH, DEPTH, HEADS, HEAD_WIDTH = 512, 20, 8, 64
 GRID_H, GRID_W = SHAPE[1] // 2, SHAPE[2] // 2
 TOKENS = GRID_H * GRID_W
-PARAMETERS = 67_281_376
+LEGACY_CONDITION, HISTORY_SLOTS = 288, 4
+HISTORY_SIGMA_MAX = 0.06
+PARAMETERS = 67_283_424
 KIND = "vae96_world"
 
 
@@ -57,7 +59,9 @@ class VAEWorld96(nn.Module):
         super().__init__()
         self.patch = nn.Conv2d(5 * CHANNELS, WIDTH, 2, stride=2)
         self.actions = nn.Embedding(12, 32)
-        self.condition = nn.Sequential(nn.Linear(288, WIDTH), nn.SiLU(), nn.Linear(WIDTH, 64))
+        self.condition = nn.Sequential(nn.Linear(LEGACY_CONDITION + HISTORY_SLOTS, WIDTH), nn.SiLU(), nn.Linear(WIDTH, 64))
+        with torch.no_grad():
+            self.condition[0].weight[:, LEGACY_CONDITION:].zero_()
         self.blocks = nn.ModuleList(Block() for _ in range(DEPTH))
         self.norm = nn.LayerNorm(WIDTH)
         self.readout = nn.Linear(WIDTH, 4 * CHANNELS)
@@ -66,9 +70,14 @@ class VAEWorld96(nn.Module):
         if sum(p.numel() for p in self.parameters()) != PARAMETERS:
             raise RuntimeError("Goal v9 parameter count mismatch")
 
-    def raw(self, context, target, slots, sigma):
+    def raw(self, context, target, slots, sigma, history_sigma=None):
         phase = (sigma.log() / 4)[:, None] * self.frequencies
-        condition = self.condition(torch.cat((self.actions(slots).flatten(1), phase.sin(), phase.cos()), -1))
+        if history_sigma is None:
+            history_sigma = sigma.new_zeros((len(sigma), HISTORY_SLOTS))
+        # One monotone, dimensionless feature per slot. Zero means no injected noise.
+        degradation = torch.log1p(history_sigma / HISTORY_SIGMA_MAX)
+        condition = self.condition(torch.cat(
+            (self.actions(slots).flatten(1), phase.sin(), phase.cos(), degradation), dim=-1))
         x = self.patch(torch.cat((context, target), dim=1).contiguous(memory_format=torch.channels_last))
         x = x.flatten(2).transpose(1, 2)
         x = x + self.position.to(x.dtype)
@@ -79,12 +88,12 @@ class VAEWorld96(nn.Module):
         x = self.readout(x).transpose(1, 2).reshape(-1, 4 * CHANNELS, GRID_H, GRID_W)
         return F.pixel_shuffle(x, 2)
 
-    def denoise(self, context, noisy, slots, sigma):
+    def denoise(self, context, noisy, slots, sigma, history_sigma=None):
         variance = sigma.square() + SIGMA_DATA ** 2
         c_in = variance.rsqrt()[:, None, None, None]
         c_skip = (SIGMA_DATA ** 2 / variance)[:, None, None, None]
         c_out = (sigma * SIGMA_DATA)[:, None, None, None] * c_in
-        raw = self.raw(context, c_in * noisy, slots, sigma)
+        raw = self.raw(context, c_in * noisy, slots, sigma, history_sigma)
         return c_skip * noisy + c_out * raw.float()
 
 
@@ -94,15 +103,16 @@ def encode_frames(codec, frames):
         return codec.encode(frames.flatten(0, 1)).unflatten(0, frames.shape[:2])
 
 
-def loss(model, context, clean, slots, generator=None):
+def loss(model, context, clean, slots, generator=None, *, history_sigma=None, return_estimate=False):
     sigma = training_sigma(len(clean), clean.device, generator)
     sigma_image = sigma[:, None, None, None]
     noisy = clean + sigma_image * torch.randn(clean.shape, device=clean.device, generator=generator)
     sdpa, amp = model_compute()
     with sdpa, amp:
-        estimate = model.denoise(context.flatten(1, 2), noisy, slots, sigma)
+        estimate = model.denoise(context.flatten(1, 2), noisy, slots, sigma, history_sigma)
     weight = (sigma_image.square() + SIGMA_DATA ** 2) / (sigma_image * SIGMA_DATA).square()
-    return (weight * (estimate - clean).square()).mean()
+    value = (weight * (estimate - clean).square()).mean()
+    return (value, estimate.detach()) if return_estimate else value
 
 
 @torch.no_grad()
@@ -127,12 +137,19 @@ def sample_latents(model, codec, context, slots, generator=None, *, check_finite
         return codec.decode(result, check_finite=True) if check_finite else codec.decode(result)
 
 
+def pad_condition_weight(state):
+    weight = state["condition.0.weight"]
+    if weight.shape[1] == LEGACY_CONDITION:
+        return {**state, "condition.0.weight": F.pad(weight, (0, HISTORY_SLOTS))}
+    return state
+
+
 def restore_world(state, device="cuda"):
     require_cuda()
     if state.get("kind") != KIND or torch.device(device).type != "cuda":
         raise ValueError("Expected a goal v9 world checkpoint and a CUDA device")
     model, codec = VAEWorld96(), VAE96()
-    model.load_state_dict(state["ema"])
+    model.load_state_dict(pad_condition_weight(state["ema"]))
     codec.load_state_dict(state["codec"])
     return model.to(device).eval(), codec.to(device).eval().requires_grad_(False), state["step"]
 

@@ -26,11 +26,11 @@ class Pool:
         return zip(self.runs[indices], self.starts[indices])
 
 
-def build_pools(dataset):
+def build_pools(dataset, lengths=(5, 6, 7)):
     """Audit eligible runs, action changes and within-run top motion for each length."""
     if dataset.split != "train" or dataset.valid_dir != "valid":
         raise ValueError("History pools require the native train split and train validity mask")
-    eligible = {length: dataset._pool(length, "valid") for length in (5, 6, 7)}
+    eligible = {length: dataset._pool(length, "valid") for length in lengths}
     parts = {length: [] for length in eligible}
     for run, name in enumerate(dataset.names):
         # Measure each final pair once across all lengths.
@@ -89,10 +89,10 @@ def build_pools(dataset):
 
 class Staging:
     """One pinned slab reused after the preceding synchronized update."""
-    def __init__(self, dataset, pools, batch):
+    def __init__(self, dataset, pools, batch, max_length=7):
         self.dataset, self.pools = dataset, pools
-        self.frames = torch.empty((batch, 7, 3, 64, 96), dtype=torch.uint8, pin_memory=True)
-        self.slots = torch.empty((batch, 7), dtype=torch.int64, pin_memory=True)
+        self.frames = torch.empty((batch, max_length, 3, 64, 96), dtype=torch.uint8, pin_memory=True)
+        self.slots = torch.empty((batch, max_length), dtype=torch.int64, pin_memory=True)
 
     def fill(self, offset, count, length, rng):
         frames = self.frames[offset:offset + count, :length]

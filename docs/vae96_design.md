@@ -78,3 +78,15 @@ The VAE world trainer writes the full EDM preview set every 500 updates. Media u
 Each preview context writes a labelled `compare_stepNNNNNNN_ctxK_3s.mp4`, test `gt_NNNNNNN_ctxK_3s.mp4`, model `long_NNNNNNN_ctxK_3s.mp4`, `short_NNNNNNN_ctxK_12f.mp4`, `short_model_NNNNNNN_ctxK_12f.mp4`, `stepNNNNNNN_ctxK_3s_grid.png`, and the separate `train_gt_NNNNNNN_ctxK_3s.mp4`. Context 0 supplies `step_NNNNNNN_s0.mp4` and `.png` aliases. The latest `media_manifest.json` records run and action-window provenance. A scratch render matched all 38 filenames from `edm96_bal` step 2,000 and selected the same ten run/start pairs.
 
 The renderer batches the five preview contexts at each of the 48 rollout steps. Both shorts are cut from existing frames, and the GT-only files require no model calls. CPU reading and encoding of the full set with stub predictions took 5.0 s. A conservative planning estimate for the full trainer report is about 39 s, based on the previous 11 s report plus 5 s writing and five serial 48-frame rollouts at the recorded 94.5 ms batch-one p95. Real batched GPU cost is pending the next restarted report.
+
+## V13 two-target feedback
+
+[Goal v13](goals/2026-11-29_13_two-target-feedback.md) supersedes the earlier history schedules in this note. Resume the production checkpoint with the usual `--resume --skip-preflight --force` invocation. The first resumed report records feedback fraction 1 and updates the pool audit to length six. The existing deadline and 400,000-update cap carry over.
+
+For the feedback ablation, preserve a copy of the same **pre-migration** checkpoint in a separate control run directory. Resume that copy with the same arguments plus `--feedback-frac 0`. Keep the control directory and process log distinct. Match elapsed training GPU time from the fork point using the active plus reporting wall times in the two logs. Save paired checkpoints near 2,000 and 5,000 feedback updates. Both branches use 37.5% corruption and the same native six-frame window pool. The one-target branch uses its first GT target only. The already migrated checkpoint records the fraction and rejects changing it on a later resume.
+
+Use the paired VAE-only rollout check with paths to those two checkpoints. The JSON includes fixed test run names and starts, both step counts, the h1 delta, free and GT-reset MSE, and the rollout screen. Apply the existing certified action checks separately before the retain/drop decision.
+
+```bash
+env PYTHONPATH=src scripts/detach.sh "$PAIR_LOG" "$PYTHON" -m gamewm.scripts.vae96_feedback_check --root "$REPO" --feedback "$FEEDBACK_CKPT" --control "$CONTROL_CKPT" --out "$PAIR_JSON"
+```

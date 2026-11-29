@@ -23,7 +23,8 @@ from gamewm.data.residual96 import Staging, build_pools
 from gamewm.models.residual96_codec import manifest_digest, rgb8, rgb_float
 from gamewm.models.vae96 import VAE96
 from gamewm.models.vae96_world import (
-    KIND, TOKENS, VAEWorld96, encode_frames, latency, loss, require_cuda, sample_latents,
+    HISTORY_SIGMA_MAX, HISTORY_SLOTS, KIND, LEGACY_CONDITION, TOKENS, VAEWorld96, encode_frames, latency, loss,
+    pad_condition_weight, require_cuda,
 )
 from gamewm.train.residual96_eval import check_media, fixed_windows, frozen_rollout
 from gamewm.train.residual96_runtime import (
@@ -37,8 +38,8 @@ BATCH = 32
 REPORT_EVERY = 500
 WARMUP = 2000
 SMOKE_STEPS = 20
-EARLY = ((26, 6, 0, 0), (25, 7, 0, 0), (26, 6, 0, 0), (25, 7, 0, 0), (26, 6, 0, 0))
-LATE = ((19, 7, 4, 2), (19, 6, 5, 2), (19, 6, 5, 2), (19, 7, 5, 1), (20, 6, 5, 1))
+GOAL = "2026-11-29_13_two-target-feedback"
+HISTORY_CORRUPT_PROB = 0.375
 STAGES = ("staging", "codec_encode", "self_forcing", "forward", "backward", "optimizer", "ema")
 STEP_COLUMNS = ("step", "loss", "lr", "s_per_step", "active_s_per_step", "temp")
 TIMING_COLUMNS = (
@@ -78,27 +79,28 @@ class StageTimings:
 
 class WindowPrefetch:
     """Fill one future CPU batch while the other pinned buffer may be in CUDA use."""
-    def __init__(self, first, second, worker):
+    def __init__(self, first, second, worker, length):
         self.slabs = (first, second)
-        self.worker = worker
+        self.worker, self.length = worker, length
         self.index = 0
 
     @staticmethod
-    def prepare(slab, counts, rng_state):
+    def prepare(slab, rng_state, length):
         rng = np.random.default_rng(0)
         rng.bit_generator.state = rng_state
-        return slab.prepare(counts, rng), rng.bit_generator.state
+        return slab.fill(0, BATCH, length, rng), rng.bit_generator.state
 
-    def submit(self, counts, rng):
-        self.pending = self.worker.submit(self.prepare, self.slabs[self.index], counts, rng.bit_generator.state)
+    def submit(self, rng):
+        self.pending = self.worker.submit(self.prepare, self.slabs[self.index],
+                                               rng.bit_generator.state, self.length)
         self.index ^= 1
 
     def take(self, rng, following):
         clips, rng_state = self.pending.result()
         # A checkpoint records consumed windows only, even with a speculative batch pending.
         rng.bit_generator.state = rng_state
-        if following is not None:
-            self.submit(following, rng)
+        if following:
+            self.submit(rng)
         return clips
 
 
@@ -108,61 +110,102 @@ def learning_rate(step, total):
     return 2e-5 + 9e-5 * (1 + math.cos(math.pi * (step - WARMUP) / (total - WARMUP)))
 
 
-@torch.no_grad()
-def batch_inputs(clips, ema, codec, counts, timings):
-    clean, _, one, two = counts
-    with timings.stage("staging"):
-        (frames, slots), *feedback = [tuple(t.cuda(non_blocking=True) for t in clip) for clip in clips]
-    with timings.stage("codec_encode"):
-        pixels = rgb_float(frames[clean:, 2:4])
-        frames[clean:, 2:4] = rgb8(pixels + torch.randn_like(pixels) * 0.02)
-        ordinary = encode_frames(codec, frames)
-    if not one + two:
-        return ordinary[:, :4], ordinary[:, 4], slots
+def corrupt_history(frames, generator, *, enabled):
+    """Inject one shared pixel sigma per selected window, with independent element noise."""
+    first_four = frames[:, :HISTORY_SLOTS]
+    if not enabled:
+        return first_four, torch.zeros(first_four.shape[:2], device=frames.device)
+    selected, uniform = torch.rand((2, len(frames)), device=frames.device, generator=generator)
+    sigma = torch.where(selected < HISTORY_CORRUPT_PROB, uniform * HISTORY_SIGMA_MAX, 0.)
+    weight = sigma[:, None, None, None, None]
+    pixels = rgb_float(first_four)
+    noise = torch.randn(pixels.shape, device=pixels.device, generator=generator)
+    corrupted = rgb8(pixels + weight * noise)
+    return torch.where(weight == 0, first_four, corrupted), sigma[:, None].expand(-1, HISTORY_SLOTS)
 
-    (six, six_slots), (seven, seven_slots) = feedback
+
+@torch.no_grad()
+def batch_inputs(clip, codec, generator, timings, *, feedback, corrupt):
+    with timings.stage("staging"):
+        frames, slots = (t.cuda(non_blocking=True) for t in clip)
     with timings.stage("codec_encode"):
-        seed_and_target = torch.cat((six[:, (0, 1, 2, 3, 5)], seven[:, (0, 1, 2, 3, 6)]))
-        encoded = encode_frames(codec, seed_and_target)
-    seeds, targets = encoded[:, :4], encoded[:, 4]
-    initial = torch.cat((six_slots[:, :5], seven_slots[:, :5]))
-    with timings.stage("self_forcing"):
-        first = sample_latents(ema, codec, seeds, initial)
-    # Decode and round in the sampler, then re-encode exactly as live RGB8 feedback does.
+        history, sigma = corrupt_history(frames, generator, enabled=corrupt)
+        targets = frames[:, 4:] if feedback else frames[:, 4:5]
+        encoded = encode_frames(codec, torch.cat((history, targets), dim=1))
+    return encoded, slots, sigma
+
+
+@torch.no_grad()
+def encode_feedback(codec, estimate):
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        pixels = codec.decode(estimate)
+        return codec.encode(pixels)
+
+
+def backward_targets(model, codec, encoded, slots, sigma, timings, *, feedback, generator=None):
+    history = encoded[:, :4]
+    with timings.stage("forward"):
+        first = loss(model, history, encoded[:, 4], slots[:, :5], generator,
+                     history_sigma=sigma, return_estimate=feedback)
+    if not feedback:
+        with timings.stage("backward"):
+            first.backward()
+        return first.detach()
+
+    first, estimate = first
+    with timings.stage("backward"):
+        (0.5 * first).backward()
+    # Release pass one's graph before constructing pass two. The estimate is detached.
+    first_value = first.detach()
+    del first
     with timings.stage("codec_encode"):
-        shifted = torch.cat((seeds[:, 1:], encode_frames(codec, first[:, None])), dim=1)
-    with timings.stage("self_forcing"):
-        second = sample_latents(ema, codec, shifted[one:], seven_slots[:, 1:6])
-    with timings.stage("codec_encode"):
-        second_history = torch.cat((shifted[one:, 1:], encode_frames(codec, second[:, None])), dim=1)
-    return (torch.cat((ordinary[:, :4], shifted[:one], second_history)),
-            torch.cat((ordinary[:, 4], targets)),
-            torch.cat((slots, six_slots[:, 1:6], seven_slots[:, 2:7])))
+        shifted = torch.cat((history[:, 1:], encode_feedback(codec, estimate)[:, None]), dim=1)
+        shifted_sigma = torch.cat((sigma[:, 1:], torch.zeros_like(sigma[:, :1])), dim=1)
+    with timings.stage("forward"):
+        second = loss(model, shifted, encoded[:, 5], slots[:, 1:6], generator, history_sigma=shifted_sigma)
+    with timings.stage("backward"):
+        (0.5 * second).backward()
+    return 0.5 * (first_value + second.detach())
+
+
+def restore_optimizer(optimizer, state, condition_weight):
+    optimizer.load_state_dict(state)
+    if condition_weight is None:
+        return
+    for name in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+        moment = optimizer.state[condition_weight].get(name)
+        if moment is not None and moment.shape == (condition_weight.shape[0], LEGACY_CONDITION):
+            optimizer.state[condition_weight][name] = torch.nn.functional.pad(moment, (0, HISTORY_SLOTS))
 
 
 class Trainer:
-    def __init__(self, staging, codec, guard, seed):
+    def __init__(self, staging, codec, guard, seed, *, length, feedback, corrupt):
         self.staging, self.codec, self.guard = staging, codec, guard
+        self.length, self.feedback, self.corrupt = length, feedback, corrupt
         self.rng = np.random.default_rng(seed)
         torch.manual_seed(seed)
         self.model = VAEWorld96().cuda()
         # Sampling always runs under no_grad. Keep FP32 leaves eligible for the
         # autocast weight cache across the seven EMA denoises.
         self.ema = deepcopy(self.model).eval()
+        device = next(self.model.parameters()).device
+        self.history_rng = torch.Generator(device=device).manual_seed(seed + 77191)
         self.parameters = list(self.model.parameters())
         self.ema_parameters = list(self.ema.parameters())
         self.opt = torch.optim.AdamW(self.parameters, betas=(0.9, 0.999), weight_decay=0.01, fused=True)
 
     def rng_state(self):
         return {"numpy_rng": self.rng.bit_generator.state, "cpu_rng": torch.get_rng_state(),
-                "cuda_rng": torch.cuda.get_rng_state()}
+                "cuda_rng": torch.cuda.get_rng_state(), "history_rng": self.history_rng.get_state()}
 
     def restore_rng(self, state):
         self.rng.bit_generator.state = state["numpy_rng"]
         torch.set_rng_state(state["cpu_rng"])
         torch.cuda.set_rng_state(state["cuda_rng"])
+        if "history_rng" in state:
+            self.history_rng.set_state(state["history_rng"])
 
-    def update(self, counts, lr, *, measure=False, prefetch=None, following=None):
+    def update(self, lr, *, measure=False, prefetch=None, following=False):
         timings = StageTimings(measure, self.parameters[0].is_cuda)
         before = time.monotonic()
         with self.guard.burst():
@@ -172,12 +215,11 @@ class Trainer:
                 group["lr"] = lr
             with timings.stage("staging", host=True):
                 clips = (prefetch.take(self.rng, following) if prefetch is not None
-                         else self.staging.prepare(counts, self.rng))
-            history, target, slots = batch_inputs(clips, self.ema, self.codec, counts, timings)
-            with timings.stage("forward"):
-                value = loss(self.model, history, target, slots)
-            with timings.stage("backward"):
-                value.backward()
+                         else self.staging.fill(0, BATCH, self.length, self.rng))
+            encoded, slots, sigma = batch_inputs(
+                clips, self.codec, self.history_rng, timings, feedback=self.feedback, corrupt=self.corrupt)
+            value = backward_targets(self.model, self.codec, encoded, slots, sigma, timings,
+                                     feedback=self.feedback)
             with timings.stage("optimizer"):
                 torch.nn.utils.clip_grad_norm_(self.parameters, 1.0, error_if_nonfinite=True)
                 self.opt.step()
@@ -192,30 +234,18 @@ class Trainer:
         return scalar, end - active, end - before, measured
 
 
-def profile(trainer, windows, clip, args, payload, start_step, total, cutoff, early, late):
+def profile(trainer, windows, clip, args, payload, start_step, total, cutoff):
     guard = trainer.guard
     state = trainer.rng_state()
     torch.cuda.reset_peak_memory_stats()
-    # Bring kernels and AdamW state up to steady load with the late mix.
     warm_start = time.monotonic()
     i = 0
-    while i < len(late) or time.monotonic() - warm_start < args.profile_seconds:
-        trainer.update(late[i % len(late)], lr=0.0)
+    while i < 5 or time.monotonic() - warm_start < args.profile_seconds:
+        trainer.update(lr=0.0)
         i += 1
-    results = {}
-    for label, counts in (("early", early), ("late", late)):
-        measured = [trainer.update(row, lr=0.0)[1:3] for row in counts * 2]
-        results[f"{label}_active_s_per_update"], results[f"{label}_wall_s_per_update"] = map(
-            statistics.mean, zip(*measured))
-        results[f"{label}_duty_s_per_update"] = 0.0
-        results[f"{label}_cooldown_s_per_update"] = 0.0
-    remaining = total - start_step
-    early_remaining = max(total // 5 - start_step, 0)
-    early_share = early_remaining / max(remaining, 1)
-    results["active_s_per_update"] = (early_share * results["early_active_s_per_update"]
-                                     + (1 - early_share) * results["late_active_s_per_update"])
-    update_wall = (early_share * results["early_wall_s_per_update"]
-                   + (1 - early_share) * results["late_wall_s_per_update"])
+    measured = [trainer.update(lr=0.0)[1:3] for _ in range(10)]
+    active, update_wall = map(statistics.mean, zip(*measured))
+    results = {"active_s_per_update": active, "wall_s_per_update": update_wall}
     print(json.dumps({**results, **guard.memory()}), flush=True)
     with TemporaryDirectory(prefix=".preflight-", dir=args.out) as staging:
         temp = Path(staging)
@@ -310,7 +340,16 @@ def train(args):
     final_report_only = state is not None and step == total
     cutoff = deadline - (1800 if not args.smoke and not final_report_only else 0)
     control = state["gt_history_only"] if state else args.gt_history_only
-    early, late = (((BATCH, 0, 0, 0),) * 5,) * 2 if control else (EARLY, LATE)
+    requested_feedback = args.feedback_frac
+    feedback_frac = state.get("feedback_frac") if state else None
+    if feedback_frac is not None and requested_feedback not in (None, feedback_frac):
+        raise ValueError("Resume preserves the checkpoint feedback fraction")
+    if feedback_frac is None:
+        feedback_frac = (0.0 if control else 1.0) if requested_feedback is None else requested_feedback
+    if control and feedback_frac:
+        raise ValueError("The clean GT-history-only control requires zero feedback")
+    # The comparison control shares the production window pool and uses its first target.
+    length = 5 if control else 6
     ds = Native96(root=args.root)
     manifest = manifest_digest(ds)
     if state and state["manifest_sha256"] != manifest:
@@ -336,23 +375,25 @@ def train(args):
                 )
     heldout = Native96("test", "train", root=ds.root)
     validation = Native96("train", "val", root=ds.root)
-    pools, audit = build_pools(ds)
+    pools, audit = build_pools(ds, lengths=(length,))
     windows, clip = fixed_windows(validation), frozen_rollout(heldout)
 
     with RunMonitor(cutoff) as guard:
         with guard.burst():
             codec = codec.cuda()
         with guard.burst():
-            trainer = Trainer(Staging(ds, pools, BATCH), codec, guard, args.seed)
+            trainer = Trainer(Staging(ds, pools, BATCH, max_length=length), codec, guard, args.seed,
+                              length=length, feedback=bool(feedback_frac), corrupt=not control)
         if state:
-            trainer.model.load_state_dict(state["model"])
-            trainer.ema.load_state_dict(state["ema"])
+            trainer.model.load_state_dict(pad_condition_weight(state["model"]))
+            trainer.ema.load_state_dict(pad_condition_weight(state["ema"]))
             trainer.restore_rng(state)
 
         def payload():
             return {
                 "kind": KIND, "step": step, "steps": total, "deadline": deadline, "smoke": args.smoke,
                 "manifest_sha256": manifest, "gt_history_only": control, "codec": codec.state_dict(),
+                "feedback_frac": feedback_frac,
                 "codec_report": codec_report, "codec_step": codec_step,
                 "model": trainer.model.state_dict(), "ema": trainer.ema.state_dict(),
                 "optimizer": trainer.opt.state_dict(), **trainer.rng_state(),
@@ -368,25 +409,27 @@ def train(args):
                           "tokens_per_prediction": TOKENS}
                 print(json.dumps(timing), flush=True)
             else:
-                timing = profile(trainer, windows, clip, args, payload, step, total, forecast_cutoff, early, late)
-            print(json.dumps({"native_pool_audit": audit, "codec": codec_report, "frozen_rollout": clip[2]}),
+                timing = profile(trainer, windows, clip, args, payload, step, total, forecast_cutoff)
+            print(json.dumps({"native_pool_audit": audit, "codec": codec_report, "frozen_rollout": clip[2],
+                              "goal": GOAL, "feedback_frac": feedback_frac}),
                   flush=True)
         if state:
-            trainer.opt.load_state_dict(state["optimizer"])
+            restore_optimizer(trainer.opt, state["optimizer"],
+                              trainer.model.condition[0].weight)
             recover(out, step)
             del state
         else:
             atomic_text(out / "config.yaml", yaml.safe_dump({
-                "goal": "2026-11-29_12_passive-gpu-monitoring", "model": KIND,
+                "goal": GOAL, "model": KIND,
                 "params": timing["parameters"], "tokens": TOKENS, "deadline": deadline, "manifest_sha256": manifest,
-                "data": {"context": 4, "target": 1, "root": str(ds.data), "frozen_rollout": clip[2]},
+                "data": {"context": 4, "target": 1 + int(feedback_frac), "root": str(ds.data), "frozen_rollout": clip[2]},
                 "train": {"steps": total, "batch_size": BATCH, "accumulation": 1, "smoke": args.smoke,
-                          "gt_history_only": control},
+                          "gt_history_only": control, "feedback_frac": feedback_frac},
             }))
             atomic_json(out / "codec_report.json", {"step": codec_step, **codec_report})
             atomic_text(out / "manifest.json", (ds.data / "manifest.json").read_text())
-            atomic_json(out / "pool_audit.json", audit)
         if not final_report_only:
+            atomic_json(out / "pool_audit.json", audit)
             atomic_json(out / ("resume_profile.json" if args.resume else "profile.json"), timing)
 
         active_times, wall_times = deque(maxlen=REPORT_EVERY), deque(maxlen=REPORT_EVERY)
@@ -403,6 +446,7 @@ def train(args):
                 "s_per_step": statistics.mean(wall_times) if wall_times else timing.get("wall_s_per_update_with_reporting"),
                 "active_s_per_step": statistics.mean(active_times) if active_times else timing.get("active_s_per_update"),
                 **guard.telemetry(),
+                "feedback_frac": feedback_frac,
                 "duty_wait_s": 0.0, "thermal_wait_s": 0.0,
                 "mem_used_mb": torch.cuda.memory_allocated() // 2**20,
                 "mem_reserved_mb": memory["peak_reserved_mib"], **memory,
@@ -420,19 +464,15 @@ def train(args):
             if (step % REPORT_EVERY == 0 or step == total) and step not in reported_steps(out):
                 report()
             if step < total:
-                def counts_at(index):
-                    schedule = early if index < total // 5 else late
-                    return schedule[index % len(schedule)]
-
                 with ThreadPoolExecutor(max_workers=1, thread_name_prefix="native96-staging") as worker:
-                    prefetch = WindowPrefetch(trainer.staging, Staging(ds, pools, BATCH), worker)
+                    prefetch = WindowPrefetch(
+                        trainer.staging, Staging(ds, pools, BATCH, max_length=length), worker, length)
                     window_started = time.monotonic()
-                    prefetch.submit(counts_at(step), trainer.rng)
+                    prefetch.submit(trainer.rng)
                     while step < total:
                         lr = learning_rate(step + 1, total)
-                        following = counts_at(step + 1) if step + 1 < total else None
                         loss_value, active, wall, measured = trainer.update(
-                            counts_at(step), lr, measure=True, prefetch=prefetch, following=following)
+                            lr, measure=True, prefetch=prefetch, following=step + 1 < total)
                         step += 1
                         active_times.append(active)
                         wall_times.append(wall)
@@ -481,6 +521,8 @@ def main():
     parser.add_argument("--gt-history-only", action="store_true",
                         help="matched stability control using clean GT context throughout")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--feedback-frac", type=float, choices=(0.0, 1.0),
+                        help="1 for production, 0 for the matched one-target ablation")
     parser.add_argument("--process-log", type=Path, help="append after run admission, rotating at 16 MiB on start")
     parser.add_argument("--smoke", action="store_true", help=f"run {SMOKE_STEPS} updates and dashboard reports")
     parser.add_argument("--hours", type=float, help="dynamics budget from 44 through 72 hours")

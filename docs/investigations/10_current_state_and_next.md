@@ -107,3 +107,7 @@ The evaluator implements the codec-relative gates from [goal v11](../goals/2026-
 The production process keeps its loaded v11 behavior until restart. The current source retains NVIDIA telemetry but removes sleeps and stops based on temperature. Resume preserves the recorded deadline and step count. Use the next full report's `wall_with_reporting_s_per_update` to capture the first on-device unpaced result, and measure late self-forcing separately before sizing another campaign.
 
 The VAE media path now writes the entire five-context EDM dashboard set. An existing process continues to use its loaded writer. The expanded set appears at the first scheduled report after restart. The quantitative rollout and its metrics retain their original inputs.
+
+## 2026-11-29 — active v13
+
+The running process is unaffected by the worktree change. Resume the existing run after its operator stops it at a checkpoint. The resumed trainer preserves saved step, deadline, optimizer and EMA, with four new conditioner columns and corresponding moments padded with zeros. Check two full report intervals for measured throughput. Use the feedback ablation and stop thresholds in [goal v13](../goals/2026-11-29_13_two-target-feedback.md). No production job was started or stopped for this change.
