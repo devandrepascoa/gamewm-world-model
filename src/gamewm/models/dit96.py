@@ -22,7 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-PATCH = 8
+PATCH = 4      # 4x4 patches: 384 tokens/frame. 8x8 plateaued at 27.2 dB render with rising seams
 FRAMES = 5
 CTX = 4
 HEIGHT, WIDTH = 64, 96
