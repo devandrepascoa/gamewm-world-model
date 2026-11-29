@@ -63,3 +63,7 @@ The laptop's v7 telemetry showed 200 MiB peak allocator reservation on a 6 GB de
 ## 2026-11-29 — v12 to v13
 
 [Goal v13](../goals/2026-11-29_13_two-target-feedback.md) replaces the scheduled generated-history branch with always-on two-target feedback based on the `edm96_world` and `edm96_bal` branch logs. V13 keeps the seven-call sampler for evaluation and deployment and preserves the existing deadline, update budget and release gates.
+
+## 2026-11-29 — v13 to v14
+
+[Goal v14](../goals/2026-11-29_14_playable-vae-demo.md) adds an interactive demo on the shared evaluator RGB8 path. Ship one evaluation with a separate seven-call canonical setting. No campaign change or restart.

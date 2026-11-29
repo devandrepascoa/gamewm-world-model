@@ -153,6 +153,7 @@ class LatencyStats:
         self.event_ms = deque(maxlen=window)
         self.present_ts = deque(maxlen=window)
         self.misses = 0
+        self.skipped = 0
         self.presented = 0
 
     def add(self, snapshot_ms, event_ms, present_ts, miss=False):
@@ -182,8 +183,12 @@ class LatencyStats:
         span = self.present_ts[-1] - self.present_ts[0]
         return (len(self.present_ts) - 1) / span if span > 1e-9 else 0.0
 
+    def skip(self, count):
+        self.skipped += count
+        self.misses += count
+
     def miss_pct(self):
-        total = self.presented + self.misses
+        total = self.presented + self.skipped
         return 100.0 * self.misses / total if total else 0.0
 
     def summary(self):
@@ -192,7 +197,7 @@ class LatencyStats:
             "snapshot_p99_ms": self.snapshot_p(99),
             "event_p50_ms": self.event_p(50), "event_p95_ms": self.event_p(95),
             "event_p99_ms": self.event_p(99),
-            "presented": int(self.presented), "misses": int(self.misses),
+            "presented": int(self.presented), "misses": int(self.misses), "skipped": self.skipped,
             "miss_pct": self.miss_pct(), "fps": self.fps(),
         }
 
@@ -363,10 +368,10 @@ def sample_frame(model, sampler, hist_u8, act5, seed_int, device):
     return np.ascontiguousarray(frame), ms
 
 
-def warmup(model, sampler, hist_u8, act5, device, n=WARMUP_INFER):
+def warmup(model, sampler, hist_u8, act5, device, n=WARMUP_INFER, *, sample=sample_frame):
     """Discarded priming inferences so cold-start latency never pollutes the deadline stats."""
     for i in range(int(n)):
-        sample_frame(model, sampler, hist_u8, act5, frame_seed(0, -1 - i), device)
+        sample(model, sampler, hist_u8, act5, frame_seed(0, -1 - i), device)
     if torch.cuda.is_available():
         torch.cuda.synchronize()
 
@@ -388,7 +393,7 @@ def overlay_lines(action_id, mask, tick, stats, ckpt_name, ckpt_step, steps, fps
         % (_fmt(stats.snapshot_p(50)), _fmt(stats.snapshot_p(95)),
            _fmt(stats.event_p(95))),
         "miss %.1f%% (%d/%d)  infer %.1f ms%s"
-        % (miss_pct, stats.misses, stats.presented + stats.misses,
+        % (miss_pct, stats.misses, stats.presented + stats.skipped,
            snapshot_ms if snapshot_ms is not None else 0.0,
            ("  WARN " + warning) if warning else ""),
     ]
@@ -477,10 +482,18 @@ def scripted_action(tick):
 
 
 # --------------------------------------------------------------------------- headless loop
+def wait_to_present(stats, interval):
+    if stats.present_ts:
+        remaining = stats.present_ts[-1] + interval - time.perf_counter()
+        if remaining > 0:
+            time.sleep(remaining)
+
+
 def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0,
                  fps=FPS, neutralize_seed_actions=True,
                  scale=4, pace=True, measure=False, checkpoint_step=0, checkpoint_name="-",
-                 steps=3, seed=0, device=None, max_ticks=None):
+                 steps=3, seed=0, device=None, max_ticks=None, sample=sample_frame,
+                 seed_for_tick=frame_seed, actions=None, capture=None):
     """Headless demo loop (writes mp4, returns latency/miss stats).
 
     ``pace=True`` schedules one frame per 62.5 ms slot. Overruns are counted as deadline misses
@@ -488,59 +501,70 @@ def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0
     §8.4). ``pace=False`` is a pure throughput measurement.
     """
     device = device or next(model.parameters()).device
+    tick_seconds = 1 / fps
     ticks = int(max_ticks if max_ticks is not None else round(float(seconds) * fps))
     if ticks < 1:
         raise SystemExit("--seconds too small")
+    if actions is not None and len(actions) < ticks:
+        raise ValueError("Not enough actions for the headless clip")
     hist = np.asarray(seed_frames, dtype=np.uint8).copy()
     act = ActionBuffer(seed_act)
     if neutralize_seed_actions:
         act.act[:] = 0     # no action information from the seed
     else:
         act.set_outgoing(0)   # user drives from tick 0
-    warmup(model, sampler, hist, act.act, device)
+    warmup(model, sampler, hist, act.act, device, sample=sample)
     writer = Mp4Writer(out_path, fps, (WIDTH * scale, HEIGHT * scale + 64))
     stats = LatencyStats()
-    t0 = time.perf_counter()
+    started = t0 = time.perf_counter()
     tick = 0
     next_print = max(1, fps)
     try:
         while tick < ticks:
-            slot_start = t0 + tick * DT
+            slot_start = t0 + tick * tick_seconds
             if pace:
                 now = time.perf_counter()
                 if now < slot_start:
                     time.sleep(slot_start - now)
-                elif now > slot_start + DT:
-                    late = int((now - slot_start) / DT)
-                    stats.misses += late
+                elif now > slot_start + tick_seconds:
+                    late = min(ticks - tick, int((now - slot_start) / tick_seconds))
+                    stats.skip(late)
                     tick += late
                     if tick >= ticks:
                         break
-                    slot_start = t0 + tick * DT
-            action = scripted_action(tick)
+                    slot_start = t0 + tick * tick_seconds
+            action = scripted_action(tick) if actions is None else int(actions[tick])
             t_snapshot = time.perf_counter()
             act.set_outgoing(action)
-            frame, sample_ms = sample_frame(model, sampler, hist, act.act, frame_seed(seed, tick),
+            frame, sample_ms = sample(model, sampler, hist, act.act, seed_for_tick(seed, tick),
                                             device)
             lines = overlay_lines(action, action_id_to_mask(action), tick, stats,
                                   checkpoint_name, checkpoint_step, steps, stats.fps(),
                                   stats.miss_pct(), gt_seed=tick < WARMUP_TICKS,
                                   snapshot_ms=sample_ms)
-            writer.write(render_headless_image(frame, scale, lines))
+            image = render_headless_image(frame, scale, lines)
+            if pace:
+                wait_to_present(stats, tick_seconds)
+            writer.write(image)
             present_ts = time.perf_counter()
             dt_ms = (present_ts - t_snapshot) * 1000.0
             if pace:
-                miss = present_ts > slot_start + DT + _LATE_TOL
+                miss = present_ts > slot_start + tick_seconds + _LATE_TOL
             else:
-                miss = dt_ms > DT * 1000.0       # compute does not fit the 16 Hz slot
+                miss = dt_ms > tick_seconds * 1000.0       # compute does not fit the 16 Hz slot
             stats.add(dt_ms, dt_ms, present_ts, miss=miss)
+            if capture is not None:
+                capture.append(frame.copy())
             hist = np.concatenate([hist[1:], frame[None]], axis=0)
             act.slide()
             tick += 1
             if pace:
-                while tick < ticks and present_ts > t0 + tick * DT + DT + _LATE_TOL:
-                    stats.misses += 1
+                while tick < ticks and present_ts > t0 + tick * tick_seconds + tick_seconds + _LATE_TOL:
+                    stats.skip(1)
                     tick += 1
+                # After accounting for expired slots, start the next slot no
+                # earlier than this presentation so lateness does not compound.
+                t0 = max(t0, present_ts - tick * tick_seconds)
             if tick >= next_print or tick >= ticks:
                 s = stats.summary()
                 print("[headless] tick %4d/%d act=%2d infer %.1f ms p50 %s p95 %s "
@@ -553,13 +577,13 @@ def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0
     finally:
         writer.close()
     s = stats.summary()
-    result = {"out": str(out_path), "frames": int(tick), "steps": int(steps),
+    result = {"out": str(out_path), "frames": writer.frames, "steps": int(steps),
               "snapshot_p50_ms": s["snapshot_p50_ms"],
               "snapshot_p95_ms": s["snapshot_p95_ms"],
               "snapshot_p99_ms": s["snapshot_p99_ms"],
               "event_p50_ms": s["event_p50_ms"], "event_p95_ms": s["event_p95_ms"],
               "event_p99_ms": s["event_p99_ms"], "miss_pct": s["miss_pct"],
-              "misses": s["misses"], "presented": s["presented"], "fps": s["fps"]}
+              "misses": s["misses"], "skipped": s["skipped"], "presented": s["presented"], "fps": s["fps"]}
     if measure:
         warm = min(WARMUP_TICKS, max(0, tick // 10))
         samples = list(stats.snapshot_ms)[warm:] or list(stats.snapshot_ms)
@@ -573,27 +597,29 @@ def run_headless(model, sampler, seed_frames, seed_act, out_path, *, seconds=3.0
                   steps, tick, result.get("warm_p50_ms", -1), result.get("warm_p95_ms", -1),
                   result.get("warm_p99_ms", -1), result["miss_pct"]), flush=True)
     print("[headless] wrote %s (%d frames, %.1f FPS wall)" % (
-        out_path, tick, tick / max(1e-9, time.perf_counter() - t0)), flush=True)
+        out_path, writer.frames, writer.frames / max(1e-9, time.perf_counter() - started)), flush=True)
     return result
 
 
 # --------------------------------------------------------------------------- interactive loop
 def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, seed=0,
                     neutralize_seed_actions=True,
-                    checkpoint_step=0, checkpoint_name="-", device=None, fps=FPS):
+                    checkpoint_step=0, checkpoint_name="-", device=None, fps=FPS, sample=sample_frame,
+                    seed_for_tick=frame_seed, title="EDM-96"):
     """Pygame loop: one held-state snapshot per 62.5 ms slot, keydown/keyup latches."""
     try:
         import pygame
     except ImportError:
         raise SystemExit("pygame is not installed: pip install pygame (or use --headless)")
     device = device or next(model.parameters()).device
+    tick_seconds = 1 / fps
     pygame.init()
     try:
         screen = pygame.display.set_mode((WIDTH * scale, HEIGHT * scale + 64))
     except pygame.error as exc:
         pygame.quit()
         raise SystemExit("cannot open a window (%s); use --headless over ssh" % exc)
-    pygame.display.set_caption("EDM-96 playable demo (%dx%d @ %d Hz)" % (WIDTH, HEIGHT, fps))
+    pygame.display.set_caption("%s playable demo (%dx%d @ %d Hz)" % (title, WIDTH, HEIGHT, fps))
     font = pygame.font.SysFont("monospace", 13)
     keymap = {pygame.K_LEFT: "left", pygame.K_RIGHT: "right", pygame.K_UP: "up",
               pygame.K_DOWN: "down", pygame.K_SPACE: "jump", pygame.K_a: "action"}
@@ -606,7 +632,7 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
         act.act[:] = 0     # no action information from the seed
     else:
         act.set_outgoing(0)   # user drives from tick 0
-    warmup(model, sampler, hist, act.act, device)
+    warmup(model, sampler, hist, act.act, device, sample=sample)
     stats = LatencyStats()
     tick = 0
     t0 = time.perf_counter()
@@ -639,7 +665,7 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
 
     try:
         while running:
-            slot_start = t0 + tick * DT
+            slot_start = t0 + tick * tick_seconds
             while True:
                 now = time.perf_counter()
                 if now >= slot_start:
@@ -684,17 +710,17 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
                 reset = False
                 continue
             now = time.perf_counter()
-            if now > slot_start + DT:
-                late = int((now - slot_start) / DT)
-                stats.misses += late
+            if now > slot_start + tick_seconds:
+                late = int((now - slot_start) / tick_seconds)
+                stats.skip(late)
                 tick += late
-                slot_start = t0 + tick * DT
+                slot_start = t0 + tick * tick_seconds
             snapshot = held.snapshot()
             action = held_to_action_id(snapshot)
             t_snapshot = time.perf_counter()
             act.set_outgoing(action)
-            frame, sample_ms = sample_frame(model, sampler, hist, act.act,
-                                            frame_seed(seed, tick), device)
+            frame, sample_ms = sample(model, sampler, hist, act.act,
+                                     seed_for_tick(seed, tick), device)
             surf = pygame.surfarray.make_surface(np.ascontiguousarray(frame.transpose(1, 0, 2)))
             surf = pygame.transform.scale(surf, (WIDTH * scale, HEIGHT * scale))
             screen.fill((0, 0, 0))
@@ -706,10 +732,11 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
             for i, text in enumerate(lines):
                 screen.blit(font.render(text, True, (0, 255, 0)),
                             (2, HEIGHT * scale + 2 + i * 15))
+            wait_to_present(stats, tick_seconds)
             pygame.display.flip()
             present_done = time.perf_counter()
             dt_ms = (present_done - t_snapshot) * 1000.0
-            miss = present_done > slot_start + DT + _LATE_TOL
+            miss = present_done > slot_start + tick_seconds + _LATE_TOL
             event_ms = (None if last_event_ts is None
                         else (present_done - last_event_ts) * 1000.0)
             stats.add(dt_ms, event_ms, present_done, miss=miss)
@@ -717,9 +744,10 @@ def run_interactive(model, sampler, seed_frames, seed_act, *, scale=6, steps=3, 
             act.slide()
             tick += 1
             # overruns are counted, not queued (plan v8 §8.4)
-            while present_done > t0 + tick * DT + DT + _LATE_TOL:
-                stats.misses += 1
+            while present_done > t0 + tick * tick_seconds + tick_seconds + _LATE_TOL:
+                stats.skip(1)
                 tick += 1
+            t0 = max(t0, present_done - tick * tick_seconds)
     finally:
         pygame.quit()
     s = stats.summary()

@@ -111,3 +111,7 @@ The VAE media path now writes the entire five-context EDM dashboard set. An exis
 ## 2026-11-29 — active v13
 
 The running process is unaffected by the worktree change. Resume the existing run after its operator stops it at a checkpoint. The resumed trainer preserves saved step, deadline, optimizer and EMA, with four new conditioner columns and corresponding moments padded with zeros. Check two full report intervals for measured throughput. Use the feedback ablation and stop thresholds in [goal v13](../goals/2026-11-29_13_two-target-feedback.md). No production job was started or stopped for this change.
+
+## 2026-11-29 — active v14
+
+The VAE player is available at the one-evaluation default with the seven-call baseline selectable. Batch-one player memory was 408 MiB reserved by PyTorch and 552 MiB in the NVIDIA process list. The trainer kept running. The fixed replay and short same-state pan check cover one checkpoint and one held-out scene. They do not certify the full action and release suite.

@@ -6,7 +6,8 @@ produce the next frame. ``load_net`` returns an adapter with that method regardl
 """
 from __future__ import annotations
 
-import math
+import hashlib
+from pickle import UnpicklingError
 from pathlib import Path
 
 import torch
@@ -87,9 +88,97 @@ def _dit_next(model, obs, slots, noise_seed=0, steps=3, init="unit"):
         return x          # (B,3,H,W) to match edm96.sample_next_frame
 
 
+def codec_sha256(weights):
+    digest = hashlib.sha256()
+    for name, value in sorted(weights.items()):
+        header = repr((name, str(value.dtype), tuple(value.shape))).encode()
+        digest.update(len(header).to_bytes(4, "big"))
+        digest.update(header)
+        data = value.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
+        digest.update(data.numpy())
+    return digest.hexdigest()
+
+
+class VAENet:
+    kind = "vae96_world"
+
+    def __init__(self, state, dev, *, path, manifest=None, codec_path=None, expected_codec_sha=None):
+        from gamewm.models.vae96 import KIND as CODEC_KIND
+        from gamewm.models.vae96_world import restore_world
+
+        saved_manifest = state.get("manifest_sha256")
+        if not saved_manifest or (manifest is not None and saved_manifest != manifest):
+            raise ValueError("VAE96 checkpoint manifest hash mismatch")
+        if not state.get("codec"):
+            raise ValueError("VAE96 world checkpoint is missing its frozen codec")
+        self.codec_sha256 = codec_sha256(state["codec"])
+        declared = state.get("codec_sha256")
+        for expected in (declared, expected_codec_sha):
+            if expected is not None and self.codec_sha256 != expected.lower():
+                raise ValueError("VAE96 embedded codec SHA-256 mismatch")
+        if codec_path is None and expected_codec_sha is None:
+            codec_path = path.parent.parent / "vae96" / "codec.pt"
+        if codec_path is not None:
+            export = torch.load(codec_path, map_location="cpu", weights_only=True)
+            if (export.get("kind") != CODEC_KIND or export.get("manifest_sha256") != saved_manifest
+                    or export.get("step") != state.get("codec_step")):
+                raise ValueError("VAE96 codec export kind, manifest hash or step mismatch")
+            if not export.get("codec") or codec_sha256(export["codec"]) != self.codec_sha256:
+                raise ValueError("VAE96 embedded codec hash differs from the trusted export")
+        self.model, self.codec, self.step = restore_world(state, dev)
+
+    def next_rgb8(self, obs, slots, noise_seed=0, steps=7):
+        from gamewm.models.vae96_world import next_frame
+
+        generator = torch.Generator(device=obs.device).manual_seed(int(noise_seed))
+        return next_frame(self.model, self.codec, obs, slots, generator,
+                          check_finite=True, evaluations=steps)
+
+    def next(self, obs, slots, noise_seed=0, steps=7):
+        from gamewm.models.residual96_codec import rgb8, rgb_float
+
+        if obs.dtype == torch.uint8:
+            return self.next_rgb8(obs, slots, noise_seed, steps)
+        return rgb_float(self.next_rgb8(rgb8(obs), slots, noise_seed, steps))
+
+
+def load_vae_net(ckpt, dev, *, manifest=None, codec_path=None, expected_checkpoint_sha=None,
+                 expected_codec_sha=None):
+    path = Path(ckpt)
+    sidecar = path.with_suffix(path.suffix + ".sha256")
+    if expected_checkpoint_sha is None and sidecar.is_file():
+        fields = sidecar.read_text().split()
+        if not fields:
+            raise ValueError("Empty VAE96 checkpoint SHA-256 sidecar")
+        expected_checkpoint_sha = fields[0]
+    # Hash and load the same inode while the training process may replace latest.pt.
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if expected_checkpoint_sha is not None and digest != expected_checkpoint_sha.lower():
+            raise ValueError("VAE96 checkpoint SHA-256 mismatch")
+        stream.seek(0)
+        state = torch.load(stream, map_location="cpu", weights_only=True)
+    if not isinstance(state, dict) or state.get("kind") != VAENet.kind:
+        raise ValueError("Expected a VAE96 world checkpoint with EMA and frozen codec")
+    net = VAENet(state, dev, path=path, manifest=manifest, codec_path=codec_path,
+                 expected_codec_sha=expected_codec_sha)
+    net.checkpoint_sha256 = digest
+    net.checkpoint_hash_verified = expected_checkpoint_sha is not None
+    return net
+
+
 def load_net(ckpt, dev):
-    ck = T.load_checkpoint(Path(ckpt), dev)
-    return DiTNet(ck, dev) if _is_dit(ck) else UNetNet(ck, dev)
+    path = Path(ckpt)
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    except (UnpicklingError, RuntimeError):
+        state = T.load_checkpoint(path, dev)
+    if isinstance(state, dict) and state.get("kind") == VAENet.kind:
+        del state
+        return load_vae_net(path, dev)
+    if not isinstance(state, dict) or "model" not in state:
+        raise ValueError(f"Checkpoint is missing model weights: {path}")
+    return DiTNet(state, dev) if _is_dit(state) else UNetNet(state, dev)
 
 
 def patch_evaluator(path: Path):

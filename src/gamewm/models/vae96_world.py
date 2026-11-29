@@ -18,6 +18,28 @@ LEGACY_CONDITION, HISTORY_SLOTS = 288, 4
 HISTORY_SIGMA_MAX = 0.06
 PARAMETERS = 67_283_424
 KIND = "vae96_world"
+# Deployment retains the original Heun nodes. Fast variants use Euler on
+# subsets of the same nodes, with identical initial and terminal sigmas.
+EVALUATION_COUNTS = (1, 2, 3, 7)
+EULER_SIGMAS = {
+    1: (SIGMAS[0], SIGMAS[-1]),
+    2: (SIGMAS[0], SIGMAS[2], SIGMAS[-1]),
+    3: (SIGMAS[0], SIGMAS[1], SIGMAS[2], SIGMAS[-1]),
+}
+
+
+def integrate_frame(denoise, x, evaluations):
+    if evaluations == 7:
+        return integrate(denoise, x)
+    try:
+        schedule = EULER_SIGMAS[evaluations]
+    except KeyError:
+        raise ValueError(f"VAE96 sampler evaluations must be one of {EVALUATION_COUNTS}") from None
+    for sigma, following in zip(schedule, schedule[1:]):
+        estimate = denoise(x, sigma)
+        if following == 0:
+            return estimate
+        x = torch.lerp(estimate, x, following / sigma)
 
 
 def positions():
@@ -116,24 +138,25 @@ def loss(model, context, clean, slots, generator=None, *, history_sigma=None, re
 
 
 @torch.no_grad()
-def next_frame(model, codec, history, slots, generator=None, *, check_finite=False):
+def next_frame(model, codec, history, slots, generator=None, *, check_finite=False, evaluations=7):
     if history.dtype != torch.uint8 or history.shape[1:] != (4, 3, 64, 96):
         raise ValueError("Sampler requires four RGB8 96x64 context frames per example")
     if slots.shape != (len(history), 5) or slots.dtype != torch.int64:
         raise ValueError("Sampler requires five aligned int64 destination IDs per example")
     if history.device.type != "cuda":
         raise RuntimeError("Goal v9 sampling requires CUDA BF16 and fused Flash SDPA")
-    return sample_latents(model, codec, encode_frames(codec, history), slots, generator, check_finite=check_finite)
+    return sample_latents(model, codec, encode_frames(codec, history), slots, generator,
+                          check_finite=check_finite, evaluations=evaluations)
 
 
 @torch.no_grad()
-def sample_latents(model, codec, context, slots, generator=None, *, check_finite=False):
+def sample_latents(model, codec, context, slots, generator=None, *, check_finite=False, evaluations=7):
     noise = torch.randn((len(context), *SHAPE), device=context.device, generator=generator)
     context = context.flatten(1, 2)
     sdpa, amp = model_compute()
     with sdpa, amp:
-        result = integrate(lambda x, s: model.denoise(
-            context, x, slots, x.new_full((len(x),), s)), noise * SIGMAS[0])
+        result = integrate_frame(lambda x, s: model.denoise(
+            context, x, slots, x.new_full((len(x),), s)), noise * SIGMAS[0], evaluations)
         return codec.decode(result, check_finite=True) if check_finite else codec.decode(result)
 
 

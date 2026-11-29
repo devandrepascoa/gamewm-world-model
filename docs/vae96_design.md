@@ -90,3 +90,23 @@ Use the paired VAE-only rollout check with paths to those two checkpoints. The J
 ```bash
 env PYTHONPATH=src scripts/detach.sh "$PAIR_LOG" "$PYTHON" -m gamewm.scripts.vae96_feedback_check --root "$REPO" --feedback "$FEEDBACK_CKPT" --control "$CONTROL_CKPT" --out "$PAIR_JSON"
 ```
+
+## Playable VAE96 demo
+
+The developer player opens from the laptop's graphical session. Use ←/→ to move, Space to jump and A for action. Up/down latch for the overlay; the 12-ID model does not consume those bits. R resets the seed context and noise, and Q/Escape exits. `--keep-seed-actions` preserves the seed frames' producing actions. Keep batch one and use `--fps 8` for a short concurrent demo. The model then advances at up to eight frames per wall second. Omit the cap for 16 Hz.
+
+```bash
+cd /tmp/gw-edm96
+REPO="$HOME/Documents/deepseek-harness/default-workspace/gamewm"
+env PYTHONPATH=src "$REPO/.venv/bin/python" -m gamewm.scripts.vae96_play --root "$REPO" --ckpt "$REPO/data/ckpt/vae96_world/latest.pt" --keep-seed-actions --fps 8
+```
+
+The loader checks the checkpoint against the native manifest and compares its frozen codec tensor hash with the sibling `vae96/codec.pt`. Use `--codec` for an export elsewhere. For a pinned checkpoint supply `--checkpoint-sha256` or a trusted `<ckpt>.sha256` sidecar. Legacy exports do not carry their own whole-file checksum. With a moving `latest.pt` and no trusted expected checksum, the player reports the digest of the exact inode it loaded.
+
+To compare schedules on identical actions and noise, use headless evaluator replay. All four outputs contain 48 frames with no timing-dependent action skips. The miss share is the proportion of frames whose snapshot-to-encoder latency exceeded 62.5 ms. The headless path uses rendering plus MP4 submission in place of a physical display flip.
+
+```bash
+env PYTHONPATH=src scripts/detach.sh /tmp/vae96-player-measure.log "$REPO/.venv/bin/python" -m gamewm.scripts.vae96_play --root "$REPO" --ckpt "$REPO/data/ckpt/vae96_world/latest.pt" --steps all --headless --measure --seconds 3 --out /tmp/vae96-replay.mp4 --report-json /tmp/vae96-replay.json
+```
+
+One evaluation retained the sprite, ground and igloo through the tested rollout with 26.70 dB pooled raw PSNR and 24.80 dB over the last second. Two and three evaluations were within 0.12 dB overall and missed the time budget more often. Canonical v13 dashboard and gate measurements still use Heun. Select `--steps 7` to compare with them and `--eval-clip` to replay the frozen clip with any single setting.

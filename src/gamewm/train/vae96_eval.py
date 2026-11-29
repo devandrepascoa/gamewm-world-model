@@ -47,9 +47,11 @@ def dynamics_gates(metrics):
     }
 
 
-def rollout(model, codec, frames, actions, guard, resets=()):
-    return rgb_rollout(model, codec, frames, actions, guard, resets,
-                       sampler=partial(next_frame, check_finite=True))
+def rollout(model, codec, frames, actions, guard, resets=(), *, evaluations=7):
+    sampler = partial(next_frame, check_finite=True)
+    if evaluations != 7:
+        sampler = partial(sampler, evaluations=evaluations)
+    return rgb_rollout(model, codec, frames, actions, guard, resets, sampler=sampler)
 
 
 def reconstruct_clip(codec, truth, guard):
