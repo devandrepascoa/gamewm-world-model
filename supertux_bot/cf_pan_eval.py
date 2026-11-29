@@ -89,14 +89,15 @@ def main(argv=None):
             for label, aid in (("cmd", KEY[bev]), ("opp", 9 if DIR_OF[KEY[bev]] == 1 else 5)):
                 obs = torch.from_numpy(ctx.astype(np.float32) / 127.5 - 1.0)
                 obs = obs.permute(0, 3, 1, 2)[None].to(dev)
+                hist = [int(acts[ks - 4 + j]) if ks - 4 + j >= 0 else 0 for j in range(4)]
                 seq = []
                 with torch.no_grad():
                     for k in range(args.steps):
-                        aids = [int(acts[ks - 4 + j]) if ks - 4 + j >= 0 else 0 for j in range(4)]
-                        aids.append(aid)
+                        aids = hist[-4:] + [aid]
                         slots = torch.tensor([aids], dtype=torch.long, device=dev)
                         nxt = edm96.sample_next_frame(model, sampler, obs, slots, noise_seed=args.noise_seed + k)
                         seq.append(edm96.to_uint8(nxt[0].float().cpu()).permute(1, 2, 0).numpy())
+                        hist.append(aid)
                         obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)
                 out[label] = mean_pan(np.stack(seq))
             out["gt"] = mean_pan(gt)
