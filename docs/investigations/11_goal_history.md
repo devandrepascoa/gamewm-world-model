@@ -30,7 +30,7 @@ check which goal version was active then — acceptance criteria changed over ti
 
 ## How to use this
 
-1. Read `docs/goals/` newest file first (currently `2026-11-29_10_vae-codec-admission.md`).
+1. Read `docs/goals/` newest file first (currently `2026-11-29_11_codec-relative-evaluation.md`).
 2. For any old report/claim, check the timestamp against the versions above and prefer the
    measurement rules in `01_method.md`.
 3. If requirements change again, add a new file to `docs/goals/` (never edit past goals) and add a
@@ -51,3 +51,7 @@ The laptop's v7 telemetry showed 200 MiB peak allocator reservation on a 6 GB de
 ## 2026-11-29 — v9 to v10
 
 [Goal v10](../goals/2026-11-29_10_vae-codec-admission.md) sets the codec production gate to 30.0 dB pooled and at frame five on the existing mirrored test-window export. The funder accepted the step-128,000 codec after inspecting worst-case reconstructions. All downstream quality gates carry forward.
+
+## 2026-11-29 — v10 to v11
+
+[Goal v11](../goals/2026-11-29_11_codec-relative-evaluation.md) moves the VAE matched denoise and short rollout release gates into codec-relative RGB8 space. It preserves raw PSNR, codec admission, checkpoint lineage, action gates and the long stability criteria.

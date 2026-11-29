@@ -63,8 +63,11 @@ class VAE96(nn.Module):
     def decode_pixels(self, raw):
         return self.decoder(raw.contiguous(memory_format=torch.channels_last)).float()
 
-    def decode(self, latents):
-        return rgb8(self.decode_pixels(latents.float() * self.scale + self.center))
+    def decode(self, latents, *, check_finite=False):
+        pixels = self.decode_pixels(latents.float() * self.scale + self.center)
+        if check_finite and not (torch.isfinite(latents).all() & torch.isfinite(pixels).all()).item():
+            raise ValueError("Non-finite VAE evaluation output before RGB8 quantization")
+        return rgb8(pixels)
 
     def objective(self, pixels):
         mean, logvar = self.posterior(pixels)

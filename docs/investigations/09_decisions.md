@@ -75,3 +75,7 @@ The funder accepted the codec after inspecting worst-case reconstructions. Use 3
 ## 2026-11-29 — v10 production instrumentation and staging
 
 The current trainer's active interval combined CPU mmap staging, VAE, EMA generation and training, so the existing utilisation samples could not identify launch overhead. Add stream timers and a bounded CPU worker with two pinned slabs to overlap mmap copying. Keep the history mixture, optimizer and thermal defaults. Defer kernel fusion and graph capture until the new per-stage evidence warrants them. See [resuming with stage timings and prefetch](../vae96_design.md#resuming-with-stage-timings-and-prefetch).
+
+## 2026-11-29 — codec-relative short-horizon gates
+
+The old raw RGB short-horizon thresholds could reject a perfect latent prediction because test reconstruction is around 32 dB. Keep the same numerical error budgets against reconstructed GT for the VAE dynamics, expose the reconstruction reference and relative MSE, and retain raw RGB scores for the end-to-end comparison. Rescore the U-Net against the same reference for a direct comparison of the new numbers. See [goal v11](../goals/2026-11-29_11_codec-relative-evaluation.md).

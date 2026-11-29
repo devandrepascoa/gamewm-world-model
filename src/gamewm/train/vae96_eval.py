@@ -1,5 +1,7 @@
-"""Goal v9 matched RGB-noise and training-native latent-noise probes."""
-import numpy as np
+"""Matched RGB-noise and native latent-noise probes with a codec reference."""
+from functools import partial
+import math
+
 import torch
 
 from gamewm.models.residual96_codec import rgb_float
@@ -8,9 +10,57 @@ from gamewm.models.vae96_world import encode_frames, loss, model_compute, next_f
 from gamewm.train.residual96_eval import EVAL_SEED, psnr, rollout as rgb_rollout, write_media
 from gamewm.train.vae96_codec_train import noisy_pixels
 
+DENOISE_DYNAMICS_FLOOR = 35.13
+ROLLOUT_DYNAMICS_FLOORS = (34.5, 33.5, 31.7, 25.2, 23.1)
+ROLLOUT_HORIZONS = (1, 2, 3, 4, 5, 16, 32, 48)
+MSE_FLOOR = 1e-12
+
+
+def error_components(prediction, truth, ceiling, dims):
+    """MSE in [-1, 1] RGB against raw truth, through the codec, and within codec space."""
+    pred, truth, ceiling = map(rgb_float, (prediction, truth, ceiling))
+    return torch.stack(((pred - truth).square().mean(dims),
+                        (ceiling - truth).square().mean(dims),
+                        (pred - ceiling).square().mean(dims)))
+
+
+def scores_from_errors(errors):
+    raw, codec, dynamics = errors.double()
+    if not (torch.isfinite(errors).all() & (errors >= 0).all()).item():
+        raise ValueError("Invalid MSE in VAE evaluation")
+    relative = (10 / math.log(10)) * torch.log1p(dynamics / codec.clamp_min(MSE_FLOOR))
+    return torch.stack((psnr(raw), psnr(codec), psnr(dynamics), relative))
+
+
+def dynamics_gates(metrics):
+    def passes(name, floor):
+        value = metrics.get(name, math.nan)
+        return math.isfinite(value) and value >= floor
+
+    return {
+        "val_dynamics_gate_pass": int(passes("val_dynamics_psnr", DENOISE_DYNAMICS_FLOOR)),
+        "rollout_dynamics_gate_pass": int(all(
+            passes(f"rollout_dynamics_h{i}_psnr", floor)
+            for i, floor in enumerate(ROLLOUT_DYNAMICS_FLOORS, 1)
+        )),
+    }
+
 
 def rollout(model, codec, frames, actions, guard, resets=()):
-    return rgb_rollout(model, codec, frames, actions, guard, resets, sampler=next_frame)
+    return rgb_rollout(model, codec, frames, actions, guard, resets,
+                       sampler=partial(next_frame, check_finite=True))
+
+
+def reconstruct_clip(codec, truth, guard):
+    parts = []
+    for chunk in truth.split(16, dim=1):
+        with guard.burst():
+            encoded = encode_frames(codec, chunk.cuda())
+            _, amp = model_compute()
+            with amp:
+                parts.append(codec.decode(encoded.flatten(0, 1), check_finite=True)
+                             .unflatten(0, chunk.shape[:2]).cpu())
+    return torch.cat(parts, dim=1)
 
 
 @torch.no_grad()
@@ -21,33 +71,59 @@ def evaluate(model, codec, windows, clip, out, step, guard):
         context, clean = encoded[:, :4], encoded[:, 4]
         gen = torch.Generator(device=clean.device).manual_seed(EVAL_SEED)
         val_loss = loss(model, context, clean, actions, gen).item()
+        if not math.isfinite(val_loss):
+            raise ValueError("Non-finite VAE validation loss")
         context = context.flatten(1, 2)
-        target = rgb_float(video[:, 4])
-        matched_scores, native_scores = [], []
+        truth = video[:, 4]
+        target = rgb_float(truth)
+        matched_errors, native_errors = [], []
         sdpa, amp = model_compute()
         with sdpa, amp:
+            ceiling = codec.decode(clean, check_finite=True)
             for i, sigma in enumerate(PIXEL_SIGMAS):
                 gen.manual_seed(EVAL_SEED + i + 1)
                 encoded_noisy = codec.encode_pixels(noisy_pixels(target, sigma, gen))
                 latent_sigma = codec.pixel_noise_sigmas[i].expand(len(clean))
                 matched = model.denoise(context, encoded_noisy, actions, latent_sigma)
-                matched_scores.append(psnr((rgb_float(codec.decode(matched)) - target).square().mean()))
+                matched_errors.append(error_components(codec.decode(matched, check_finite=True),
+                                                       truth, ceiling, (0, 1, 2, 3)))
 
                 gen.manual_seed(EVAL_SEED + 100 + i)
                 noisy = clean + sigma * torch.randn(clean.shape, device=clean.device, generator=gen)
                 native = model.denoise(context, noisy, actions, clean.new_full((len(clean),), sigma))
-                native_scores.append(psnr((rgb_float(codec.decode(native)) - target).square().mean()))
-        matched_scores, native_scores = torch.stack(matched_scores).tolist(), torch.stack(native_scores).tolist()
+                native_errors.append(error_components(codec.decode(native, check_finite=True),
+                                                      truth, ceiling, (0, 1, 2, 3)))
+        matched = scores_from_errors(torch.stack(matched_errors, dim=1)).cpu()
+        native = scores_from_errors(torch.stack(native_errors, dim=1)).cpu()
+
     frames, slots, _ = clip
     generated = rollout(model, codec, frames, slots, guard)
     truth = frames[:, 4:]
+    rollout_ceiling = reconstruct_clip(codec, truth, guard)
+    errors = error_components(generated, truth, rollout_ceiling, (0, 2, 3, 4))
+    horizons = [i - 1 for i in ROLLOUT_HORIZONS]
+    raw, codec_score, dynamics, headroom = scores_from_errors(
+        torch.cat((errors.mean(1, keepdim=True), errors[:, horizons]), dim=1)).tolist()
     write_media(out, step, truth, generated)
-    errors = (rgb_float(generated) - rgb_float(truth)).square().mean((0, 2, 3, 4))
-    return {
-        "step": step, "val_loss": val_loss, "val_psnr": np.mean(matched_scores).item(),
-        **{f"val_h{i}": score for i, score in enumerate(matched_scores, 1)},
-        "native_psnr": np.mean(native_scores).item(),
-        **{f"native_h{i}": score for i, score in enumerate(native_scores, 1)},
-        "rollout_psnr": psnr(errors.mean()).item(),
-        **{f"rollout_h{i}_psnr": psnr(errors[i - 1]).item() for i in (1, 2, 3, 4, 5, 16, 32, 48)},
+    metrics = {
+        "step": step, "val_loss": val_loss, "val_psnr": matched[0].mean().item(),
+        **{f"val_h{i}": score for i, score in enumerate(matched[0].tolist(), 1)},
+        "native_psnr": native[0].mean().item(),
+        **{f"native_h{i}": score for i, score in enumerate(native[0].tolist(), 1)},
+        "rollout_psnr": raw[0],
+        **{f"rollout_h{i}_psnr": score for i, score in zip(ROLLOUT_HORIZONS, raw[1:])},
+        "val_codec_ceiling_psnr": matched[1, 0].item(),
+        "val_dynamics_psnr": matched[2].mean().item(),
+        **{f"val_dynamics_h{i}": score for i, score in enumerate(matched[2].tolist(), 1)},
+        "val_headroom_db": matched[3].mean().item(),
+        "native_dynamics_psnr": native[2].mean().item(),
+        **{f"native_dynamics_h{i}": score for i, score in enumerate(native[2].tolist(), 1)},
+        "native_headroom_db": native[3].mean().item(),
+        "rollout_codec_ceiling_psnr": codec_score[0],
+        **{f"rollout_codec_ceiling_h{i}_psnr": score for i, score in zip(ROLLOUT_HORIZONS, codec_score[1:])},
+        "rollout_dynamics_psnr": dynamics[0],
+        **{f"rollout_dynamics_h{i}_psnr": score for i, score in zip(ROLLOUT_HORIZONS, dynamics[1:])},
+        "rollout_headroom_db": headroom[0],
+        **{f"rollout_headroom_h{i}_db": score for i, score in zip(ROLLOUT_HORIZONS, headroom[1:])},
     }
+    return {**metrics, **dynamics_gates(metrics)}

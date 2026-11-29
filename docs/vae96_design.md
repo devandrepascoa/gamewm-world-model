@@ -60,3 +60,13 @@ cd /tmp/gw-edm96 && env PYTHONPATH=src scripts/detach.sh /tmp/vae96-world-v10-re
 One CPU worker fills the other pinned slab while the current batch runs, preserving the sampler and recording NumPy RNG only through consumed batches. It adds about 4.9 MiB of pinned host memory. Expect up to roughly 10 ms saved per active update if the old staging wait was at least that long. That corresponds to roughly 12 ms of wall time at 85% duty before cooldown and reporting. The GPU savings remain unmeasured.
 
 Thermal options are `--duty-cycle` (default 0.85), `--pause-temp` (75 °C) and `--resume-temp` (70 °C). Later resumes inherit checkpoint settings unless explicitly overridden. Pause must be below the fixed sampled stop at 80 °C and above resume. The guard samples temperature in software. The effective duty includes extra cooldown and can be considerably below the configured duty. Compare measured wall time and cooldown with the same workload and ambient conditions before any tuning.
+
+## Codec-relative step reports
+
+[Goal v11](goals/2026-11-29_11_codec-relative-evaluation.md) makes a clean RGB8 round trip through the frozen codec the reference for dynamics fidelity. The evaluator keeps all raw scores and uses the same 48 generated frames and existing GT | model media. Historical metrics rows retain their values, with blank cells for the new columns until the first evaluation after resume.
+
+- Matched and native one-step scores share `val_codec_ceiling_psnr`. The new metrics are `val_dynamics_psnr`, `val_dynamics_h1`–`val_dynamics_h4`, `val_headroom_db`, `native_dynamics_psnr`, `native_dynamics_h1`–`native_dynamics_h4`, and `native_headroom_db`.
+- Rollout metrics are `rollout_codec_ceiling_psnr`, `rollout_dynamics_psnr`, and `rollout_headroom_db`. At horizons 1, 2, 3, 4, 5, 16, 32 and 48 the corresponding names are `rollout_codec_ceiling_hN_psnr`, `rollout_dynamics_hN_psnr`, and `rollout_headroom_hN_db`.
+- `val_dynamics_gate_pass` requires 35.13 dB averaged over the four matched noise probes. `rollout_dynamics_gate_pass` requires 34.5, 33.5, 31.7, 25.2, and 23.1 dB at free-rollout frames 1–5. Both flags use PSNR against codec-reconstructed GT and are reported as 0 or 1. They do not stop training.
+- The ceiling is PSNR of codec GT against raw GT. Headroom is `10 log10(1 + dynamics MSE / max(codec MSE, 1e-12))`. Lower is better, with 0 dB for a perfect codec-target prediction and about 3.01 dB when dynamics and codec MSE are equal. PSNR caps zero error at a finite 126.02 dB.
+- Raw scores support an end-to-end RGB comparison. A direct comparison of codec-relative scores requires rescoring the U-Net predictions against the same codec GT on the same inputs. The published U-Net PSNR cannot be converted by subtracting a ceiling in dB.

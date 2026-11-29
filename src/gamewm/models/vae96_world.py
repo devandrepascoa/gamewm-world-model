@@ -106,25 +106,25 @@ def loss(model, context, clean, slots, generator=None):
 
 
 @torch.no_grad()
-def next_frame(model, codec, history, slots, generator=None):
+def next_frame(model, codec, history, slots, generator=None, *, check_finite=False):
     if history.dtype != torch.uint8 or history.shape[1:] != (4, 3, 64, 96):
         raise ValueError("Sampler requires four RGB8 96x64 context frames per example")
     if slots.shape != (len(history), 5) or slots.dtype != torch.int64:
         raise ValueError("Sampler requires five aligned int64 destination IDs per example")
     if history.device.type != "cuda":
         raise RuntimeError("Goal v9 sampling requires CUDA BF16 and fused Flash SDPA")
-    return sample_latents(model, codec, encode_frames(codec, history), slots, generator)
+    return sample_latents(model, codec, encode_frames(codec, history), slots, generator, check_finite=check_finite)
 
 
 @torch.no_grad()
-def sample_latents(model, codec, context, slots, generator=None):
+def sample_latents(model, codec, context, slots, generator=None, *, check_finite=False):
     noise = torch.randn((len(context), *SHAPE), device=context.device, generator=generator)
     context = context.flatten(1, 2)
     sdpa, amp = model_compute()
     with sdpa, amp:
         result = integrate(lambda x, s: model.denoise(
             context, x, slots, x.new_full((len(x),), s)), noise * SIGMAS[0])
-        return codec.decode(result)
+        return codec.decode(result, check_finite=True) if check_finite else codec.decode(result)
 
 
 def restore_world(state, device="cuda"):

@@ -113,3 +113,7 @@ A paired BF16 RGB8 rescore of this checkpoint gave 32.11 dB pooled and 32.98 dB 
 ## 2026-11-29 — production stage-timing baseline
 
 The 500 production rows ending at step 2,974 showed 0.114 s active and 0.136 s wall medians, with 0.117 s active and 0.290 s wall means. The observed active fraction was 40.4%, before report time. These rows precede the prefetch and timing changes. GPU speedup and post-change thermal behavior are unmeasured.
+
+## 2026-11-29 — evaluation protocol v11
+
+The pre-change reports contain raw RGB metrics only. A new report includes per-clip codec ceiling, codec-relative dynamics PSNR, headroom and the normalized gate flags. The measured codec reference cited for the change was roughly 32 dB on pooled held-out test frames and 35.08 dB on the train-split comparison. The exact new ceilings are computed on the actual evaluated windows. The first resumed GPU report under this protocol is pending.

@@ -259,16 +259,47 @@ def reported_steps(out):
         return {int(row["step"]) for row in csv.DictReader(stream) if row.get("step")}
 
 
-def configure_process_log(path):
+PROCESS_LOG_ROTATE_BYTES = 16 * 1024 * 1024
+RUN_ARTIFACTS = (
+    ".lock", "latest.pt", "config.yaml", "log.csv", "metrics.csv", "runtime.json",
+    "manifest.json", "codec_report.json", "pool_audit.json", "profile.json", "resume_profile.json",
+)
+
+
+def configure_process_log(path, out, codec_path=None):
     if path is None:
         return
+    artifacts = [out / name for name in RUN_ARTIFACTS]
+    artifacts += [artifact.with_suffix(artifact.suffix + ".tmp") for artifact in artifacts]
+    if codec_path is not None:
+        artifacts.append(codec_path)
+    samples = (out / "samples").resolve()
+
+    def check_destination(destination):
+        resolved = destination.resolve()
+        exists = destination.exists()
+        if resolved.is_relative_to(samples) or any(
+            resolved == artifact.resolve() or (exists and artifact.exists() and destination.samefile(artifact))
+            for artifact in artifacts
+        ):
+            raise ValueError(f"Process log would overwrite a run artifact: {destination}")
+
+    check_destination(path)
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        size = 0
+    if size >= PROCESS_LOG_ROTATE_BYTES:
+        backup = path.with_name(path.name + ".1")
+        check_destination(backup)
+        path.replace(backup)
     with path.open("a", buffering=1) as stream:
         message = f"detached pid {os.getpid()} log {path}"
+        print(message, file=stream, flush=True)
         print(message, flush=True)
         sys.stderr.flush()
         os.dup2(stream.fileno(), 1)
         os.dup2(stream.fileno(), 2)
-        print(message, flush=True)
 
 
 def train(args):
@@ -361,7 +392,7 @@ def train(args):
             del state
         else:
             atomic_text(out / "config.yaml", yaml.safe_dump({
-                "goal": "2026-11-29_10_vae-codec-admission", "model": KIND,
+                "goal": "2026-11-29_11_codec-relative-evaluation", "model": KIND,
                 "params": timing["parameters"], "tokens": TOKENS, "deadline": deadline, "manifest_sha256": manifest,
                 "data": {"context": 4, "target": 1, "root": str(ds.data), "frozen_rollout": clip[2]},
                 "train": {"steps": total, "batch_size": BATCH, "accumulation": 1, "smoke": args.smoke,
@@ -398,7 +429,8 @@ def train(args):
 
         def report(before_publish=None):
             metrics = evaluate(trainer.ema, codec, windows, clip, out, step, guard)
-            csv_row(out / "metrics.csv", metrics)
+            metrics_path = out / "metrics.csv"
+            csv_row(metrics_path, metrics, ensure_csv_columns(metrics_path, metrics))
             runtime()
             print(json.dumps(metrics), flush=True)
             save_checkpoint(out / "latest.pt", payload(), before_publish=before_publish)
@@ -463,7 +495,7 @@ def main():
     parser.add_argument("--gt-history-only", action="store_true",
                         help="matched stability control using clean GT context throughout")
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--process-log", type=Path, help="append process output after run admission")
+    parser.add_argument("--process-log", type=Path, help="append after run admission, rotating at 16 MiB on start")
     parser.add_argument("--duty-cycle", type=float, help="guard burst duty, defaults to checkpoint or 0.85")
     parser.add_argument("--pause-temp", type=int, help="cooldown trigger in °C, defaults to checkpoint or 75")
     parser.add_argument("--resume-temp", type=int, help="cooldown exit in °C, defaults to checkpoint or 70")
@@ -503,7 +535,7 @@ def main():
 
     try:
         with run_lock(args.out, args.resume):
-            configure_process_log(args.process_log)
+            configure_process_log(args.process_log, args.out, args.codec)
             try:
                 run()
             except (RuntimeError, ValueError, OSError) as exc:

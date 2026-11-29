@@ -42,7 +42,7 @@ class TinyCodec(nn.Module):
     def encode(self, rgb):
         return self.encode_pixels(world.rgb_float(rgb))
 
-    def decode(self, latent):
+    def decode(self, latent, *, check_finite=False):
         return world.rgb8(F.interpolate(latent[:, :3], scale_factor=4))
 
 
@@ -112,8 +112,9 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
             "step": 1, "smoke": False,
         }
 
-    def cpu_next(model, codec, history, actions, generator):
-        return world.sample_latents(model, codec, world.encode_frames(codec, history), actions, generator)
+    def cpu_next(model, codec, history, actions, generator, *, check_finite=False):
+        return world.sample_latents(model, codec, world.encode_frames(codec, history), actions, generator,
+                                    check_finite=check_finite)
 
     def cpu_compute():
         return nullcontext(), nullcontext()
@@ -191,11 +192,14 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     assert [int(row["step"]) for row in scores] == [0, 2]
     assert all(np.isfinite(float(value)) for row in scores for value in row.values())
     assert {"val_h1", "val_h4", "native_h1", "native_h4", "rollout_h48_psnr"} <= scores[-1].keys()
+    assert {"val_codec_ceiling_psnr", "val_dynamics_psnr", "val_headroom_db",
+            "rollout_codec_ceiling_h48_psnr", "rollout_dynamics_h48_psnr", "rollout_headroom_h48_db",
+            "rollout_dynamics_gate_pass", "val_dynamics_gate_pass"} <= scores[-1].keys()
     checkpoint = torch.load(out / "latest.pt", weights_only=True)
     assert checkpoint["kind"] == world.KIND and checkpoint["step"] == 2
     assert checkpoint["optimizer"]["state"][0]["step"].item() == 2
     assert {"config.yaml", "runtime.json", "profile.json"} <= {path.name for path in out.iterdir()}
-    assert "2026-11-29_10_vae-codec-admission" in (out / "config.yaml").read_text()
+    assert "2026-11-29_11_codec-relative-evaluation" in (out / "config.yaml").read_text()
     names = {
         "compare_step0000002_ctx0_3s.mp4", "long_0000002_ctx0_3s.mp4", "step0000002_ctx0_3s_grid.png",
     }
@@ -230,6 +234,11 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     resumed.pop("thermal")
     resumed["steps"] = 4
     torch.save(resumed, out / "latest.pt")
+    raw_columns = list(scores[0])[:list(scores[0]).index("val_codec_ceiling_psnr")]
+    with (out / "metrics.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=raw_columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(scores)
     with (out / "log.csv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=trainer.STEP_COLUMNS, extrasaction="ignore")
         writer.writeheader()
@@ -248,11 +257,22 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     ]
     assert float(merged[2]["loss"]) >= 0 and merged[3]["timing_updates"] == "2"
     assert trainer.reported_steps(out) == {0, 2, 4}
+    with (out / "metrics.csv").open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames[:len(raw_columns)] == raw_columns
+        old, _, new = list(reader)
+    assert {k: old[k] for k in raw_columns} == {k: scores[0][k] for k in raw_columns}
+    assert old["rollout_dynamics_psnr"] == "" and np.isfinite(float(new["rollout_dynamics_psnr"]))
     checkpoint = torch.load(out / "latest.pt", weights_only=True)
     assert checkpoint["step"] == 4 and checkpoint["optimizer"]["state"][0]["step"].item() == 4
 
 
-def test_detached_occupied_run_preserves_logs(tmp_path):
+@pytest.mark.parametrize("interpreter_args", [
+    ("-m",),
+    ("-u", "-m"),
+    ("--check-hash-based-pycs", "never", "-W", "ignore", "-Xdev", "-um"),
+])
+def test_detached_occupied_run_preserves_logs(tmp_path, interpreter_args):
     out = tmp_path / "occupied"
     out.mkdir()
     log = out / "log.csv"
@@ -261,26 +281,29 @@ def test_detached_occupied_run_preserves_logs(tmp_path):
     process.write_bytes(b"original process failure\n")
     repo = Path(__file__).resolve().parents[1]
     result = subprocess.run([
-        str(repo / "scripts/detach.sh"), str(process), sys.executable, "-m", "gamewm.train.vae96_train",
+        str(repo / "scripts/detach.sh"), str(process), sys.executable, *interpreter_args, "gamewm.train.vae96_train",
         "--out", str(out), "--codec", str(tmp_path / "codec.pt"),
     ], cwd=repo, env={**os.environ, "PYTHONPATH": str(repo / "src")},
        capture_output=True, text=True, timeout=30, check=True)
     assert not result.stdout and "is occupied" in result.stderr
     assert log.read_bytes() == b"step,loss\n1,0.7\n"
     assert process.read_bytes() == b"original process failure\n"
+    assert not process.with_name("process.log.1").exists()
     assert not (out / ".lock").exists()
 
 
-def test_admitted_detached_run_closes_caller_pipes(tmp_path):
+@pytest.mark.parametrize("resume", [False, True])
+def test_admitted_detached_run_closes_caller_pipes(tmp_path, resume):
     repo = Path(__file__).resolve().parents[1]
-    out, log, release = (tmp_path / name for name in ("fresh", "process.log", "release"))
+    out, release = (tmp_path / name for name in ("run", "release"))
+    log, rotated = out / "process.log", out / "process.log.1"
     child = tmp_path / "cpu-child"
     child.write_text(f"""#!{sys.executable}
 import sys
 from pathlib import Path
 import time
 from gamewm.train import vae96_train
-sys.argv = sys.argv[2:]
+sys.argv = sys.argv[sys.argv.index("gamewm.train.vae96_train"):]
 vae96_train.require_cuda = lambda: None
 vae96_train.check_media = lambda: None
 def wait_for_test(args):
@@ -292,18 +315,57 @@ vae96_train.train = wait_for_test
 vae96_train.main()
 """)
     child.chmod(0o755)
-    log.write_text("older process output\n")
+    if resume:
+        out.mkdir()
+        (out / "latest.pt").touch()
+        with log.open("w") as stream:
+            stream.write("older process output\n")
+            stream.truncate(trainer.PROCESS_LOG_ROTATE_BYTES)
+        previous_inode = log.stat().st_ino
     try:
         result = subprocess.run([
-            str(repo / "scripts/detach.sh"), str(log), str(child), "-m", "gamewm.train.vae96_train",
-            "--out", str(out), "--codec", str(tmp_path / "codec.pt"),
+            str(repo / "scripts/detach.sh"), str(log), str(child), "-u", "-m", "gamewm.train.vae96_train",
+            "--out", str(out), *(["--resume"] if resume else ["--codec", str(tmp_path / "codec.pt")]),
         ], cwd=repo, env={**os.environ, "PYTHONPATH": str(repo / "src")},
            capture_output=True, text=True, timeout=10, check=True)
         assert result.stdout.startswith("detached pid ") and not result.stderr
         assert not (out / "done").exists()
-        assert log.read_text().startswith("older process output\n")
+        assert log.read_text().startswith("detached pid ")
+        if resume:
+            assert rotated.stat().st_ino == previous_inode
+            with rotated.open() as stream:
+                assert stream.readline() == "older process output\n"
+        else:
+            assert not rotated.exists()
     finally:
         release.touch()
+
+
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink", "backup"])
+def test_process_log_cannot_rotate_a_checkpoint(tmp_path, alias):
+    out = tmp_path / "run"
+    out.mkdir()
+    checkpoint = out / "latest.pt"
+    with checkpoint.open("wb") as stream:
+        stream.write(b"checkpoint data")
+        stream.truncate(trainer.PROCESS_LOG_ROTATE_BYTES)
+    destination = tmp_path / "process.log"
+    if alias == "direct":
+        destination = checkpoint
+    elif alias == "symlink":
+        destination.symlink_to(checkpoint)
+    elif alias == "hardlink":
+        destination.hardlink_to(checkpoint)
+    else:
+        with destination.open("wb") as stream:
+            stream.truncate(trainer.PROCESS_LOG_ROTATE_BYTES)
+        destination.with_name("process.log.1").hardlink_to(checkpoint)
+    with pytest.raises(ValueError, match="overwrite a run artifact"):
+        trainer.configure_process_log(destination, out)
+    with checkpoint.open("rb") as stream:
+        assert stream.read(15) == b"checkpoint data"
+    backup = destination.with_name(destination.name + ".1")
+    assert backup.samefile(checkpoint) if alias == "backup" else not backup.exists()
 
 
 def test_prefetch_does_not_commit_unconsumed_rng():

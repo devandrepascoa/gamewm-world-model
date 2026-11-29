@@ -97,3 +97,7 @@ The selected step-128,000 codec passes the new 30.0 dB production gate on both e
 ## 2026-11-29 — v10 operations update
 
 The occupied-run logging path is protected, and CPU smoke and legacy-checkpoint continuation passed with the added timing schema and window prefetch. The production process was left running. Resume only after a checkpoint and the current process has exited. Compare the first full timed block's host staging, active wall time and cooldown before changing thermal settings.
+
+## 2026-11-29 — active v11
+
+The evaluator implements the codec-relative gates from [goal v11](../goals/2026-11-29_11_codec-relative-evaluation.md). Restart from the next saved checkpoint to collect the first report under the new protocol. Older raw records remain available. No production process was stopped or launched by the agent.
