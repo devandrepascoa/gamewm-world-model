@@ -145,9 +145,9 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
             "step": 1, "smoke": False,
         }
 
-    def cpu_next(model, codec, history, actions, generator, *, check_finite=False):
+    def cpu_next(model, codec, history, actions, generator, *, check_finite=False, evaluations=1):
         return world.sample_latents(model, codec, world.encode_frames(codec, history), actions, generator,
-                                    check_finite=check_finite)
+                                    check_finite=check_finite, evaluations=evaluations)
 
     def cpu_compute():
         return nullcontext(), nullcontext()
@@ -247,6 +247,12 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     assert {"val_codec_ceiling_psnr", "val_dynamics_psnr", "val_headroom_db",
             "rollout_codec_ceiling_h48_psnr", "rollout_dynamics_h48_psnr", "rollout_headroom_h48_db",
             "rollout_dynamics_gate_pass", "val_dynamics_gate_pass"} <= scores[-1].keys()
+    for row in scores:
+        assert row["rollout_deploy_evaluations"] == "1"
+        assert row["rollout_heun_evaluations"] == "7"
+        assert row["rollout_psnr"] == row["rollout_heun_psnr"]
+        assert row["rollout_dynamics_gate_pass"] == row["rollout_heun_dynamics_gate_pass"]
+    assert list(scores[-1]).index("rollout_deploy_psnr") > list(scores[-1]).index("rollout_dynamics_gate_pass")
     checkpoint = torch.load(out / "latest.pt", weights_only=True)
     assert checkpoint["kind"] == world.KIND and checkpoint["step"] == 2
     assert checkpoint["optimizer"]["state"][0]["step"].item() == 2
@@ -323,6 +329,8 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
         assert reader.fieldnames[:len(raw_columns)] == raw_columns
         old, _, new = list(reader)
     assert {k: old[k] for k in raw_columns} == {k: scores[0][k] for k in raw_columns}
+    assert old["rollout_deploy_psnr"] == ""
+    assert np.isfinite(float(new["rollout_deploy_psnr"]))
     assert old["rollout_dynamics_psnr"] == "" and np.isfinite(float(new["rollout_dynamics_psnr"]))
     checkpoint = torch.load(out / "latest.pt", weights_only=True)
     assert checkpoint["step"] == 4 and checkpoint["optimizer"]["state"][0]["step"].item() == 4

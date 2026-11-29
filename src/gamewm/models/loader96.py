@@ -127,14 +127,14 @@ class VAENet:
                 raise ValueError("VAE96 embedded codec hash differs from the trusted export")
         self.model, self.codec, self.step = restore_world(state, dev)
 
-    def next_rgb8(self, obs, slots, noise_seed=0, steps=7):
-        from gamewm.models.vae96_world import next_frame
+    def next_rgb8(self, obs, slots, noise_seed=0, steps=None):
+        from gamewm.models.vae96_world import DEPLOY_EVALUATIONS, next_frame
 
         generator = torch.Generator(device=obs.device).manual_seed(int(noise_seed))
         return next_frame(self.model, self.codec, obs, slots, generator,
-                          check_finite=True, evaluations=steps)
+                          check_finite=True, evaluations=DEPLOY_EVALUATIONS if steps is None else steps)
 
-    def next(self, obs, slots, noise_seed=0, steps=7):
+    def next(self, obs, slots, noise_seed=0, steps=None):
         from gamewm.models.residual96_codec import rgb8, rgb_float
 
         if obs.dtype == torch.uint8:

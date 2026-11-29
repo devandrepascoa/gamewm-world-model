@@ -6,7 +6,9 @@ import torch
 
 from gamewm.models.residual96_codec import rgb_float
 from gamewm.models.vae96 import PIXEL_SIGMAS
-from gamewm.models.vae96_world import encode_frames, loss, model_compute, next_frame
+from gamewm.models.vae96_world import (
+    DEPLOY_EVALUATIONS, HEUN_EVALUATIONS, encode_frames, loss, model_compute, next_frame,
+)
 from gamewm.train.residual96_eval import EVAL_SEED, psnr, rollout as rgb_rollout
 from gamewm.train.vae96_codec_train import noisy_pixels
 from gamewm.train.vae96_media import write_dashboard_media
@@ -33,25 +35,46 @@ def scores_from_errors(errors):
     return torch.stack((psnr(raw), psnr(codec), psnr(dynamics), relative))
 
 
-def dynamics_gates(metrics):
-    def passes(name, floor):
-        value = metrics.get(name, math.nan)
-        return math.isfinite(value) and value >= floor
+def passes_metric(metrics, name, floor):
+    value = metrics.get(name, math.nan)
+    return math.isfinite(value) and value >= floor
 
+
+def rollout_gate(metrics, prefix):
+    return int(all(
+        passes_metric(metrics, f"{prefix}_dynamics_h{i}_psnr", floor)
+        for i, floor in enumerate(ROLLOUT_DYNAMICS_FLOORS, 1)
+    ))
+
+
+def dynamics_gates(metrics):
     return {
-        "val_dynamics_gate_pass": int(passes("val_dynamics_psnr", DENOISE_DYNAMICS_FLOOR)),
-        "rollout_dynamics_gate_pass": int(all(
-            passes(f"rollout_dynamics_h{i}_psnr", floor)
-            for i, floor in enumerate(ROLLOUT_DYNAMICS_FLOORS, 1)
-        )),
+        "val_dynamics_gate_pass": int(passes_metric(metrics, "val_dynamics_psnr", DENOISE_DYNAMICS_FLOOR)),
+        "rollout_dynamics_gate_pass": rollout_gate(metrics, "rollout"),
     }
 
 
-def rollout(model, codec, frames, actions, guard, resets=(), *, evaluations=7):
-    sampler = partial(next_frame, check_finite=True)
-    if evaluations != 7:
-        sampler = partial(sampler, evaluations=evaluations)
-    return rgb_rollout(model, codec, frames, actions, guard, resets, sampler=sampler)
+def rollout(model, codec, frames, actions, guard, resets=(), *, evaluations=DEPLOY_EVALUATIONS):
+    return rgb_rollout(model, codec, frames, actions, guard, resets,
+                       sampler=partial(next_frame, check_finite=True, evaluations=evaluations))
+
+
+def rollout_scores(prediction, truth, ceiling):
+    errors = error_components(prediction, truth, ceiling, (0, 2, 3, 4))
+    horizons = [i - 1 for i in ROLLOUT_HORIZONS]
+    return scores_from_errors(torch.cat((errors.mean(1, keepdim=True), errors[:, horizons]), dim=1)).tolist()
+
+
+def prefixed_rollout(prefix, scores):
+    raw, _, dynamics, headroom = scores
+    metrics = {}
+    for label, unit, values in (("", "psnr", raw), ("_dynamics", "psnr", dynamics),
+                                ("_headroom", "db", headroom)):
+        base = prefix + label
+        metrics[f"{base}_{unit}"] = values[0]
+        metrics.update({f"{base}_h{i}_{unit}": value for i, value in zip(ROLLOUT_HORIZONS, values[1:])})
+    metrics[f"{prefix}_dynamics_gate_pass"] = rollout_gate(metrics, prefix)
+    return metrics
 
 
 def reconstruct_clip(codec, truth, guard):
@@ -100,13 +123,13 @@ def evaluate(model, codec, windows, clip, out, step, guard):
         native = scores_from_errors(torch.stack(native_errors, dim=1)).cpu()
 
     frames, slots, clip_info = clip
-    generated = rollout(model, codec, frames, slots, guard)
     truth = frames[:, 4:]
     rollout_ceiling = reconstruct_clip(codec, truth, guard)
-    errors = error_components(generated, truth, rollout_ceiling, (0, 2, 3, 4))
-    horizons = [i - 1 for i in ROLLOUT_HORIZONS]
-    raw, codec_score, dynamics, headroom = scores_from_errors(
-        torch.cat((errors.mean(1, keepdim=True), errors[:, horizons]), dim=1)).tolist()
+    deployed = rollout(model, codec, frames, slots, guard)
+    legacy = rollout(model, codec, frames, slots, guard, evaluations=HEUN_EVALUATIONS)
+    deploy_scores = rollout_scores(deployed, truth, rollout_ceiling)
+    heun_scores = rollout_scores(legacy, truth, rollout_ceiling)
+    raw, codec_score, dynamics, headroom = heun_scores
     write_dashboard_media(out, step, clip_info["data_root"],
                           lambda frames, slots: rollout(model, codec, frames, slots, guard))
     metrics = {
@@ -130,4 +153,11 @@ def evaluate(model, codec, windows, clip, out, step, guard):
         "rollout_headroom_db": headroom[0],
         **{f"rollout_headroom_h{i}_db": score for i, score in zip(ROLLOUT_HORIZONS, headroom[1:])},
     }
-    return {**metrics, **dynamics_gates(metrics)}
+    # Preserve legacy values and column order. Deployment is the primary gate and media path.
+    return {
+        **metrics, **dynamics_gates(metrics),
+        "rollout_deploy_evaluations": DEPLOY_EVALUATIONS,
+        **prefixed_rollout("rollout_deploy", deploy_scores),
+        "rollout_heun_evaluations": HEUN_EVALUATIONS,
+        **prefixed_rollout("rollout_heun", heun_scores),
+    }

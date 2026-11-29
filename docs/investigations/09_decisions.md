@@ -87,3 +87,7 @@ The operator removed process-side temperature aborts and all thermal pacing. The
 ## 2026-11-29 — two-target VAE feedback
 
 Port the six-frame feedback update shared by the two stronger EDM baselines. Reuse the first supervised denoise through RGB8 and the frozen VAE for the second target. Keep real-context noise on 37.5% of windows with per-slot sigma labels. Retire the VAE 80k generated-history switch and the proposed drift-only corruption. The feedback comparison isolates the second target by using the same six-frame pool and noise distribution in the one-target control. See [goal v13](../goals/2026-11-29_13_two-target-feedback.md).
+
+## 2026-11-29 — score the deployed rollout sampler
+
+At σ = 0.01 the step-88,000 Heun path produced 20.37 dB latent PSNR versus 41.81 dB on clean-plus-noise inputs with the same context and Gaussian noise seed. The Euler ratio and Heun derivatives were correct, and the final step to zero returns the estimate at σ = 0.01. Those inputs differ from what the denoiser sees during training. Keep one-shot generation at σ = 5 and log Heun separately under [goal v15](../goals/2026-11-29_15_deployment-rollout-eval.md).

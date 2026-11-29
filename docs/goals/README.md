@@ -34,6 +34,7 @@ add a NEW file; do not rewrite history.
 | `2026-11-29_11_codec-relative-evaluation.md` | superseded | codec ceiling, dynamics PSNR and headroom |
 | `2026-11-29_12_passive-gpu-monitoring.md` | superseded | passive GPU telemetry with training governed by deadline and step count |
 | `2026-11-29_13_two-target-feedback.md` | superseded | two supervised targets with detached RGB8 feedback and pixel-noise conditioning |
-| `2026-11-29_14_playable-vae-demo.md` | **ACTIVE** | interactive latent demo and separately measured fast playback defaults |
+| `2026-11-29_14_playable-vae-demo.md` | superseded | interactive latent demo and separately measured fast playback defaults |
+| `2026-11-29_15_deployment-rollout-eval.md` | **ACTIVE** | primary one-shot rollout scores, separate historical Heun series |
 
-Active goal: `2026-11-29_14_playable-vae-demo.md`.
+Active goal: `2026-11-29_15_deployment-rollout-eval.md`.

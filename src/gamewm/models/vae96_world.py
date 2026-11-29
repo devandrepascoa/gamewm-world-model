@@ -18,9 +18,11 @@ LEGACY_CONDITION, HISTORY_SLOTS = 288, 4
 HISTORY_SIGMA_MAX = 0.06
 PARAMETERS = 67_283_424
 KIND = "vae96_world"
-# Deployment retains the original Heun nodes. Fast variants use Euler on
-# subsets of the same nodes, with identical initial and terminal sigmas.
-EVALUATION_COUNTS = (1, 2, 3, 7)
+# One denoise at sigma 5 is the measured deployment path. Retain the original
+# Heun schedule as a historical baseline and the Euler variants as probes.
+DEPLOY_EVALUATIONS = 1
+HEUN_EVALUATIONS = 7
+EVALUATION_COUNTS = (1, 2, 3, HEUN_EVALUATIONS)
 EULER_SIGMAS = {
     1: (SIGMAS[0], SIGMAS[-1]),
     2: (SIGMAS[0], SIGMAS[2], SIGMAS[-1]),
@@ -29,7 +31,7 @@ EULER_SIGMAS = {
 
 
 def integrate_frame(denoise, x, evaluations):
-    if evaluations == 7:
+    if evaluations == HEUN_EVALUATIONS:
         return integrate(denoise, x)
     try:
         schedule = EULER_SIGMAS[evaluations]
@@ -138,7 +140,7 @@ def loss(model, context, clean, slots, generator=None, *, history_sigma=None, re
 
 
 @torch.no_grad()
-def next_frame(model, codec, history, slots, generator=None, *, check_finite=False, evaluations=7):
+def next_frame(model, codec, history, slots, generator=None, *, check_finite=False, evaluations=DEPLOY_EVALUATIONS):
     if history.dtype != torch.uint8 or history.shape[1:] != (4, 3, 64, 96):
         raise ValueError("Sampler requires four RGB8 96x64 context frames per example")
     if slots.shape != (len(history), 5) or slots.dtype != torch.int64:
@@ -150,7 +152,7 @@ def next_frame(model, codec, history, slots, generator=None, *, check_finite=Fal
 
 
 @torch.no_grad()
-def sample_latents(model, codec, context, slots, generator=None, *, check_finite=False, evaluations=7):
+def sample_latents(model, codec, context, slots, generator=None, *, check_finite=False, evaluations=DEPLOY_EVALUATIONS):
     noise = torch.randn((len(context), *SHAPE), device=context.device, generator=generator)
     context = context.flatten(1, 2)
     sdpa, amp = model_compute()
@@ -209,9 +211,13 @@ class EvaluationAdapter:
     def __init__(self, model, codec, step, guard):
         self.model, self.codec, self.step, self.guard = model, codec, step, guard
 
-    def next(self, obs, slots, noise_seed=0, steps=None):
-        if steps not in (None, 3, 4):
-            raise ValueError("Goal v9 uses four fixed intervals")
+    def next(self, obs, slots, noise_seed=0, steps=None, *, evaluations=None):
+        if steps is not None:
+            if steps not in (3, 4) or evaluations is not None:
+                raise ValueError("Legacy steps accepts 3 or 4 for Heun; use evaluations for sampler call counts")
+            evaluations = HEUN_EVALUATIONS
+        elif evaluations is None:
+            evaluations = DEPLOY_EVALUATIONS
         generator = torch.Generator(device=obs.device).manual_seed(int(noise_seed))
         with self.guard.burst():
-            return rgb_float(next_frame(self.model, self.codec, rgb8(obs), slots, generator))
+            return rgb_float(next_frame(self.model, self.codec, rgb8(obs), slots, generator, evaluations=evaluations))

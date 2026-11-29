@@ -71,3 +71,16 @@ def test_page_has_latest_and_short_layout():
         assert marker in page
     # the old standalone GT gallery is gone
     assert 'id="gts"' not in page
+
+
+def test_dashboard_keeps_heun_history_separate_from_deployment(tmp_path, monkeypatch):
+    run = tmp_path / "vae96_world"
+    run.mkdir()
+    (run / "config.yaml").write_text("model: vae96_world\n")
+    (run / "metrics.csv").write_text(
+        "step,rollout_psnr,rollout_deploy_psnr,rollout_heun_psnr\n500,20.0,,\n1000,21.0,27.0,21.0\n"
+    )
+    monkeypatch.setattr(dashboard, "CKPT", tmp_path)
+    found, = dashboard.discover()
+    assert found["deploy_roll_series"] == [[1000, 27.0]]
+    assert found["heun_roll_series"] == [[500, 20.0], [1000, 21.0]]

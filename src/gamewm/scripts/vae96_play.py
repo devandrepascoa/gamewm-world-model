@@ -12,12 +12,12 @@ import torch
 from gamewm.data.native96 import Native96
 from gamewm.models.loader96 import load_vae_net
 from gamewm.models.residual96_codec import manifest_digest
-from gamewm.models.vae96_world import EVALUATION_COUNTS
+from gamewm.models.vae96_world import DEPLOY_EVALUATIONS, EVALUATION_COUNTS
 from gamewm.scripts import edm_play
 from gamewm.train.residual96_eval import ROLLOUT_SEED, frozen_rollout
 from gamewm.train.vae96_eval import rollout
 
-DEFAULT_STEPS = 1
+DEFAULT_STEPS = DEPLOY_EVALUATIONS
 
 
 def sample_frame(net, steps, history, slots, noise_seed, device):
@@ -47,7 +47,7 @@ def parser():
     ap.add_argument("--keep-seed-actions", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--steps", choices=(*(str(n) for n in EVALUATION_COUNTS), "all"),
-                    default=str(DEFAULT_STEPS), help="denoiser evaluations per frame; 7 is deployment Heun")
+                    default=str(DEFAULT_STEPS), help="denoiser evaluations per frame; 7 is historical Heun")
     ap.add_argument("--scale", type=int, default=6)
     ap.add_argument("--fps", type=int, default=edm_play.FPS)
     ap.add_argument("--headless", action="store_true")

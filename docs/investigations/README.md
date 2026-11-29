@@ -6,7 +6,7 @@ should be able to resume from the repository alone.
 
 ## What this project is
 
-An action-conditioned world model for SuperTux level 1 on a 6 GB RTX 3060 laptop. The active [goal v14](../goals/2026-11-29_14_playable-vae-demo.md) uses 96×64 RGB at 16 Hz, 12 destination action IDs, a frozen VAE and two-target feedback with a four-frame context. Earlier investigations use different resolutions, model families and action encodings.
+An action-conditioned world model for SuperTux level 1 on a 6 GB RTX 3060 laptop. The active [goal v15](../goals/2026-11-29_15_deployment-rollout-eval.md) uses 96×64 RGB at 16 Hz, 12 destination action IDs, a frozen VAE and two-target feedback with a four-frame context. Earlier investigations use different resolutions, model families and action encodings.
 
 ## Hard requirements (user goal)
 

@@ -110,3 +110,20 @@ env PYTHONPATH=src scripts/detach.sh /tmp/vae96-player-measure.log "$REPO/.venv/
 ```
 
 One evaluation retained the sprite, ground and igloo through the tested rollout with 26.70 dB pooled raw PSNR and 24.80 dB over the last second. Two and three evaluations were within 0.12 dB overall and missed the time budget more often. Canonical v13 dashboard and gate measurements still use Heun. Select `--steps 7` to compare with them and `--eval-clip` to replay the frozen clip with any single setting.
+
+## Deployment-aligned rollout evaluation
+
+V15 supersedes the earlier seven-call primary reporting convention in this note. The one-shot conditional generator uses the EDM-trained network at σ = 5 and passes its output through the frozen RGB8 codec. The archived seven-call integration is unchanged. Euler mixes `D(x,σ)` and `x` with weights `1−σ_next/σ` and `σ_next/σ`. Heun averages slopes at the old state and the Euler predictor. At the terminal step, Euler to zero returns the last denoised estimate up to floating-point roundoff. Low-sigma model inputs can still contain errors accumulated along the deterministic sampler trajectory.
+
+Under teacher forcing on the 48-frame step-88,000 frozen clip, pooled latent PSNR (unit peak convention) from the accepted Heun trajectory was 27.15, 27.64, 25.97 and 20.37 dB at σ = 5, 1.291684, 0.200739 and 0.01. Direct denoising of clean-plus-noise targets with the paired Gaussian epsilon gave 27.58, 28.13, 30.63 and 41.81 dB. Training draws clean-plus-noise target states, including a 10% point mass at σ = 5. At σ = 0.01, the input skip coefficient is 0.9996 and the network output coefficient is about 0.01. Errors in that state largely survive the terminal denoise. This experiment measures reconstruction under shared context and noise and does not establish that the learned conditional distribution is deterministic.
+
+The step report adds `rollout_deploy_psnr`, `rollout_deploy_dynamics_psnr`, `rollout_deploy_headroom_db`, their horizon variants, the call count and the deployment gate. New `rollout_heun_*` fields label the previous sampler explicitly. Existing unprefixed rollout fields and gate remain Heun aliases. Keep the same deployment score definition throughout an ablation and compare historic Heun only to Heun. The shared codec-reference PSNR stays in the existing ceiling fields. The dashboard labels its two raw PSNR traces separately. The current process picks up the new report after a normal resume, with no checkpoint conversion.
+
+One-shot and both archived U-Nets use actual closed-loop RGB8 rollout on the same test clips and destination actions. For each model, pool squared errors across runs and pixels before converting to PSNR. Codec-relative PSNR uses the same decoded VAE reconstruction of each GT frame as the reference for all three models. The common seed integers are the same per clip and horizon. Each model draws noise in its own representation.
+
+Run the diagnostic and the paired comparison as separate detached inference jobs. Use a stable checkpoint copy and separate output paths. The frozen latency replay still uses `vae96_play --steps all --headless --measure`.
+
+```bash
+env PYTHONPATH=src scripts/detach.sh "$AUDIT_LOG" "$PYTHON" -m gamewm.scripts.vae96_sampler_audit --root "$REPO" --ckpt "$VAE_CHECKPOINT" --codec "$REPO/data/ckpt/vae96/codec.pt" --out "$AUDIT_JSON"
+env PYTHONPATH=src scripts/detach.sh "$PAIR_LOG" "$PYTHON" -m gamewm.scripts.vae96_matched_rollout --root "$REPO" --ckpt "$VAE_CHECKPOINT" --codec "$REPO/data/ckpt/vae96/codec.pt" --unet "$REPO/data/ckpt/edm96_bal/last.pt" --unet "$REPO/data/ckpt/edm96_world/last.pt" --out "$PAIR_JSON"
+```

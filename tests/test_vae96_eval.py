@@ -45,3 +45,47 @@ def test_checked_decode_rejects_nonfinite_pixels_before_rgb8(monkeypatch):
     monkeypatch.setattr(codec, "decode_pixels", lambda _: torch.tensor([math.inf]))
     with pytest.raises(ValueError, match="before RGB8 quantization"):
         codec.decode(torch.zeros(1, *SHAPE), check_finite=True)
+
+
+def test_deploy_and_heun_rollout_scores_stay_separate():
+    from gamewm.train.vae96_eval import prefixed_rollout, rollout_scores
+
+    truth = torch.full((1, 48, 1, 1, 1), 100, dtype=torch.uint8)
+    ceiling = truth + 5
+    deploy = prefixed_rollout("rollout_deploy", rollout_scores(ceiling, truth, ceiling))
+    heun = prefixed_rollout("rollout_heun", rollout_scores(torch.zeros_like(truth), truth, ceiling))
+    assert deploy["rollout_deploy_dynamics_gate_pass"] == 1
+    assert heun["rollout_heun_dynamics_gate_pass"] == 0
+    assert deploy["rollout_deploy_headroom_h48_db"] == 0.0
+    assert heun["rollout_heun_headroom_h48_db"] > 0.0
+    assert deploy.keys().isdisjoint(heun)
+
+
+def test_evaluation_adapter_preserves_legacy_sampler_aliases(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from gamewm.models import vae96_world
+
+    calls = []
+
+    def next_frame(model, codec, obs, slots, generator, *, evaluations):
+        calls.append(evaluations)
+        return obs[:, -1]
+
+    monkeypatch.setattr(vae96_world, "next_frame", next_frame)
+    adapter = vae96_world.EvaluationAdapter(None, None, 1, SimpleNamespace(burst=nullcontext))
+    obs, actions = torch.zeros(1, 4, 3, 64, 96), torch.zeros(1, 5, dtype=torch.int64)
+    adapter.next(obs, actions)
+    adapter.next(obs, actions, steps=3)
+    adapter.next(obs, actions, steps=4)
+    adapter.next(obs, actions, evaluations=3)
+    assert calls == [1, 7, 7, 3]
+
+
+def test_matched_comparison_does_not_merge_same_directory_checkpoints(tmp_path):
+    from gamewm.scripts.vae96_matched_rollout import checkpoint_id
+
+    scores = {checkpoint_id(tmp_path / file): step for file, step in (("first.pt", 5), ("last.pt", 10))}
+    assert len(scores) == 2
+    assert set(scores.values()) == {5, 10}

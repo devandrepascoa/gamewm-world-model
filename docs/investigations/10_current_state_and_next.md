@@ -115,3 +115,7 @@ The running process is unaffected by the worktree change. Resume the existing ru
 ## 2026-11-29 — active v14
 
 The VAE player is available at the one-evaluation default with the seven-call baseline selectable. Batch-one player memory was 408 MiB reserved by PyTorch and 552 MiB in the NVIDIA process list. The trainer kept running. The fixed replay and short same-state pan check cover one checkpoint and one held-out scene. They do not certify the full action and release suite.
+
+## 2026-11-29 — active v15
+
+New reports use one-call deployment for primary rollout scores, gates and dashboard media. Existing CSV columns keep their Heun values for continuity. The live process retains its imported v13 evaluator. Its next operator-managed restart picks up v15 reporting without a model or optimizer migration. See [the replay audit](../vae96_design.md#deployment-aligned-rollout-evaluation).

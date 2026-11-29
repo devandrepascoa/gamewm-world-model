@@ -67,3 +67,7 @@ The laptop's v7 telemetry showed 200 MiB peak allocator reservation on a 6 GB de
 ## 2026-11-29 — v13 to v14
 
 [Goal v14](../goals/2026-11-29_14_playable-vae-demo.md) adds an interactive demo on the shared evaluator RGB8 path. Ship one evaluation with a separate seven-call canonical setting. No campaign change or restart.
+
+## 2026-11-29 — v14 to v15
+
+[Goal v15](../goals/2026-11-29_15_deployment-rollout-eval.md) uses measured one-shot playback for primary rollout metrics, media and the unchanged numeric rollout gates. It preserves the Heun series for comparisons. Training continues with the existing v13 two-target loss and budget.

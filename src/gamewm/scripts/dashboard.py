@@ -219,11 +219,24 @@ def discover():
             if sp > 0:
                 eta = (total - step) * sp / 60.0
         roll_map = {}
+        deploy_roll_map = {}
+        heun_roll_map = {}
         for r in vals:
             st = _f(r.get("step"))
             h4 = _f(r.get("roll5_h4")); h8 = _f(r.get("roll5_h8")); h20 = _f(r.get("roll5_h20"))
-            if st is not None and h4 is not None and h20 is not None:
+            if st is None:
+                continue
+            if h4 is not None and h20 is not None:
                 roll_map[int(st)] = [int(st), h4, h8 if h8 is not None else h4, h20]
+            if cfg and cfg.get("model") == "vae96_world":
+                deploy = _f(r.get("rollout_deploy_psnr"))
+                heun = _f(r.get("rollout_heun_psnr"))
+                if heun is None:
+                    heun = _f(r.get("rollout_psnr"))
+                if deploy is not None:
+                    deploy_roll_map[int(st)] = [int(st), deploy]
+                if heun is not None:
+                    heun_roll_map[int(st)] = [int(st), heun]
         roll_series = [roll_map[k] for k in sorted(roll_map)]
         act_map = {}
         for r in vals:
@@ -261,6 +274,8 @@ def discover():
             "media_all": media_all,
             "media_sig": media_sig,
             "roll_series": roll_series,
+            "deploy_roll_series": [deploy_roll_map[k] for k in sorted(deploy_roll_map)],
+            "heun_roll_series": [heun_roll_map[k] for k in sorted(heun_roll_map)],
             "act_series": act_series,
             "cfg": {
                 "context": cfg.get("data", {}).get("context"),
@@ -644,7 +659,14 @@ function drawAll(){
   if(window.__ramHist&&window.__ramHist.length)
     plot('ramChart',[line('RAM used MB',window.__ramHist,'#3fb950')],'RAM used (MB)');
   else plotWaiting('ramChart','RAM used (MB)','waiting for RAM stats');
-  if(r.roll_series&&r.roll_series.length){
+  if(r.deploy_roll_series?.length||r.heun_roll_series?.length){
+    const traces=[];
+    if(r.deploy_roll_series?.length)
+      traces.push(line('Deployed one-shot',r.deploy_roll_series,'#3fb950'));
+    if(r.heun_roll_series?.length)
+      traces.push(line('Historical Heun (7 calls)',r.heun_roll_series,'#f0883e','dot'));
+    plot('rollChart',traces,'Pooled 3 s raw RGB rollout PSNR (dB)');
+  } else if(r.roll_series&&r.roll_series.length){
     plot('rollChart',[
       line('rollout h4 PSNR',r.roll_series.map(v=>[v[0],v[1]]),'#3fb950'),
       line('rollout h8 PSNR',r.roll_series.map(v=>[v[0],v[2]]),'#39c5cf','dot'),
