@@ -93,3 +93,7 @@ Use [goal v9](../goals/2026-11-29_09_vae-latent-world.md) and the [run note](../
 ## 2026-11-29 — active v10
 
 The selected step-128,000 codec passes the new 30.0 dB production gate on both export scores. The launcher admits the real export and rejects low, non-finite and smoke variants. At 0.313 s/update, 44 h with the one-hour reserve and 5% margin allows 469,840 updates. The measured batch-one p95 remains above the 16 Hz target. No training was launched by the agent.
+
+## 2026-11-29 — v10 operations update
+
+The occupied-run logging path is protected, and CPU smoke and legacy-checkpoint continuation passed with the added timing schema and window prefetch. The production process was left running. Resume only after a checkpoint and the current process has exited. Compare the first full timed block's host staging, active wall time and cooldown before changing thermal settings.

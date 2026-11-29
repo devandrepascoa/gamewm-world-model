@@ -71,3 +71,7 @@ Goal v9 uses a frozen 8×16×24 convolutional VAE. The earlier codec's 1.5× red
 ## 2026-11-29 — codec production floor by export protocol
 
 The funder accepted the codec after inspecting worst-case reconstructions. Use 30.0 dB as a pooled and fifth-frame floor on the original mirrored Native96 test/valid export protocol. This retains a hard check on test runs and avoids converting a mean per-frame PSNR on validation into a threshold on pooled MSE. Downstream quality and latency targets carry forward. See [goal v10](../goals/2026-11-29_10_vae-codec-admission.md).
+
+## 2026-11-29 — v10 production instrumentation and staging
+
+The current trainer's active interval combined CPU mmap staging, VAE, EMA generation and training, so the existing utilisation samples could not identify launch overhead. Add stream timers and a bounded CPU worker with two pinned slabs to overlap mmap copying. Keep the history mixture, optimizer and thermal defaults. Defer kernel fusion and graph capture until the new per-stage evidence warrants them. See [resuming with stage timings and prefetch](../vae96_design.md#resuming-with-stage-timings-and-prefetch).

@@ -94,7 +94,7 @@ class Staging:
         self.frames = torch.empty((batch, 7, 3, 64, 96), dtype=torch.uint8, pin_memory=True)
         self.slots = torch.empty((batch, 7), dtype=torch.int64, pin_memory=True)
 
-    def clip(self, offset, count, length, rng):
+    def fill(self, offset, count, length, rng):
         frames = self.frames[offset:offset + count, :length]
         slots = self.slots[offset:offset + count, :length]
         out, ids = frames.numpy(), slots.numpy()
@@ -107,4 +107,16 @@ class Staging:
                 act = MIRROR_ACTION[act]
             out[row] = pixels.transpose(0, 3, 1, 2)
             ids[row] = act
-        return frames.cuda(non_blocking=True), slots.cuda(non_blocking=True)
+        return frames, slots
+
+    def clip(self, offset, count, length, rng):
+        return tuple(t.cuda(non_blocking=True) for t in self.fill(offset, count, length, rng))
+
+    def prepare(self, counts, rng):
+        clean, corrupt, one, two = counts
+        ordinary = clean + corrupt
+        clips = [self.fill(0, ordinary, 5, rng)]
+        if one + two:
+            clips.extend((self.fill(ordinary, one, 6, rng),
+                          self.fill(ordinary + one, two, 7, rng)))
+        return clips

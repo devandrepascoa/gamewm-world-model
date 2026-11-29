@@ -1,7 +1,11 @@
 """Run the v9 trainer CLI on synthetic CPU data with its real evaluation and output paths."""
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import json
+import os
+from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -12,8 +16,10 @@ from torch import nn
 from torch.nn import functional as F
 
 from gamewm.models import vae96_world as world
+from gamewm.data.residual96 import Staging
 from gamewm.train import vae96_eval as evaluation, vae96_train as trainer
 from gamewm.train.residual96_eval import check_media
+from gamewm.train.residual96_runtime import ThermalGuard
 
 
 class TinyDenoiser(nn.Module):
@@ -43,8 +49,9 @@ class TinyCodec(nn.Module):
 class CPUAdmission:
     temperature = max_temperature = 0
     duty_wait = cooldown_wait = 0.0
+    burst_seconds = 0.0
 
-    def __init__(self, deadline):
+    def __init__(self, deadline, **_):
         self.deadline = deadline
 
     def __enter__(self):
@@ -62,14 +69,17 @@ class CPUAdmission:
         pass
 
 
-class SyntheticStaging:
+class SyntheticStaging(Staging):
     def __init__(self, *_):
-        pass
+        self.frames = torch.empty(32, 7, 3, 64, 96, dtype=torch.uint8)
+        self.slots = torch.empty(32, 7, dtype=torch.int64)
 
-    def clip(self, offset, count, length, rng):
+    def fill(self, offset, count, length, rng):
         pixels = torch.from_numpy(rng.integers(0, 256, (count, length), dtype=np.uint8))
-        frames = pixels[:, :, None, None, None].expand(-1, -1, 3, 64, 96).clone()
-        slots = (torch.arange(length) + offset).remainder(12).expand(count, -1)
+        frames = self.frames[offset:offset + count, :length]
+        slots = self.slots[offset:offset + count, :length]
+        frames.copy_(pixels[:, :, None, None, None])
+        slots.copy_((torch.arange(length) + offset).remainder(12))
         return frames, slots
 
 
@@ -145,16 +155,37 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", [
         "vae96_train", "--smoke", "--profile-seconds", "0", "--codec", str(codec_path), "--out", str(out),
     ])
+    replace = Path.replace
 
-    threads = torch.get_num_threads()
-    try:
-        torch.set_num_threads(2)
-        trainer.main()
-    finally:
-        torch.set_num_threads(threads)
+    def verify_timing_before_checkpoint(path, target):
+        if path == out / "latest.pt.tmp":
+            pending = torch.load(path, weights_only=True)
+            step = pending["step"]
+            if step:
+                with (out / "log.csv").open(newline="") as stream:
+                    rows = {int(row["step"]): row for row in csv.DictReader(stream)}
+                assert rows[step]["timing_updates"] == "2"
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", verify_timing_before_checkpoint)
+
+    def run_cli():
+        threads = torch.get_num_threads()
+        try:
+            torch.set_num_threads(2)
+            trainer.main()
+        finally:
+            torch.set_num_threads(threads)
+
+    run_cli()
 
     with (out / "log.csv").open(newline="") as stream:
-        assert [int(row["step"]) for row in csv.DictReader(stream)] == [1, 2]
+        reader = csv.DictReader(stream)
+        assert tuple(reader.fieldnames) == trainer.STEP_COLUMNS + trainer.TIMING_COLUMNS
+        log = list(reader)
+        assert [int(row["step"]) for row in log] == [1, 2]
+        assert log[0]["staging_s_per_update"] == "" and int(log[1]["timing_updates"]) == 2
+        assert all(float(log[1][field]) >= 0 for field in trainer.TIMING_COLUMNS)
     with (out / "metrics.csv").open(newline="") as stream:
         scores = list(csv.DictReader(stream))
     assert [int(row["step"]) for row in scores] == [0, 2]
@@ -185,18 +216,140 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     def unexpected_update(*_, **__):
         pytest.fail("final-report resume must neither profile nor train")
 
-    monkeypatch.setattr(trainer, "profile", unexpected_update)
-    monkeypatch.setattr(trainer.Trainer, "update", unexpected_update)
-    try:
-        torch.set_num_threads(2)
-        trainer.main()
-    finally:
-        torch.set_num_threads(threads)
+    with monkeypatch.context() as final_report:
+        final_report.setattr(trainer, "profile", unexpected_update)
+        final_report.setattr(trainer.Trainer, "update", unexpected_update)
+        run_cli()
     assert trainer.reported_steps(out) == {0, 2}
     assert all((out / "samples" / name).stat().st_size for name in names)
     resumed = torch.load(out / "latest.pt", weights_only=True)
     assert resumed["step"] == 2 and resumed["optimizer"]["state"][0]["step"].item() == 2
     print("Verified final-report resume: restored missing metrics and media with zero optimizer updates.")
+
+    # Legacy checkpoint and log schema, with an update beyond the saved checkpoint.
+    resumed.pop("thermal")
+    resumed["steps"] = 4
+    torch.save(resumed, out / "latest.pt")
+    with (out / "log.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=trainer.STEP_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(log)
+        writer.writerow({**log[-1], "step": 3, "loss": -1})
+    monkeypatch.setattr(sys, "argv", ["vae96_train", "--resume", "--skip-preflight", "--force", "--out", str(out)])
+    monkeypatch.setattr(trainer, "profile", unexpected_update)
+    run_cli()
+    with (out / "log.csv").open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert tuple(reader.fieldnames) == trainer.STEP_COLUMNS + trainer.TIMING_COLUMNS
+        merged = list(reader)
+    assert [int(row["step"]) for row in merged] == [1, 2, 3, 4]
+    assert [tuple(row[k] for k in trainer.STEP_COLUMNS) for row in merged[:2]] == [
+        tuple(row[k] for k in trainer.STEP_COLUMNS) for row in log
+    ]
+    assert float(merged[2]["loss"]) >= 0 and merged[3]["timing_updates"] == "2"
+    assert trainer.reported_steps(out) == {0, 2, 4}
+    checkpoint = torch.load(out / "latest.pt", weights_only=True)
+    assert checkpoint["step"] == 4 and checkpoint["optimizer"]["state"][0]["step"].item() == 4
+
+
+def test_detached_occupied_run_preserves_logs(tmp_path):
+    out = tmp_path / "occupied"
+    out.mkdir()
+    log = out / "log.csv"
+    process = out / "process.log"
+    log.write_bytes(b"step,loss\n1,0.7\n")
+    process.write_bytes(b"original process failure\n")
+    repo = Path(__file__).resolve().parents[1]
+    result = subprocess.run([
+        str(repo / "scripts/detach.sh"), str(process), sys.executable, "-m", "gamewm.train.vae96_train",
+        "--out", str(out), "--codec", str(tmp_path / "codec.pt"),
+    ], cwd=repo, env={**os.environ, "PYTHONPATH": str(repo / "src")},
+       capture_output=True, text=True, timeout=30, check=True)
+    assert not result.stdout and "is occupied" in result.stderr
+    assert log.read_bytes() == b"step,loss\n1,0.7\n"
+    assert process.read_bytes() == b"original process failure\n"
+    assert not (out / ".lock").exists()
+
+
+def test_admitted_detached_run_closes_caller_pipes(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    out, log, release = (tmp_path / name for name in ("fresh", "process.log", "release"))
+    child = tmp_path / "cpu-child"
+    child.write_text(f"""#!{sys.executable}
+import sys
+from pathlib import Path
+import time
+from gamewm.train import vae96_train
+sys.argv = sys.argv[2:]
+vae96_train.require_cuda = lambda: None
+vae96_train.check_media = lambda: None
+def wait_for_test(args):
+    until = time.monotonic() + 20
+    while not Path({str(release)!r}).exists() and time.monotonic() < until:
+        time.sleep(0.02)
+    (args.out / "done").touch()
+vae96_train.train = wait_for_test
+vae96_train.main()
+""")
+    child.chmod(0o755)
+    log.write_text("older process output\n")
+    try:
+        result = subprocess.run([
+            str(repo / "scripts/detach.sh"), str(log), str(child), "-m", "gamewm.train.vae96_train",
+            "--out", str(out), "--codec", str(tmp_path / "codec.pt"),
+        ], cwd=repo, env={**os.environ, "PYTHONPATH": str(repo / "src")},
+           capture_output=True, text=True, timeout=10, check=True)
+        assert result.stdout.startswith("detached pid ") and not result.stderr
+        assert not (out / "done").exists()
+        assert log.read_text().startswith("older process output\n")
+    finally:
+        release.touch()
+
+
+def test_prefetch_does_not_commit_unconsumed_rng():
+    counts = [(26, 6, 0, 0), (19, 7, 4, 2), (20, 6, 5, 1)]
+    serial, parallel = np.random.default_rng(90), np.random.default_rng(90)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        prefetch = trainer.WindowPrefetch(SyntheticStaging(), SyntheticStaging(), worker)
+        prefetch.submit(counts[0], parallel)
+        pointers = []
+        for i, row in enumerate(counts):
+            next_counts = counts[i + 1] if i + 1 < len(counts) else None
+            expected = SyntheticStaging().prepare(row, serial)
+            observed = prefetch.take(parallel, next_counts)
+            pointers.append(observed[0][0].data_ptr())
+            assert parallel.bit_generator.state == serial.bit_generator.state
+            for pair, reference in zip(observed, expected, strict=True):
+                for tensor, truth in zip(pair, reference, strict=True):
+                    torch.testing.assert_close(tensor, truth)
+        assert pointers[0] == pointers[2] and pointers[0] != pointers[1]
+
+
+def test_tunable_guard_policy(monkeypatch):
+    with pytest.raises(ValueError, match="pause < 80"):
+        ThermalGuard(None, pause_temp=80)
+
+    guard = ThermalGuard.__new__(ThermalGuard)
+    guard.duty, guard.pause_temp, guard.resume_temp = 0.8, 76, 73
+    guard.duty_wait = guard.cooldown_wait = guard.burst_seconds = guard.eligible_at = 0.0
+    guard.temperature, guard.deadline, guard.error = 76, None, None
+    clock = [0.0]
+
+    def wait(seconds):
+        clock[0] += seconds
+        if seconds == 0.25:
+            guard.temperature -= 1
+
+    monkeypatch.setattr(guard, "wait", wait)
+    monkeypatch.setattr(guard, "sample", lambda: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr("gamewm.train.residual96_runtime.time.monotonic", lambda: clock[0])
+    with guard.burst():
+        clock[0] += 0.4
+    assert guard.temperature == 73 and guard.cooldown_wait == pytest.approx(0.75)
+    assert guard.burst_seconds == pytest.approx(0.4) and guard.eligible_at == pytest.approx(1.25)
+    guard.before()
+    assert guard.duty_wait == pytest.approx(0.1)
 
 
 @pytest.mark.parametrize(("pooled", "fifth", "smoke", "admit"), [

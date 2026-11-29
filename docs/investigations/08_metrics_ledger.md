@@ -109,3 +109,7 @@ The codec run finished at 25,000 updates with 31.35 dB on train-run validation w
 The non-smoke step-128,000 export measured 32.10 dB pooled, 32.07 dB at frame five and 27.26 dB on edges across 1,280 clean RGB8 round trips. The user reported 34.97 dB mean per-frame PSNR on 2,400 unmirrored `valid_val` frames. The GPU smoke profile reports 0.313 s/update including reporting, 2,620 MiB peak reserved, 75 °C max sampled, and 153.2 ms batch-one p95 against a 62.5 ms budget.
 
 A paired BF16 RGB8 rescore of this checkpoint gave 32.11 dB pooled and 32.98 dB mean per-frame on the fixed test originals. Their mirrors scored 32.08 and 32.95 dB. A seeded 2,400-frame train/valid_val sample gave 34.11 dB pooled and 35.19 dB mean per-frame. The split and PSNR reduction explain the observed gap. Mirroring changed the pooled export result by about 0.01 dB.
+
+## 2026-11-29 — production stage-timing baseline
+
+The 500 production rows ending at step 2,974 showed 0.114 s active and 0.136 s wall medians, with 0.117 s active and 0.290 s wall means. The observed active fraction was 40.4%, before report time. These rows precede the prefetch and timing changes. GPU speedup and post-change thermal behavior are unmeasured.

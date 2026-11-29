@@ -11,6 +11,8 @@ from contextlib import contextmanager
 import torch
 
 DUTY = 0.85
+PAUSE_TEMP = 75
+RESUME_TEMP = 70
 THERMAL_LIMIT = 80
 
 
@@ -28,10 +30,14 @@ class Memory(ctypes.Structure):
 
 class ThermalGuard:
     """Sample NVML during bursts, enforce cooldown between bursts, and fail closed."""
-    def __init__(self, deadline):
+    def __init__(self, deadline, *, duty=DUTY, pause_temp=PAUSE_TEMP, resume_temp=RESUME_TEMP):
+        if not 0 < duty <= 1 or not 0 <= resume_temp < pause_temp < THERMAL_LIMIT:
+            raise ValueError("Thermal policy requires 0 < duty <= 1 and 0 <= resume < pause < 80 °C")
         self.deadline = deadline
+        self.duty, self.pause_temp, self.resume_temp = duty, pause_temp, resume_temp
         self.temperature = self.max_temperature = self.device_peak = 0
         self.duty_wait = self.cooldown_wait = 0.0
+        self.burst_seconds = 0.0
         self.eligible_at = 0.0
         self.error = None
         self.stop = threading.Event()
@@ -107,8 +113,8 @@ class ThermalGuard:
         self.wait(max(0, self.eligible_at - start))
         self.duty_wait += time.monotonic() - start
         start = time.monotonic()
-        if self.temperature >= 75:
-            while self.temperature > 70:
+        if self.temperature >= self.pause_temp:
+            while self.temperature > self.resume_temp:
                 self.wait(0.25)
         self.cooldown_wait += time.monotonic() - start
         self.check()
@@ -120,7 +126,8 @@ class ThermalGuard:
         yield
         torch.cuda.synchronize()
         end = time.monotonic()
-        self.eligible_at = end + (end - start) * (1 / DUTY - 1)
+        self.burst_seconds += end - start
+        self.eligible_at = end + (end - start) * (1 / self.duty - 1)
         try:
             self.sample()
         except RuntimeError as exc:
@@ -144,31 +151,56 @@ def atomic_json(path, value):
     atomic_text(path, json.dumps(value, indent=2, allow_nan=False))
 
 
-def save_checkpoint(path, state):
+def save_checkpoint(path, state, *, before_publish=None):
     temp = path.with_suffix(path.suffix + ".tmp")
     torch.save(state, temp)
+    if before_publish is not None:
+        before_publish()
     temp.replace(path)
 
 
 @contextmanager
 def run_lock(out, resume):
+    def check():
+        if resume and not (out / "latest.pt").is_file():
+            raise FileNotFoundError(out / "latest.pt")
+        if not resume and out.exists() and any(p.name != ".lock" for p in out.iterdir()):
+            raise FileExistsError(f"{out} is occupied. Use --resume or a fresh run directory.")
+
+    check()
     out.mkdir(parents=True, exist_ok=True)
     with (out / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if resume and not (out / "latest.pt").is_file():
-            raise FileNotFoundError(out / "latest.pt")
-        if not resume and any(p.name != ".lock" for p in out.iterdir()):
-            raise FileExistsError(f"{out} is occupied. Use --resume or a fresh run directory.")
+        check()
         yield
 
 
-def csv_row(path, row):
-    exists = path.is_file()
+def csv_row(path, row, columns=None):
+    exists = path.is_file() and path.stat().st_size > 0
     with path.open("a", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=row)
+        writer = csv.DictWriter(stream, fieldnames=columns or row)
         if not exists:
             writer.writeheader()
         writer.writerow(row)
+
+
+def ensure_csv_columns(path, expected):
+    """Extend an existing CSV header while preserving the order and values of old cells."""
+    if not path.is_file() or not path.stat().st_size:
+        return expected
+    with path.open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        columns = tuple(reader.fieldnames or ())
+        extended = columns + tuple(name for name in expected if name not in columns)
+        if extended == columns:
+            return columns
+        temp = path.with_suffix(".csv.tmp")
+        with temp.open("w", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=extended, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(reader)
+    temp.replace(path)
+    return extended
 
 
 def recover(out, step):
@@ -179,10 +211,12 @@ def recover(out, step):
         with path.open(newline="") as stream:
             reader = csv.DictReader(stream)
             columns = reader.fieldnames
+            if not columns:
+                continue
             rows = [row for row in reader if row.get("step") and int(row["step"]) <= step]
         temp = path.with_suffix(".csv.tmp")
         with temp.open("w", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=columns)
+            writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)
         temp.replace(path)

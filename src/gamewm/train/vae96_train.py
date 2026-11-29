@@ -2,6 +2,8 @@
 import argparse
 import csv
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 import os
 import json
@@ -25,8 +27,8 @@ from gamewm.models.vae96_world import (
 )
 from gamewm.train.residual96_eval import check_media, fixed_windows, frozen_rollout
 from gamewm.train.residual96_runtime import (
-    BudgetExpired, ThermalGuard, ThermalStop, atomic_json, atomic_text, csv_row, recover,
-    run_lock, save_checkpoint,
+    DUTY, PAUSE_TEMP, RESUME_TEMP, THERMAL_LIMIT, BudgetExpired, ThermalGuard, ThermalStop, atomic_json,
+    atomic_text, csv_row, ensure_csv_columns, recover, run_lock, save_checkpoint,
 )
 from gamewm.train.vae96_codec_train import RECONSTRUCTION_FLOOR, load_codec
 from gamewm.train.vae96_eval import evaluate
@@ -37,6 +39,67 @@ WARMUP = 2000
 SMOKE_STEPS = 20
 EARLY = ((26, 6, 0, 0), (25, 7, 0, 0), (26, 6, 0, 0), (25, 7, 0, 0), (26, 6, 0, 0))
 LATE = ((19, 7, 4, 2), (19, 6, 5, 2), (19, 6, 5, 2), (19, 7, 5, 1), (20, 6, 5, 1))
+STAGES = ("staging", "codec_encode", "self_forcing", "forward", "backward", "optimizer", "ema")
+STEP_COLUMNS = ("step", "loss", "lr", "s_per_step", "active_s_per_step", "temp")
+TIMING_COLUMNS = (
+    "timing_updates", *(f"{name}_s_per_update" for name in STAGES),
+    "host_gap_s_per_update", "duty_wait_s_per_update", "cooldown_wait_s_per_update", "report_wall_s",
+    "effective_update_duty",
+)
+
+
+class StageTimings:
+    """GPU stream elapsed times plus blocking host staging, without extra synchronizations."""
+    def __init__(self, enabled, cuda):
+        self.enabled, self.cuda = enabled, cuda
+        self.host = dict.fromkeys(STAGES, 0.0)
+        self.events = []
+
+    @contextmanager
+    def stage(self, name, *, host=False):
+        if not self.enabled:
+            yield
+        elif host or not self.cuda:
+            start = time.monotonic()
+            yield
+            self.host[name] += time.monotonic() - start
+        else:
+            start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            start.record()
+            yield
+            end.record()
+            self.events.append((name, start, end))
+
+    def result(self, active):
+        for name, start, end in self.events:
+            self.host[name] += start.elapsed_time(end) / 1_000
+        return {**self.host, "host_gap": max(0.0, active - sum(self.host.values()))}
+
+
+class WindowPrefetch:
+    """Fill one future CPU batch while the other pinned buffer may be in CUDA use."""
+    def __init__(self, first, second, worker):
+        self.slabs = (first, second)
+        self.worker = worker
+        self.index = 0
+
+    @staticmethod
+    def prepare(slab, counts, rng_state):
+        rng = np.random.default_rng(0)
+        rng.bit_generator.state = rng_state
+        return slab.prepare(counts, rng), rng.bit_generator.state
+
+    def submit(self, counts, rng):
+        self.pending = self.worker.submit(self.prepare, self.slabs[self.index], counts, rng.bit_generator.state)
+        self.index ^= 1
+
+    def take(self, rng, following):
+        clips, rng_state = self.pending.result()
+        # A checkpoint records consumed windows only, even with a speculative batch pending.
+        rng.bit_generator.state = rng_state
+        if following is not None:
+            self.submit(following, rng)
+        return clips
 
 
 def learning_rate(step, total):
@@ -46,26 +109,32 @@ def learning_rate(step, total):
 
 
 @torch.no_grad()
-def batch_inputs(staging, rng, ema, codec, counts):
-    clean, corrupt, one, two = counts
-    frames, slots = staging.clip(0, clean + corrupt, 5, rng)
-    pixels = rgb_float(frames[clean:, 2:4])
-    frames[clean:, 2:4] = rgb8(pixels + torch.randn_like(pixels) * 0.02)
-    ordinary = encode_frames(codec, frames)
+def batch_inputs(clips, ema, codec, counts, timings):
+    clean, _, one, two = counts
+    with timings.stage("staging"):
+        (frames, slots), *feedback = [tuple(t.cuda(non_blocking=True) for t in clip) for clip in clips]
+    with timings.stage("codec_encode"):
+        pixels = rgb_float(frames[clean:, 2:4])
+        frames[clean:, 2:4] = rgb8(pixels + torch.randn_like(pixels) * 0.02)
+        ordinary = encode_frames(codec, frames)
     if not one + two:
         return ordinary[:, :4], ordinary[:, 4], slots
 
-    six, six_slots = staging.clip(clean + corrupt, one, 6, rng)
-    seven, seven_slots = staging.clip(clean + corrupt + one, two, 7, rng)
-    seed_and_target = torch.cat((six[:, (0, 1, 2, 3, 5)], seven[:, (0, 1, 2, 3, 6)]))
-    encoded = encode_frames(codec, seed_and_target)
+    (six, six_slots), (seven, seven_slots) = feedback
+    with timings.stage("codec_encode"):
+        seed_and_target = torch.cat((six[:, (0, 1, 2, 3, 5)], seven[:, (0, 1, 2, 3, 6)]))
+        encoded = encode_frames(codec, seed_and_target)
     seeds, targets = encoded[:, :4], encoded[:, 4]
     initial = torch.cat((six_slots[:, :5], seven_slots[:, :5]))
-    first = sample_latents(ema, codec, seeds, initial)
+    with timings.stage("self_forcing"):
+        first = sample_latents(ema, codec, seeds, initial)
     # Decode and round in the sampler, then re-encode exactly as live RGB8 feedback does.
-    shifted = torch.cat((seeds[:, 1:], encode_frames(codec, first[:, None])), dim=1)
-    second = sample_latents(ema, codec, shifted[one:], seven_slots[:, 1:6])
-    second_history = torch.cat((shifted[one:, 1:], encode_frames(codec, second[:, None])), dim=1)
+    with timings.stage("codec_encode"):
+        shifted = torch.cat((seeds[:, 1:], encode_frames(codec, first[:, None])), dim=1)
+    with timings.stage("self_forcing"):
+        second = sample_latents(ema, codec, shifted[one:], seven_slots[:, 1:6])
+    with timings.stage("codec_encode"):
+        second_history = torch.cat((shifted[one:, 1:], encode_frames(codec, second[:, None])), dim=1)
     return (torch.cat((ordinary[:, :4], shifted[:one], second_history)),
             torch.cat((ordinary[:, 4], targets)),
             torch.cat((slots, six_slots[:, 1:6], seven_slots[:, 2:7])))
@@ -93,29 +162,37 @@ class Trainer:
         torch.set_rng_state(state["cpu_rng"])
         torch.cuda.set_rng_state(state["cuda_rng"])
 
-    def update(self, counts, lr):
+    def update(self, counts, lr, *, measure=False, prefetch=None, following=None):
+        timings = StageTimings(measure, self.parameters[0].is_cuda)
+        duty, cooldown = self.guard.duty_wait, self.guard.cooldown_wait
         before = time.monotonic()
         with self.guard.burst():
             active = time.monotonic()
             self.opt.zero_grad(set_to_none=True)
             for group in self.opt.param_groups:
                 group["lr"] = lr
-            history, target, slots = batch_inputs(self.staging, self.rng, self.ema, self.codec, counts)
-            value = loss(self.model, history, target, slots)
-            value.backward()
-            torch.nn.utils.clip_grad_norm_(self.parameters, 1.0, error_if_nonfinite=True)
-            self.opt.step()
-            if lr:
-                with torch.no_grad():
-                    torch._foreach_lerp_(self.ema_parameters, self.parameters, 0.001)
-            else:
-                # Match the training kernel without changing the profiled EMA.
-                with torch.no_grad():
-                    torch._foreach_lerp_(self.ema_parameters, self.ema_parameters, 0.001)
+            with timings.stage("staging", host=True):
+                clips = (prefetch.take(self.rng, following) if prefetch is not None
+                         else self.staging.prepare(counts, self.rng))
+            history, target, slots = batch_inputs(clips, self.ema, self.codec, counts, timings)
+            with timings.stage("forward"):
+                value = loss(self.model, history, target, slots)
+            with timings.stage("backward"):
+                value.backward()
+            with timings.stage("optimizer"):
+                torch.nn.utils.clip_grad_norm_(self.parameters, 1.0, error_if_nonfinite=True)
+                self.opt.step()
+            with timings.stage("ema"), torch.no_grad():
+                # Match the training kernel without changing the profiled EMA at LR zero.
+                source = self.parameters if lr else self.ema_parameters
+                torch._foreach_lerp_(self.ema_parameters, source, 0.001)
             scalar = value.item()
             self.opt.zero_grad(set_to_none=True)
         end = time.monotonic()
-        return scalar, end - active, end - before
+        measured = timings.result(end - active) if measure else {}
+        if measure:
+            measured.update(duty_wait=self.guard.duty_wait - duty, cooldown_wait=self.guard.cooldown_wait - cooldown)
+        return scalar, end - active, end - before, measured
 
 
 def profile(trainer, windows, clip, args, payload, start_step, total, cutoff, early, late):
@@ -131,7 +208,7 @@ def profile(trainer, windows, clip, args, payload, start_step, total, cutoff, ea
     results = {}
     for label, counts in (("early", early), ("late", late)):
         waits = guard.duty_wait, guard.cooldown_wait
-        measured = [trainer.update(row, lr=0.0)[1:] for row in counts * 2]
+        measured = [trainer.update(row, lr=0.0)[1:3] for row in counts * 2]
         results[f"{label}_active_s_per_update"], results[f"{label}_wall_s_per_update"] = map(
             statistics.mean, zip(*measured))
         results[f"{label}_duty_s_per_update"] = (guard.duty_wait - waits[0]) / len(measured)
@@ -182,6 +259,18 @@ def reported_steps(out):
         return {int(row["step"]) for row in csv.DictReader(stream) if row.get("step")}
 
 
+def configure_process_log(path):
+    if path is None:
+        return
+    with path.open("a", buffering=1) as stream:
+        message = f"detached pid {os.getpid()} log {path}"
+        print(message, flush=True)
+        sys.stderr.flush()
+        os.dup2(stream.fileno(), 1)
+        os.dup2(stream.fileno(), 2)
+        print(message, flush=True)
+
+
 def train(args):
     out = args.out
     state = torch.load(out / "latest.pt", map_location="cpu", weights_only=True) if args.resume else None
@@ -195,6 +284,14 @@ def train(args):
     cutoff = deadline - (1800 if not args.smoke and not final_report_only else 0)
     control = state["gt_history_only"] if state else args.gt_history_only
     early, late = (((BATCH, 0, 0, 0),) * 5,) * 2 if control else (EARLY, LATE)
+    thermal = {"duty": DUTY, "pause_temp": PAUSE_TEMP, "resume_temp": RESUME_TEMP}
+    if state:
+        thermal.update(state.get("thermal", {}))
+    for name, override in (("duty", getattr(args, "duty_cycle", None)),
+                           ("pause_temp", getattr(args, "pause_temp", None)),
+                           ("resume_temp", getattr(args, "resume_temp", None))):
+        if override is not None:
+            thermal[name] = override
     ds = Native96(root=args.root)
     manifest = manifest_digest(ds)
     if state and state["manifest_sha256"] != manifest:
@@ -223,7 +320,7 @@ def train(args):
     pools, audit = build_pools(ds)
     windows, clip = fixed_windows(validation), frozen_rollout(heldout)
 
-    with ThermalGuard(cutoff) as guard:
+    with ThermalGuard(cutoff, **thermal) as guard:
         with guard.burst():
             codec = codec.cuda()
         with guard.burst():
@@ -238,6 +335,7 @@ def train(args):
                 "kind": KIND, "step": step, "steps": total, "deadline": deadline, "smoke": args.smoke,
                 "manifest_sha256": manifest, "gt_history_only": control, "codec": codec.state_dict(),
                 "codec_report": codec_report, "codec_step": codec_step,
+                "thermal": thermal,
                 "model": trainer.model.state_dict(), "ema": trainer.ema.state_dict(),
                 "optimizer": trainer.opt.state_dict(), **trainer.rng_state(),
             }
@@ -248,11 +346,10 @@ def train(args):
             # Preserve the final evaluation reserve when forecasting optimizer steps.
             forecast_cutoff = min(cutoff, deadline - 3600 + time.time() - start_time) if not args.smoke else cutoff
             if getattr(args, "skip_preflight", False):
-                timing = {"skipped_preflight": True,
-                          "parameters": sum(p.numel() for p in trainer.parameters),
-                          "tokens_per_prediction": TOKENS,
-                          "wall_s_per_update_with_reporting": 0.4,
-                          "report_s_per_500": 0.0}
+                previous_profile = out / "profile.json"
+                timing = json.loads(previous_profile.read_text()) if args.resume and previous_profile.is_file() else {}
+                timing.update(skipped_preflight=True, parameters=sum(p.numel() for p in trainer.parameters),
+                              tokens_per_prediction=TOKENS)
                 print(json.dumps(timing), flush=True)
             else:
                 timing = profile(trainer, windows, clip, args, payload, step, total, forecast_cutoff, early, late)
@@ -269,6 +366,7 @@ def train(args):
                 "data": {"context": 4, "target": 1, "root": str(ds.data), "frozen_rollout": clip[2]},
                 "train": {"steps": total, "batch_size": BATCH, "accumulation": 1, "smoke": args.smoke,
                           "gt_history_only": control},
+                "thermal": thermal,
             }))
             atomic_json(out / "codec_report.json", {"step": codec_step, **codec_report})
             atomic_text(out / "manifest.json", (ds.data / "manifest.json").read_text())
@@ -277,45 +375,78 @@ def train(args):
             atomic_json(out / ("resume_profile.json" if args.resume else "profile.json"), timing)
 
         active_times, wall_times = deque(maxlen=REPORT_EVERY), deque(maxlen=REPORT_EVERY)
+        timing_window = []
+        window_active = window_wall = 0.0
+        log_path = out / "log.csv"
+        columns = ensure_csv_columns(log_path, STEP_COLUMNS + TIMING_COLUMNS)
         loss_value = 0.0
 
         def runtime():
             memory = guard.memory()
+            guarded = guard.burst_seconds + guard.duty_wait + guard.cooldown_wait
             atomic_json(out / "runtime.json", {
                 "step": step, "ts": time.time(), "total_steps": total, "loss": loss_value,
-                "s_per_step": statistics.mean(wall_times) if wall_times else timing["wall_s_per_update_with_reporting"],
-                "active_s_per_step": statistics.mean(active_times) if active_times else timing["active_s_per_update"],
+                "s_per_step": statistics.mean(wall_times) if wall_times else timing.get("wall_s_per_update_with_reporting"),
+                "active_s_per_step": statistics.mean(active_times) if active_times else timing.get("active_s_per_update"),
                 "temp": guard.temperature, "max_sampled_temp": guard.max_temperature,
                 "duty_wait_s": guard.duty_wait, "thermal_wait_s": guard.cooldown_wait,
+                "guarded_effective_duty": guard.burst_seconds / guarded if guarded else None,
+                "thermal": {**thermal, "limit_temp": THERMAL_LIMIT},
                 "mem_used_mb": torch.cuda.memory_allocated() // 2**20,
                 "mem_reserved_mb": memory["peak_reserved_mib"], **memory,
             })
 
-        def report():
+        def report(before_publish=None):
             metrics = evaluate(trainer.ema, codec, windows, clip, out, step, guard)
             csv_row(out / "metrics.csv", metrics)
-            save_checkpoint(out / "latest.pt", payload())
             runtime()
             print(json.dumps(metrics), flush=True)
+            save_checkpoint(out / "latest.pt", payload(), before_publish=before_publish)
 
         try:
             if (step % REPORT_EVERY == 0 or step == total) and step not in reported_steps(out):
                 report()
-            while step < total:
-                lr = learning_rate(step + 1, total)
-                schedule = early if step < total // 5 else late
-                loss_value, active, wall = trainer.update(schedule[step % len(schedule)], lr)
-                step += 1
-                active_times.append(active)
-                wall_times.append(wall)
-                csv_row(out / "log.csv", {
-                    "step": step, "loss": loss_value, "lr": lr, "s_per_step": wall,
-                    "active_s_per_step": active, "temp": guard.temperature,
-                })
-                if step % REPORT_EVERY == 0 or step == total:
-                    report()
-                elif step % 25 == 0:
-                    runtime()
+            if step < total:
+                def counts_at(index):
+                    schedule = early if index < total // 5 else late
+                    return schedule[index % len(schedule)]
+
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="native96-staging") as worker:
+                    prefetch = WindowPrefetch(trainer.staging, Staging(ds, pools, BATCH), worker)
+                    prefetch.submit(counts_at(step), trainer.rng)
+                    while step < total:
+                        lr = learning_rate(step + 1, total)
+                        following = counts_at(step + 1) if step + 1 < total else None
+                        loss_value, active, wall, measured = trainer.update(
+                            counts_at(step), lr, measure=True, prefetch=prefetch, following=following)
+                        step += 1
+                        active_times.append(active)
+                        wall_times.append(wall)
+                        timing_window.append(measured)
+                        window_active += active
+                        window_wall += wall
+                        row = {"step": step, "loss": loss_value, "lr": lr, "s_per_step": wall,
+                               "active_s_per_step": active, "temp": guard.temperature}
+                        if step % REPORT_EVERY == 0 or step == total:
+                            start = time.monotonic()
+                            def append_timing_row():
+                                row.update({f"{name}_s_per_update": statistics.mean(t[name] for t in timing_window)
+                                            for name in timing_window[0]})
+                                row.update(timing_updates=len(timing_window), report_wall_s=time.monotonic() - start,
+                                           effective_update_duty=window_active / window_wall)
+                                timing_window.clear()
+                                csv_row(log_path, row, columns)
+
+                            try:
+                                report(before_publish=append_timing_row)
+                            finally:
+                                if timing_window:
+                                    append_timing_row()
+                            window_active = window_wall = 0.0
+                        else:
+                            csv_row(log_path, row, columns)
+                            if step % 25 == 0:
+                                runtime()
             guard.check()
         except (BudgetExpired, ThermalStop):
             # Preserve optimizer/RNG state at the last acknowledged update.
@@ -332,6 +463,10 @@ def main():
     parser.add_argument("--gt-history-only", action="store_true",
                         help="matched stability control using clean GT context throughout")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--process-log", type=Path, help="append process output after run admission")
+    parser.add_argument("--duty-cycle", type=float, help="guard burst duty, defaults to checkpoint or 0.85")
+    parser.add_argument("--pause-temp", type=int, help="cooldown trigger in °C, defaults to checkpoint or 75")
+    parser.add_argument("--resume-temp", type=int, help="cooldown exit in °C, defaults to checkpoint or 70")
     parser.add_argument("--smoke", action="store_true", help=f"run {SMOKE_STEPS} updates and dashboard reports")
     parser.add_argument("--hours", type=float, help="dynamics budget from 44 through 72 hours")
     parser.add_argument("--steps", type=int, help="minimum optimizer updates the campaign must fit")
@@ -361,11 +496,21 @@ def main():
         args.profile_seconds = 5 if args.smoke else 120
     if not math.isfinite(args.profile_seconds) or args.profile_seconds < (0 if args.smoke else 120):
         parser.error("campaign profiling requires at least 120 seconds of sustained warmup")
-    try:
+    def run():
         require_cuda()
         check_media()
+        train(args)
+
+    try:
         with run_lock(args.out, args.resume):
-            train(args)
+            configure_process_log(args.process_log)
+            try:
+                run()
+            except (RuntimeError, ValueError, OSError) as exc:
+                if args.process_log is None:
+                    raise
+                print(f"Goal v9: {exc}", file=sys.stderr, flush=True)
+                raise SystemExit(1) from exc
     except torch.OutOfMemoryError as exc:
         mib = torch.cuda.max_memory_reserved() / 2**20
         raise SystemExit(f"Goal v9 ran out of CUDA memory at {mib:.1f} MiB reserved. Batch 32 is required.") from exc

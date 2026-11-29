@@ -39,3 +39,24 @@ scripts/detach.sh /tmp/vae96-production.log "$gamewm_root/.venv/bin/python" -m g
 ## Verification status
 
 The CPU CLI test runs the production entry point with synthetic data, a tiny model and codec, two optimizer updates, real metrics, on-disk checkpoints and all three dashboard media files. It substitutes CUDA admission, telemetry and latency. Prior CPU checks covered full-size batch-one model backward, codec math and calibration, action alignment and mirroring, sampler feedback and tiny optimizer resume. The real native data preflight, CUDA BF16 and fused attention, batch-32 memory, thermal duty, measured throughput and full CUDA resume remain unverified. Compare against the U-Net and run the action and stability gates in [goal v10](goals/2026-11-29_10_vae-codec-admission.md) before a playability claim. The certified action runner is absent from this checkout.
+
+## Resuming with stage timings and prefetch
+
+The VAE detach path gives the trainer the process-log filename. The trainer checks the run directory before opening a log and checks again under its run lock. Launch rejection goes to stderr. Admitted launches append to the process log. Resume reconciles CSV and sample rows to the last checkpoint. Save a copy of the current logs before stopping a run if you want to retain the uncheckpointed tail for diagnosis.
+
+After the old trainer exits, resume with the same run directory, deadline, codec, optimizer and update budget. `--skip-preflight` skips timing admission and keeps normal thermal and deadline enforcement. `--force` only affects throughput admission when preflight runs.
+
+```bash
+cd /tmp/gw-edm96 && env PYTHONPATH=src scripts/detach.sh /tmp/vae96-world-v10-resume.log \
+  "$HOME/Documents/deepseek-harness/default-workspace/gamewm/.venv/bin/python" \
+  -m gamewm.train.vae96_train \
+  --root "$HOME/Documents/deepseek-harness/default-workspace/gamewm" \
+  --out "$HOME/Documents/deepseek-harness/default-workspace/gamewm/data/ckpt/vae96_world" \
+  --resume --skip-preflight --force
+```
+
+`log.csv` keeps its original six columns. At each 500-update or final report, appended columns show the mean per-update time in staging, codec encode and corruption, self-forcing, denoiser forward and backward, gradient clipping and optimizer step, and EMA. Staging includes exposed CPU wait and H2D stream time. GPU stages use CUDA event elapsed time and can include idle gaps within a stage. `host_gap_s_per_update` is remaining active wall time outside the measured stages. This is a residual and does not measure all CPU launch overhead. `report_wall_s` covers evaluation, media, metrics, checkpoint and runtime writes. `timing_updates` counts new updates since the last timed report, so the first row after a restart can summarize a partial interval. Check per-window `effective_update_duty` and wait columns, or session-wide `guarded_effective_duty` in `runtime.json`.
+
+One CPU worker fills the other pinned slab while the current batch runs, preserving the sampler and recording NumPy RNG only through consumed batches. It adds about 4.9 MiB of pinned host memory. Expect up to roughly 10 ms saved per active update if the old staging wait was at least that long. That corresponds to roughly 12 ms of wall time at 85% duty before cooldown and reporting. The GPU savings remain unmeasured.
+
+Thermal options are `--duty-cycle` (default 0.85), `--pause-temp` (75 °C) and `--resume-temp` (70 °C). Later resumes inherit checkpoint settings unless explicitly overridden. Pause must be below the fixed sampled stop at 80 °C and above resume. The guard samples temperature in software. The effective duty includes extra cooldown and can be considerably below the configured duty. Compare measured wall time and cooldown with the same workload and ambient conditions before any tuning.
