@@ -131,7 +131,7 @@ def main(argv=None):
                     for k in range(args.steps):
                         aids = hist[-4:] + [aid]
                         slots = torch.tensor([aids], dtype=torch.long, device=dev)
-                        nxt = edm96.sample_next_frame(model, sampler, obs, slots, noise_seed=5300 + k)
+                        nxt = net.next(obs, slots, 5300 + k)
                         seq.append(edm96.to_uint8(nxt[0].float().cpu()).permute(1, 2, 0).numpy())
                         hist.append(aid)
                         obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)

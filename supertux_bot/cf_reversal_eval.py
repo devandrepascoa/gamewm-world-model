@@ -56,12 +56,10 @@ def main(argv=None):
 
     dev = torch.device(args.device)
     root = Path(args.data).resolve()
-    ck = T.load_checkpoint(Path(args.ckpt), dev)
-    model = T.FiveSlotDenoiser(edm96.make_denoiser_config()).to(dev)
-    model.load_state_dict({k: v.to(dev) for k, v in (ck.get("ema") or ck["model"]).items()})
-    model.eval()
-    sampler = edm96.build_sampler(model, steps=3)
-    print("ckpt %s step %s" % (Path(args.ckpt).name, ck.get("step")))
+    from gamewm.models.loader96 import load_net
+    net = load_net(args.ckpt, dev)
+    print("[eval] arch %s step %s" % (net.kind, net.step))
+    print("ckpt %s arch %s step %s" % (Path(args.ckpt).name, net.kind, net.step))
 
     rows = []
     for split in ("train", "test"):
@@ -87,9 +85,7 @@ def main(argv=None):
             with torch.no_grad():
                 for k in range(args.steps):
                     aids = hist[-4:] + [4]              # LEFT, held; queue rolls with the images
-                    nxt = edm96.sample_next_frame(model, sampler, obs,
-                                                  torch.tensor([aids], dtype=torch.long, device=dev),
-                                                  noise_seed=args.noise_seed + k)
+                    nxt = net.next(obs, torch.tensor([aids], dtype=torch.long, device=dev), args.noise_seed + k)
                     seq.append(edm96.to_uint8(nxt[0].float().cpu()).permute(1, 2, 0).numpy())
                     hist.append(4)
                     obs = torch.cat([obs[:, 1:], nxt[:, None]], dim=1)

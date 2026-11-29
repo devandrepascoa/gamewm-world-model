@@ -83,6 +83,10 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--probe-every", type=int, default=500,
+                    help="copy-vs-motion probe cadence (goal v6 instrumentation 3)")
+    ap.add_argument("--probe-data", default=None,
+                    help="comma-separated held-out roots for the probe (stand + reversal)")
     args = ap.parse_args(argv)
 
     out = Path(args.out)
@@ -129,6 +133,23 @@ def main(argv=None):
             csv.writer(fh).writerow(MET_COLS)
     log_fh = log_path.open("w", newline="")
     log_w = csv.writer(log_fh); log_w.writerow(["step", "loss", "lr", "s_per_update", "phase"])
+
+    from gamewm.eval.probe96 import collect as probe_collect, probe as probe_run, summary as probe_sum
+    from gamewm.models.loader96 import DitSampler
+    probe_clips = []
+    if args.probe_data:
+        for item in args.probe_data.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            kind = "stand_right" if "holdout" in item else "reversal"
+            probe_clips += probe_collect(item, kind, 32, limit=2)
+        print("[dit96] probe clips: %d" % len(probe_clips), flush=True)
+    probe_path = out / "probe.csv"
+    if probe_clips and not probe_path.exists():
+        with probe_path.open("w", newline="") as fh:
+            csv.writer(fh).writerow(["step", "n", "pan_err_med", "pan_model_med", "pan_gt_med",
+                                     "mse_model_med", "mse_copy_med", "boundary_med", "success_rate"])
 
     def evaluate(ds, tag, use_val=True):
         if ds is None:
@@ -183,6 +204,16 @@ def main(argv=None):
                                          "%.3f" % last_val, "%.3f" % tp,
                                          "%.2f" % (sum(ffull) / len(ffull))])
             print("[dit96] VAL step %d psnr %.3f | test %.3f" % (step, last_val, tp), flush=True)
+        if probe_clips and step > 0 and step % args.probe_every == 0:
+            rows = probe_run(DitSampler(ema), probe_clips, steps=32)
+            sm = probe_sum(rows)
+            with probe_path.open("a", newline="") as fh:
+                csv.writer(fh).writerow([step, sm["n"], "%.3f" % sm["pan_err_med"],
+                                         "%.3f" % sm["pan_model_med"], "%.3f" % sm["pan_gt_med"],
+                                         "%.1f" % sm["mse_model_med"], "%.1f" % sm["mse_copy_med"],
+                                         "%.3f" % sm["boundary_med"], "%.2f" % sm["success_rate"]])
+            print("[dit96] PROBE step %d pan_err %+.2f success %.2f boundary %.2f"
+                  % (step, sm["pan_err_med"], sm["success_rate"], sm["boundary_med"]), flush=True)
         if step > 0 and step % args.ckpt_every == 0:
             torch.save({"model": model.state_dict(), "ema": ema.state_dict(),
                         "opt": opt.state_dict(), "step": step, "args": vars(args)},

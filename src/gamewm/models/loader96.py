@@ -1,0 +1,113 @@
+"""One loader/sampler interface for both architectures, so every evaluator scores either checkpoint.
+
+The gates in goal v6 must compare a diffusion-forcing transformer against the EDM U-Net parent on the
+same instrument, so the evaluators need a single call: given 4 clean context frames and 5 action slots,
+produce the next frame. ``load_net`` returns an adapter with that method regardless of checkpoint type.
+"""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import torch
+
+from gamewm.models import edm96
+from gamewm.train import edm96_train as T
+
+SIGMA_MIN, SIGMA_MAX, RHO = 0.002, 5.0, 7.0
+
+
+def _is_dit(ck) -> bool:
+    return "ema" in ck and any(k.startswith("embed.weight") for k in ck["ema"].keys())
+
+
+class UNetNet:
+    kind = "unet"
+
+    def __init__(self, ck, dev):
+        self.model = T.FiveSlotDenoiser(edm96.make_denoiser_config()).to(dev)
+        self.model.load_state_dict({k: v.to(dev) for k, v in (ck.get("ema") or ck["model"]).items()})
+        self.model.eval()
+        self.sampler = edm96.build_sampler(self.model, steps=3)
+        self.step = ck.get("step")
+
+    @torch.no_grad()
+    def next(self, obs, slots, noise_seed=0, steps=3):
+        return edm96.sample_next_frame(self.model, self.sampler, obs, slots, noise_seed=noise_seed)
+
+
+class DitSampler:
+    """3-step Euler around a diffusion-forcing transformer (no checkpoint needed)."""
+
+    kind = "dit96"
+
+    def __init__(self, model):
+        self.model = model
+        self.step = None
+
+    @torch.no_grad()
+    def next(self, obs, slots, noise_seed=0, steps=3):
+        return _dit_next(self.model, obs, slots, noise_seed, steps)
+
+
+class DiTNet(DitSampler):
+    def __init__(self, ck, dev):
+        from gamewm.models.dit96 import DiffForcingTransformer
+        m = DiffForcingTransformer().to(dev)
+        m.load_state_dict({k: v.to(dev) for k, v in (ck.get("ema") or ck["model"]).items()})
+        m.eval()
+        super().__init__(m)
+        self.step = ck.get("step")
+
+
+@torch.no_grad()
+def _dit_next(model, obs, slots, noise_seed=0, steps=3):
+    """3-step Euler from 4 clean context frames. obs (1,4,3,H,W); slots (1,5)."""
+    if True:
+        dev = obs.device
+        b = obs.shape[0]
+        gen = torch.Generator(device=dev); gen.manual_seed(int(noise_seed))
+        idx = torch.arange(steps, device=dev, dtype=torch.float32)
+        t = (SIGMA_MAX ** (1 / RHO) + idx / max(steps - 1, 1) *
+             (SIGMA_MIN ** (1 / RHO) - SIGMA_MAX ** (1 / RHO))) ** RHO
+        t = torch.cat([t, torch.zeros(1, dtype=torch.float32, device=dev)])
+        x = obs[:, -1] + torch.randn(obs[:, -1].shape, device=dev, generator=gen) * t[0]
+        ctx_sig = torch.full((b, obs.shape[1]), SIGMA_MIN, device=dev)
+        for i in range(steps):
+            sig = torch.cat([ctx_sig, t[i].reshape(1, 1).expand(b, 1)], dim=1)
+            full = torch.cat([obs, x.unsqueeze(1)], dim=1)
+            d = model.denoise(full, sig, slots)[:, -1]
+            x = x + (t[i + 1] - t[i]) * (x - d) / t[i]
+        return x          # (B,3,H,W) to match edm96.sample_next_frame
+
+
+def load_net(ckpt, dev):
+    ck = T.load_checkpoint(Path(ckpt), dev)
+    return DiTNet(ck, dev) if _is_dit(ck) else UNetNet(ck, dev)
+
+
+def patch_evaluator(path: Path):
+    """Rewrite one evaluator to use load_net/net.next instead of the U-Net-only construction."""
+    s = Path(path).read_text()
+    if "load_net" in s:
+        return False
+    old_build = """    ck = T.load_checkpoint(Path(args.ckpt), dev)
+    model = T.FiveSlotDenoiser(edm96.make_denoiser_config()).to(dev)
+    model.load_state_dict({k: v.to(dev) for k, v in (ck.get("ema") or ck["model"]).items()})
+    model.eval()
+    sampler = edm96.build_sampler(model, steps=3)"""
+    new_build = """    from gamewm.models.loader96 import load_net
+    net = load_net(args.ckpt, dev)
+    print("[eval] arch %s step %s" % (net.kind, net.step))"""
+    if old_build in s:
+        s = s.replace(old_build, new_build)
+    s = s.replace("ckpt %s step %s\" % (Path(args.ckpt).name, ck.get(\"step\"))",
+                  "ckpt %s arch %s step %s\" % (Path(args.ckpt).name, net.kind, net.step)")
+    # call sites
+    import re
+    s = re.sub(r"edm96\.sample_next_frame\(model, sampler, obs, slots, noise_seed=([^)]+)\)",
+               r"net.next(obs, slots, \1)", s)
+    s = re.sub(r"edm96\.sample_next_frame\(model, sampler, obs,\s*\n\s*torch\.tensor\(\[aids\], dtype=torch\.long, device=dev\),\s*\n\s*noise_seed=([^)]+)\)",
+               r"net.next(obs, torch.tensor([aids], dtype=torch.long, device=dev), \1)", s)
+    Path(path).write_text(s)
+    return True
