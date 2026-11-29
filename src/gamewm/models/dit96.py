@@ -64,6 +64,32 @@ class Mlp(nn.Module):
         return self.fc2(F.gelu(self.fc1(x), approximate="tanh"))
 
 
+class ActionAdaLN(nn.Module):
+    """Per-block, per-action scale/shift applied after the pre-attention LayerNorm.
+
+    LeWM conditions every block on the action through AdaLN-Zero; this model previously injected one
+    additive embedding at the input only. Zero-initialised, so a checkpoint trained without it is
+    reproduced exactly at step 0, and the table is indexed by (block, destination action) because the
+    action space here is 12 discrete ids.
+    """
+
+    def __init__(self, num_blocks, num_actions, dim):
+        super().__init__()
+        self.table = nn.Embedding(num_blocks * num_actions, 2 * dim)
+        nn.init.zeros_(self.table.weight)
+        self.num_actions = num_actions
+
+    def forward(self, h, act, block_idx):
+        """h (B, F, D) float; act (B, F) long; returns modulated h."""
+        idx = block_idx * self.num_actions + act
+        scale_shift = self.table(idx)                     # (B, F, 2D)
+        scale, shift = scale_shift.chunk(2, dim=-1)
+        if h.dim() == 4:                                  # (B, F, N, D): broadcast over tokens
+            scale = scale.unsqueeze(2)
+            shift = shift.unsqueeze(2)
+        return h * (1 + scale) + shift
+
+
 class SpatialBlock(nn.Module):
     """S: attention over the 96 patches of a single frame. No cross-frame mixing."""
 
@@ -74,8 +100,16 @@ class SpatialBlock(nn.Module):
         self.norm2 = nn.LayerNorm(dim, eps=1e-6)
         self.mlp = Mlp(dim, mlp)
 
-    def forward(self, x):                    # (B*F, T, D)
+    def forward(self, x, ada=None, act=None, block_idx=0):   # (B*F, T, D)
+        if ada is not None:
+            B = x.shape[0] // (act.shape[1] if act is not None else 1)
         h = self.norm1(x)
+        if ada is not None and act is not None:
+            bf, n, d = x.shape
+            f = act.shape[1]
+            hh = h.reshape(bf // f, f, n, d)
+            hh = ada(hh, act, block_idx).reshape(bf, n, d)
+            h = hh
         x = x + self.attn(h, h, h, need_weights=False)[0]
         return x + self.mlp(self.norm2(x))
 
@@ -92,8 +126,14 @@ class TemporalBlock(nn.Module):
         self.mlp = Mlp(dim, mlp)
         self.register_buffer("mask", torch.ones(frames, frames, dtype=torch.bool).triu(1), persistent=False)
 
-    def forward(self, x):                    # (B*T, F, D)
+    def forward(self, x, ada=None, act=None, block_idx=0):   # (B*T, F, D)
         h = self.norm1(x)
+        if ada is not None and act is not None:
+            bt, f, d = x.shape
+            n = bt // act.shape[0]
+            hh = h.reshape(act.shape[0], n, f, d).permute(0, 2, 1, 3).reshape(act.shape[0], f, n, d)
+            hh = ada(hh, act, block_idx)
+            h = hh.permute(0, 2, 1, 3).reshape(bt, f, d) if False else hh.permute(0, 2, 1, 3).reshape(bt, f, d)
         x = x + self.attn(h, h, h, attn_mask=self.mask, need_weights=False)[0]
         return x + self.mlp(self.norm2(x))
 
@@ -114,6 +154,7 @@ class DiffForcingTransformer(nn.Module):
         self.blocks = nn.ModuleList(
             [SpatialBlock(dim, heads, mlp) if i % 2 == 0 else TemporalBlock(dim, heads, mlp, frames)
              for i in range(depth)])
+        self.act_adaln = ActionAdaLN(depth, num_actions, dim)
         self.norm_out = nn.LayerNorm(dim, eps=1e-6)
         self.head = nn.Linear(dim, patch * patch * 3)
         self.depth = depth
@@ -150,11 +191,11 @@ class DiffForcingTransformer(nn.Module):
         clean = (sigma <= SIGMA_MIN * 1.0001).to(tok.dtype)
         tok = tok + self.token_cond(sigma, act, clean).reshape(B, F_, 1, self.dim)
         # S and T blocks
-        for blk in self.blocks:
+        for bi, blk in enumerate(self.blocks):
             if isinstance(blk, SpatialBlock):
-                tok = blk(tok.reshape(B * F_, n, self.dim)).reshape(B, F_, n, self.dim)
+                tok = blk(tok.reshape(B * F_, n, self.dim), self.act_adaln, act, bi).reshape(B, F_, n, self.dim)
             else:
-                tok = blk(tok.permute(0, 2, 1, 3).reshape(B * n, F_, self.dim))
+                tok = blk(tok.permute(0, 2, 1, 3).reshape(B * n, F_, self.dim), self.act_adaln, act, bi)
                 tok = tok.reshape(B, n, F_, self.dim).permute(0, 2, 1, 3)
         out = self.head(self.norm_out(tok))                                     # (B,F,T,p*p*3)
         out = out.reshape(B, F_, n, p, p, C).permute(0, 1, 5, 2, 3, 4)
@@ -180,42 +221,31 @@ def sample_sigma(rng_len, device, generator=None):
     return torch.exp(torch.randn(rng_len, device=device, generator=generator) * 1.2 - 0.4).clamp(SIGMA_MIN, SIGMA_MAX)
 
 
-def df_batch_loss(model, x, act, generator=None):
-    """Diffusion-forcing loss. x (B,F,3,H,W) in [-1,1]; act (B,F).
+def df_batch_loss(model, x, act, generator=None, clean_frac=0.625, hist_sigma_max=0.06):
+    """Target-only diffusion-forcing loss with the review's history recipe.
 
-    Half the batch: five independent sigmas, EDM loss averaged over all five frames.
-    Other half: target frame gets a log-normal sigma; each context frame is clean w.p. 0.5, else
-    U[0, 0.06]. Only the fifth frame is supervised there, matching how the model is deployed.
+    Every window supervises frame five and nothing else, so the loss weight lands where deployment
+    needs it. History is clean with probability `clean_frac` (sigma exactly 0 on all four context
+    frames); otherwise ONE sigma_h ~ U[0, hist_sigma_max] is drawn per window and applied to all four
+    context frames, and that same sigma_h is supplied to each of the four context slots.
     """
     B, F_ = x.shape[0], x.shape[1]
     dev = x.device
-    full = torch.rand(B, device=dev, generator=generator) < 0.5
-    sigma = torch.zeros(B, F_, device=dev)
-    nA = int(full.sum())
-    if nA:
-        sigma[full] = torch.exp(torch.randn(nA, F_, device=dev, generator=generator) * 1.2 - 0.4).clamp(SIGMA_MIN, SIGMA_MAX)
-    nB = B - nA
-    if nB:
-        tgt = torch.exp(torch.randn(nB, device=dev, generator=generator) * 1.2 - 0.4).clamp(SIGMA_MIN, SIGMA_MAX)
-        ctx_sigma = torch.rand(nB, F_ - 1, device=dev, generator=generator)
-        ctx_sigma = torch.where(ctx_sigma < 0.5, torch.zeros_like(ctx_sigma),
-                                torch.rand(nB, F_ - 1, device=dev, generator=generator) * 0.06)
-        sigma[~full, -1] = tgt
-        sigma[~full, :-1] = ctx_sigma
+    sig_t = torch.exp(torch.randn(B, device=dev, generator=generator) * 1.2 - 0.4).clamp(SIGMA_MIN, SIGMA_MAX)
+    clean = torch.rand(B, device=dev, generator=generator) < float(clean_frac)
+    hist = torch.zeros(B, F_ - 1, device=dev)
+    dirty = ~clean
+    if dirty.any():
+        one = torch.rand(int(dirty.sum()), device=dev, generator=generator) * float(hist_sigma_max)
+        hist[dirty] = one.reshape(-1, 1)
+    sigma = torch.cat([hist, sig_t.reshape(B, 1)], dim=1)
     noise = torch.randn_like(x)
-    noisy = (x + noise * sigma.reshape(B, F_, 1, 1, 1)).float()   # fp32: EDM weights are large
+    noisy = (x + noise * sigma.reshape(B, F_, 1, 1, 1)).float()
     pred = model.denoise(noisy, sigma, act).float()
     x = x.float()
-    # Clean context frames carry sigma exactly 0, where the EDM weight is infinite. Clamp it and, more
-    # importantly, only supervised frames enter the loss: branch A supervises all five, branch B only
-    # the target. Multiplying an unused frame by inf would poison the backward pass through torch.where.
-    w = (sigma ** 2 + SIGMA_DATA ** 2) / (sigma.clamp_min(SIGMA_MIN) * SIGMA_DATA) ** 2
-    err = ((pred - x) ** 2).mean(dim=(2, 3, 4))                                # (B,F)
-    sup = torch.zeros_like(full).unsqueeze(1).expand(B, F_).clone()
-    sup[:, -1] = True                       # the target frame is always supervised
-    sup[full] = True                        # branch A supervises every frame
-    per_ex = (w * err * sup).sum(dim=1) / sup.sum(dim=1).clamp_min(1).float()
-    return per_ex.mean(), {"sigma": sigma.detach(), "full_frac": float(full.float().mean())}
+    w = (sig_t ** 2 + SIGMA_DATA ** 2) / (sig_t.clamp_min(SIGMA_MIN) * SIGMA_DATA) ** 2
+    err = ((pred[:, -1] - x[:, -1]) ** 2).mean(dim=(1, 2, 3))
+    return (w * err).mean(), {"sigma": sigma.detach(), "clean_frac": float(clean.float().mean())}
 
 
 if __name__ == "__main__":

@@ -6,15 +6,7 @@ should be able to resume from the repository alone.
 
 ## What this project is
 
-A pixel-space, **action-conditioned world model** for **SuperTux level 1 (`welcome_antarctica`)**:
-48×36 RGB at 20 fps, 6-bit discrete action masks (LEFT=1, RIGHT=2, JUMP=4, ACTION=8, DOWN=16,
-UP=32). It predicts the next 4-frame chunk (0.2 s) from 16 context frames + actions and slides the
-window to roll out several seconds, with the goal of being playable in real time on an RTX 3060
-laptop (6 GB).
-
-Architecture (current): x0-flow matching DiT, patch `(4,6,6)` over 4 frames, dim 256, depth 8,
-heads 4, `in_ch=9` (last frame 3ch + 6-bit mask channels), AdaLN-zero blocks, action MLP added to
-the timestep embedding, one-step sampler for rollouts. ~10.31 M params.
+An action-conditioned world model for SuperTux level 1 on a 6 GB RTX 3060 laptop. The active proposal in [goal v8](../goals/2026-11-29_08_residual-world.md) uses 96×64 RGB at 16 Hz, 12 destination action IDs, four-frame history and a residual EDM denoiser trained from scratch. Earlier investigations use different resolutions, model families and action encodings.
 
 ## Hard requirements (user goal)
 
@@ -27,17 +19,13 @@ the timestep embedding, one-step sampler for rollouts. ~10.31 M params.
 3. **Stable 3–5 s rollouts** — late 3 s free MSE ≤0.088; late 5 s free MSE ≤0.80× matched
    GT-context-trained control; free/reset drift ≤1.5× in late bands; degradation beyond 5 s
    acceptable.
-4. **Mandatory long run** — at least one continuous 6–10 h run (multi-day if slope positive), but
-   **only after jump and walking visibly work** (user instruction). It is a hard-gated launch,
-   not optional.
-5. Constraints: assume the Mac/M5 pilot does not exist (3060-only decisions); new runs only from
-   this run's checkpoints (pinned 30k EMA / 60k final / later this-run checkpoints); no gate claim
-   without the certified measurement; every code/config change reviewed before launch.
+4. **Quality campaign** — one 48–72 h campaign from scratch on the RTX 3060 under the v8 thermal budget.
+5. **Baseline and lineage** — match the prior convolutional U-Net under paired evaluation. Code and config changes require review before launch.
 
 ## Reading order
 
 0. **`docs/goals/`** — binding goal (newest file is active; currently
-   `2026-11-22_04_action-first-gating.md`).
+   `2026-11-29_08_residual-world.md`).
 1. `01_method.md` — measurement philosophy, gate definitions, review process, rules.
 2. `02_timeline.md` — chronological phases, runs, commits, what each experiment concluded.
 3. `03_data_and_banks.md` — dataset, engine bank construction, the bugs that made banks unusable.
@@ -49,6 +37,7 @@ the timestep embedding, one-step sampler for rollouts. ~10.31 M params.
 9. `09_decisions.md` — ADR-style decisions (D1, D2, …) and the reasoning.
 10. `10_current_state_and_next.md` — what is running, what is blocked, exact next actions.
 11. `11_goal_history.md` — how/why the goal changed over time (link to `docs/goals/`).
+12. `12_sharp_turn_edm.md` — the convolutional EDM pilot and action diagnosis.
 
 ## Ground rules for a new model
 
@@ -61,3 +50,5 @@ the timestep embedding, one-step sampler for rollouts. ~10.31 M params.
   `engine_bank score` CLI is diagnostic-only.
 - Everything runs on the laptop (`ssh laptop`), detached jobs via `scripts/detach.sh`, dashboard on
   `:7860`; GPU-only for training/evals (`GAMEWM_ALLOW_CPU=1` only for tests).
+
+The active [v9 design and run note](../vae96_design.md) links the binding goal and records codec qualification, dynamics smoke and campaign steps.

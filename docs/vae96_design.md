@@ -1,0 +1,41 @@
+# Goal v9 VAE and dynamics run note
+
+A 932,524-parameter convolutional VAE compresses 96×64 RGB into 8×16×24, a 6× scalar reduction. Its overlapping filters and subpixel decoder can share one-pixel outline detectors across tile and sprite positions. Attention can help with distant structure. At this resolution the quality gap could be small, and the convolution recommendation rests on its local prior and estimated training cost. The 67,281,376-parameter dynamics model sees 96 tokens in either design at fixed geometry.
+
+| At 96×64, same latent shape | V9 conv | Estimated ViT, four blocks per side, width 96 |
+|---|---:|---:|
+| Parameters | 0.933M | 0.907M |
+| BF16 layer-output footprint at batch 32 | 42 MiB | 168 MiB |
+| 25k updates at 85% duty and 1–2 effective TFLOP/s, excluding reporting | 0.33–0.65 h | 0.45–0.90 h |
+| Batch-one decoder arithmetic | 0.53 GFLOP | 0.57 GFLOP |
+
+These are architecture calculations. Activation estimates exclude workspace and other saved tensors. Decoder arithmetic gives about 0.53 vs. 0.57 ms at 1 effective TFLOP/s before launch and transfer overhead. Neither decoder p95 nor thin-edge PSNR has been measured on the laptop. LoopVAE reports 32.54 vs. 31.43 dB for CNN vs. ViT at the same latent shape on ImageNet-256. Oasis selected ViT+DiT for scaling and its Transformer ASIC. ViTok reports efficient attention-based reconstruction on 128p video. Those results are from different data and operating points. The deciding SuperTux comparison is paired RGB8 PSNR on held-out one-pixel outlines over free-rollout frames 1–5, with the same latent shape, DiT, rollout seeds, and total laptop wall time. [LoopVAE](https://arxiv.org/html/2609.11516v1) · [Oasis](https://oasis-model.github.io/) · [ViTok](https://proceedings.mlr.press/v267/hansen-estruch25a.html)
+
+## Run sequence
+
+Run on the laptop with code from `/tmp/gw-edm96` and data, outputs, and the venv in the main gamewm checkout. Use the selected step-128,000 codec in `data/ckpt/vae96/codec.pt`. It scored 32.10 dB pooled, 32.07 dB at frame five and 27.26 dB on edges on the mirrored Native96 test/valid export self-test. The v10 production gate requires at least 30.0 dB on both pooled and fifth-frame scores. `latest.pt` contains resumable codec training state.
+
+The 20-update dynamics smoke includes two minutes of steady-load warmup below, plus pool construction, measurement, media and checkpoint writes. Allow several minutes and watch the log.
+
+```bash
+cd /tmp/gw-edm96
+export PYTHONPATH=src
+gamewm_root="$HOME/Documents/deepseek-harness/default-workspace/gamewm"
+codec="$gamewm_root/data/ckpt/vae96/codec.pt"
+smoke_dir="$gamewm_root/data/ckpt/vae96_smoke"
+test -s "$codec" && scripts/detach.sh /tmp/vae96-smoke.log "$gamewm_root/.venv/bin/python" -m gamewm.train.vae96_train --root "$gamewm_root" --out "$smoke_dir" --codec "$codec" --smoke --profile-seconds 120
+```
+
+The first successful profiling JSON reports `active_s_per_update` and `peak_reserved_mib`, with early and late timings. The final `profile.json` includes `wall_s_per_update_with_reporting`, peak sampled device use, max sampled temperature and batch-one p95. Check the 5-, 6- and 7-frame pool audit, step-20 metrics, both 48-frame H.264 videos and the PNG grid before production.
+
+Use 44 h of dynamics for the two-day plan or 68 h for the three-day plan, allowing up to four hours for the codec. For production, set `codec` to the qualified export and use `smoke_dir` from a smoke with that codec. The formula reserves an hour and allows 5% headroom against measured wall time. Production preflight runs again at actual batch 32 and can refuse the deadline if the chosen count no longer fits. A failed preflight requires a fresh run directory if it left files. An interrupted production run resumes by keeping the same root and output arguments and passing `--resume` in place of the codec, hours and steps arguments. It preserves the checkpoint's deadline, step budget, codec and optimizer state.
+
+```bash
+campaign_hours=44
+campaign_steps=$("$gamewm_root/.venv/bin/python" -c 'import json,sys; t=json.load(open(sys.argv[1]))["wall_s_per_update_with_reporting"]; print(int(0.95 * (float(sys.argv[2])-1) * 3600 / t))' "$smoke_dir/profile.json" "$campaign_hours") &&
+scripts/detach.sh /tmp/vae96-production.log "$gamewm_root/.venv/bin/python" -m gamewm.train.vae96_train --root "$gamewm_root" --out "$gamewm_root/data/ckpt/vae96_production" --codec "$codec" --hours "$campaign_hours" --steps "$campaign_steps"
+```
+
+## Verification status
+
+The CPU CLI test runs the production entry point with synthetic data, a tiny model and codec, two optimizer updates, real metrics, on-disk checkpoints and all three dashboard media files. It substitutes CUDA admission, telemetry and latency. Prior CPU checks covered full-size batch-one model backward, codec math and calibration, action alignment and mirroring, sampler feedback and tiny optimizer resume. The real native data preflight, CUDA BF16 and fused attention, batch-32 memory, thermal duty, measured throughput and full CUDA resume remain unverified. Compare against the U-Net and run the action and stability gates in [goal v10](goals/2026-11-29_10_vae-codec-admission.md) before a playability claim. The certified action runner is absent from this checkout.

@@ -87,3 +87,25 @@ RIGHT −13.79 px (5/5), NOOP ~0, contrast −16.36 px; 2-step contrast −15.85
 Latency batch 1: 2 steps p50 15.5/p95 16.1 ms; 3 steps p50 23.1/p95 23.2 ms.
 Artifacts: `samples/` (1 s clips, `long_*` 3 s rollouts, PNG grids), `action_diff.json`,
 `metrics.csv` rows, H.264 videos.
+
+## 2026-11-29 — latent96, goal v7
+
+The native eligibility audit found 310,150 train and 13,545 held-out five-frame windows. The new tokenizer has 183,668 trainable parameters and the world model has 2,874,368. The local attempt failed at CUDA initialization. See [protocol and status](../latent96_design.md).
+
+At roughly 7,000 updates the user reported 0.058 s/update, 59 °C, 200 MiB peak reservation and 57 MiB allocated from the laptop run's runtime.json, with microbatch 4 × accumulation 2 and 480 tokens per window. The checked-in writer uses current allocation for mem_used_mb and the most recent update for s_per_step. The user reported 39.2 dB reconstruction and up to +3.9 excess kurtosis for the learned codec. The exact checkpoint and clip manifest for those measurements were not supplied.
+
+## 2026-11-29 — residual world model, goal v8
+
+The design has 31,287,280 parameters and 12,288 target tokens/update. Forecasts are 4.5–5.0 GiB peak reservation, 0.52 active and 0.64 wall s/update, and roughly 264k–400k updates in 48–72 h. V8 laptop throughput, memory and quality are pending measurement. Match the prior U-Net against the same pixel denoise protocol (35.13 dB) and free-rollout frames 1–5 (34.5, 33.5, 31.7, 25.2, 23.1 dB). See [goal v8](../goals/2026-11-29_08_residual-world.md).
+
+## 2026-11-29 — VAE latent world model, goal v9
+
+The architecture has 932,524 codec parameters, 67,281,376 dynamics parameters and 96 tokens per prediction. A synthetic CPU CLI run completed two updates, with finite h1–h4 metrics, 48-frame rollouts, three on-disk dashboard artifacts and a step-2 checkpoint. Its timing, quality and zero VRAM figures are fixture outputs. Native codec qualification and GPU throughput, memory, latency and quality are pending. See the [run note](../vae96_design.md).
+
+The codec run finished at 25,000 updates with 31.35 dB on train-run validation windows, its best logged score. The selected `data/ckpt/vae96/codec.pt` scored 29.80 dB pooled, 29.77 dB at frame five and 24.94 dB on edges over 128 seeded held-out windows and their mirrors. Per-channel excess kurtosis was 0.35, 2.67, -0.35, 1.84, -0.24, 1.61, 1.45, 1.21. The codec missed the 35 dB production gate. The matching manifest listed 1,032,809 raw frames across 958 runs, with 791,273 codec-eligible train-only frames.
+
+## 2026-11-29 — accepted codec and v10 admission
+
+The non-smoke step-128,000 export measured 32.10 dB pooled, 32.07 dB at frame five and 27.26 dB on edges across 1,280 clean RGB8 round trips. The user reported 34.97 dB mean per-frame PSNR on 2,400 unmirrored `valid_val` frames. The GPU smoke profile reports 0.313 s/update including reporting, 2,620 MiB peak reserved, 75 °C max sampled, and 153.2 ms batch-one p95 against a 62.5 ms budget.
+
+A paired BF16 RGB8 rescore of this checkpoint gave 32.11 dB pooled and 32.98 dB mean per-frame on the fixed test originals. Their mirrors scored 32.08 and 32.95 dB. A seeded 2,400-frame train/valid_val sample gave 34.11 dB pooled and 35.19 dB mean per-frame. The split and PSNR reduction explain the observed gap. Mirroring changed the pooled export result by about 0.01 dB.

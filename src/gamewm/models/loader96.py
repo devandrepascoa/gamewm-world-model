@@ -46,8 +46,8 @@ class DitSampler:
         self.step = None
 
     @torch.no_grad()
-    def next(self, obs, slots, noise_seed=0, steps=3):
-        return _dit_next(self.model, obs, slots, noise_seed, steps)
+    def next(self, obs, slots, noise_seed=0, steps=3, init="unit"):
+        return _dit_next(self.model, obs, slots, noise_seed, steps, init)
 
 
 class DiTNet(DitSampler):
@@ -61,7 +61,7 @@ class DiTNet(DitSampler):
 
 
 @torch.no_grad()
-def _dit_next(model, obs, slots, noise_seed=0, steps=3):
+def _dit_next(model, obs, slots, noise_seed=0, steps=3, init="unit"):
     """3-step Euler from 4 clean context frames. obs (1,4,3,H,W); slots (1,5)."""
     if True:
         dev = obs.device
@@ -71,7 +71,13 @@ def _dit_next(model, obs, slots, noise_seed=0, steps=3):
         t = (SIGMA_MAX ** (1 / RHO) + idx / max(steps - 1, 1) *
              (SIGMA_MIN ** (1 / RHO) - SIGMA_MAX ** (1 / RHO))) ** RHO
         t = torch.cat([t, torch.zeros(1, dtype=torch.float32, device=dev)])
-        x = obs[:, -1] + torch.randn(obs[:, -1].shape, device=dev, generator=gen) * t[0]
+        _eps = torch.randn(obs[:, -1].shape, device=dev, generator=gen)
+        if init == "unit":
+            x = _eps                      # what the vendored U-Net sampler does
+        elif init == "sigma":
+            x = _eps * t[0]               # standard EDM: x ~ N(0, sigma_max^2)
+        else:
+            x = obs[:, -1] + _eps * t[0]  # last-frame anchored (the previous transformer default)
         ctx_sig = torch.full((b, obs.shape[1]), SIGMA_MIN, device=dev)
         for i in range(steps):
             sig = torch.cat([ctx_sig, t[i].reshape(1, 1).expand(b, 1)], dim=1)

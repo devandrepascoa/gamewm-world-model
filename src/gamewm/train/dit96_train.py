@@ -28,7 +28,7 @@ from gamewm.data.native96 import Native96
 from gamewm.models.dit96 import (CTX, FRAMES, HEIGHT, SIGMA_DATA, SIGMA_MIN, WIDTH,
                                  DiffForcingTransformer, df_batch_loss)
 
-MET_COLS = ["step", "loss", "lr", "s_per_update", "val_psnr", "test_psnr", "full_frac", "val_denoise"]
+MET_COLS = ["step", "loss", "lr", "s_per_update", "val_psnr", "test_psnr", "clean_frac", "val_denoise"]
 
 # the parent U-Net reports a SINGLE-STEP DENOISE from a noisy copy of the target at these sigmas, which
 # is a much easier task than sampling from pure noise. Both are logged: val_psnr is deployment-like
@@ -36,7 +36,7 @@ MET_COLS = ["step", "loss", "lr", "s_per_update", "val_psnr", "test_psnr", "full
 VAL_SIGMAS = (0.05, 0.2, 0.5, 1.0)
 
 
-def euler_sample(model, ctx, act5, steps=3, sigma_max=5.0, sigma_min=SIGMA_MIN, rho=7.0, generator=None):
+def euler_sample(model, ctx, act5, steps=3, sigma_max=5.0, sigma_min=SIGMA_MIN, rho=7.0, generator=None, init="unit"):
     """Sample the 5th frame from 4 clean context frames. ctx (B,4,3,H,W); act5 (B,5)."""
     b = ctx.shape[0]
     dev = ctx.device
@@ -44,7 +44,8 @@ def euler_sample(model, ctx, act5, steps=3, sigma_max=5.0, sigma_min=SIGMA_MIN, 
     t = (sigma_max ** (1 / rho) + idx / max(steps - 1, 1) *
          (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))) ** rho
     t = torch.cat([t, torch.zeros(1, dtype=torch.float32, device=dev)])
-    x = ctx[:, -1] + torch.randn(ctx[:, -1].shape, device=dev, generator=generator) * t[0]
+    _e = torch.randn(ctx[:, -1].shape, device=dev, generator=generator)
+    x = _e if init == "unit" else (_e * t[0] if init == "sigma" else ctx[:, -1] + _e * t[0])
     ctx_sig = torch.full((b, CTX), SIGMA_MIN, device=dev)
     for i in range(steps):
         sig = torch.cat([ctx_sig, t[i].reshape(1, 1).expand(b, 1).to(dev)], dim=1)
@@ -84,10 +85,19 @@ def main(argv=None):
     ap.add_argument("--ckpt-every", type=int, default=10_000)
     ap.add_argument("--val-every", type=int, default=2_500)
     ap.add_argument("--val-batch", type=int, default=8)
+    ap.add_argument("--media-every", type=int, default=500,
+                    help="dashboard media cadence (standing rule: 500 with 5 contexts)")
+    ap.add_argument("--media-contexts", type=int, default=5)
     ap.add_argument("--out", required=True)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--sampler-init", default="unit", choices=["unit", "sigma", "last"],
+                    help="primary deployment initialisation; the review's recipe uses unit noise, "
+                         "matching the vendored U-Net sampler")
+    ap.add_argument("--clean-frac", type=float, default=0.625,
+                    help="share of windows whose four context frames are exactly clean")
+    ap.add_argument("--hist-sigma-max", type=float, default=0.06)
     ap.add_argument("--max-step-sec", type=float, default=0.14,
                     help="duty-cycle cap: sleep after each update so it cannot exceed this wall time. "
                          "The laptop hit 87 C at 0.089 s/update with the GPU pinned at 100 %%; the cap "
@@ -155,6 +165,7 @@ def main(argv=None):
             probe_clips += probe_collect(item, kind, 32, limit=2)
         print("[dit96] probe clips: %d" % len(probe_clips), flush=True)
     from gamewm.eval.action_fork import action_fork
+    from gamewm.train.dit96_media import write_media_dit
     fork_path = out / "action.csv"
     if not fork_path.exists():
         with fork_path.open("w", newline="") as fh:
@@ -188,7 +199,7 @@ def main(argv=None):
         act5 = torch.from_numpy(w.act).to(dev)
         ema.eval()
         with torch.no_grad():
-            pred = euler_sample(ema, ctx, act5)
+            pred = euler_sample(ema, ctx, act5, init=args.sampler_init)
         ema.train()
         p = psnr_u8(to_u8(pred[:, 0].float()), to_u8(torch.from_numpy(tgt).to(dev).float()))
         return p, denoise_psnr(ctx, torch.from_numpy(tgt).to(dev).float(), act5)
@@ -216,9 +227,11 @@ def main(argv=None):
                 assert float(x.std()) > 0.1, "training batch looks blank (std %.4f)" % float(x.std())
             act = torch.from_numpy(np.asarray(clip.act)).to(dev).long()
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                loss, info = df_batch_loss(model, x, act, generator=gen)
+                loss, info = df_batch_loss(model, x, act, generator=gen,
+                                           clean_frac=args.clean_frac,
+                                           hist_sigma_max=args.hist_sigma_max)
             (loss / args.grad_accum).backward()
-            tot += float(loss.detach()); ffull.append(info["full_frac"])
+            tot += float(loss.detach()); ffull.append(info["clean_frac"])
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         with torch.no_grad():
@@ -245,6 +258,9 @@ def main(argv=None):
                                          "%.3f" % vden])
             print("[dit96] VAL step %d sample %.3f | test %.3f | denoise %.3f (parent protocol)"
                   % (step, last_val, tp, vden), flush=True)
+        if step > 0 and step % args.media_every == 0:
+            _droot = Path(root) / "data" / "supertux_l1_96_16"
+            write_media_dit(DitSampler(ema), _droot, out, step, contexts=args.media_contexts)
         if step > 0 and step % args.probe_every == 0:
             fx = torch.from_numpy(np.ascontiguousarray(clip.frames)).to(dev)
             fa = torch.from_numpy(np.asarray(clip.act)).to(dev).long()

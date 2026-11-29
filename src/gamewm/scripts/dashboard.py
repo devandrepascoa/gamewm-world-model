@@ -172,11 +172,13 @@ def discover():
         test_map = {}
         for r in vals:
             s = _f(r.get("step")); vl = _f(r.get("val_loss")); vp = _f(r.get("val_psnr"))
-            if s is not None and vl is not None and vp is not None:
-                val_map[int(s)] = [int(s), vl, vp]
+            # the dB chart only needs the PSNR column. Requiring val_loss as well silently blanked
+            # the chart for every run whose metrics.csv has val_psnr but no val_loss (vae96, latent96).
+            if s is not None and vp is not None:
+                val_map[int(s)] = [int(s), vl if vl is not None else 0.0, vp]
             tl = _f(r.get("test_loss")); tp = _f(r.get("test_psnr"))
-            if s is not None and tl is not None and tp is not None:
-                test_map[int(s)] = [int(s), tl, tp]
+            if s is not None and tp is not None:
+                test_map[int(s)] = [int(s), tl if tl is not None else 0.0, tp]
         val_series = [val_map[k] for k in sorted(val_map)]
         test_series = [test_map[k] for k in sorted(test_map)]
         last = logs[-1] if logs else {}

@@ -30,8 +30,24 @@ check which goal version was active then — acceptance criteria changed over ti
 
 ## How to use this
 
-1. Read `docs/goals/` newest file first (currently `2026-11-22_05_edm-architecture.md`).
+1. Read `docs/goals/` newest file first (currently `2026-11-29_10_vae-codec-admission.md`).
 2. For any old report/claim, check the timestamp against the versions above and prefer the
    measurement rules in `01_method.md`.
 3. If requirements change again, add a new file to `docs/goals/` (never edit past goals) and add a
    row here explaining the consequence.
+
+## 2026-11-29 — v6 to v7
+
+[Goal v7](../goals/2026-11-29_07_latent-world.md) changes the candidate from pixel-space diffusion forcing to a scratch tokenizer and latent transformer, with a single nine-hour first experiment. It keeps the previous U-Net as the quality reference and carries forward the matched playable-release gates.
+
+## 2026-11-29 — v7 to v8
+
+The laptop's v7 telemetry showed 200 MiB peak allocator reservation on a 6 GB device. The user replaced the nine-hour cap with a 48–72 h quality campaign and requested a scratch design. The candidate in [goal v8](../goals/2026-11-29_08_residual-world.md) uses an invertible residual transform, finer patches, greater denoiser capacity and generated-history training. The U-Net defines the matched quality floor.
+
+## 2026-11-29 — v8 to v9
+
+[Goal v9](../goals/2026-11-29_09_vae-latent-world.md) makes the funded learned-codec trial the active candidate. It uses 6× scalar compression and moves the 384-token model to a 96-token denoiser of absolute next latents. V8's training mix, Heun sampler, thermal guard and release gates carry forward.
+
+## 2026-11-29 — v9 to v10
+
+[Goal v10](../goals/2026-11-29_10_vae-codec-admission.md) sets the codec production gate to 30.0 dB pooled and at frame five on the existing mirrored test-window export. The funder accepted the step-128,000 codec after inspecting worst-case reconstructions. All downstream quality gates carry forward.

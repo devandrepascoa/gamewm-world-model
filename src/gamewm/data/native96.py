@@ -542,7 +542,7 @@ class Native96:
             pick = rng.random(int(batch)) < float(mirror_prob)
             if pick.any():
                 out = out.copy()
-                out[pick] = out[pick][:, :, :, ::-1, :]
+                out[pick] = out[pick][:, :, :, :, ::-1]   # flip WIDTH: (batch, len, C, H, W)
                 act = act.copy()
                 act[pick] = self._mirror_actions(act[pick])
         return NativeClip(out, act, ok, starts[picks].astype(np.int64),

@@ -1,6 +1,6 @@
 # 10 — Current state and exact next actions
 
-Last updated 2026-11-22 ~18:50 (Europe/Lisbon). Active goal: `docs/goals/2026-11-22_04_action-first-gating.md` (action-first gating; see `11_goal_history.md`). Update this file whenever state changes.
+Last updated 2026-11-29 (Europe/Lisbon). [goal v8](../goals/2026-11-29_08_residual-world.md) is active. Entries below through the v7 status are historical.
 
 ## What is running
 
@@ -77,3 +77,19 @@ python -m gamewm.scripts.rollout_eval --ckpt <ck> --split val --chunks 25 \
 ```
 
 CPU tests: `GAMEWM_ALLOW_CPU=1 PYTHONPATH=src .venv/bin/python -m pytest tests/ -q`.
+
+## 2026-11-29 — latent96 status
+
+Goal v7 implementation is present in the new `latent96_*` modules. Real dataset alignment and synthetic media encoding passed. The local environment lacks CUDA device access, the laptop hostname did not resolve, and the standing Codex review could not initialize on the read-only filesystem. The next experiment step is standing review followed by tokenizer GPU training, the 20-update smoke, and a timing-based production step count within one nine-hour run. See [design and launch](../latent96_design.md).
+
+## 2026-11-29 — v8 architecture proposal
+
+The user reported the v7 run at roughly 7k updates and requested a fresh 48–72 h quality campaign. The v8 proposal is recorded. Its implementation and laptop profiling are pending. Before a v8 production job, verify eligible six- and seven-frame pools, RGB8 round trips, action alignment, fused SDPA, worst-case late-mixture memory, thermal steady-state throughput, dashboard media and batch-one latency. The v7 job state beyond the supplied snapshot has not been checked.
+
+## 2026-11-29 — active v9
+
+Use [goal v9](../goals/2026-11-29_09_vae-latent-world.md) and the [run note](../vae96_design.md). The existing codec run finished and exported `data/ckpt/vae96/codec.pt`. Its held-out 29.80 dB pooled and 29.77 dB frame-five reconstruction allows a dynamics plumbing smoke but misses the 35 dB production gate. Both v9 Python modules import and the synthetic CPU entry-point smoke passes, including recovery of a missing final report. No model training was started by the agent.
+
+## 2026-11-29 — active v10
+
+The selected step-128,000 codec passes the new 30.0 dB production gate on both export scores. The launcher admits the real export and rejects low, non-finite and smoke variants. At 0.313 s/update, 44 h with the one-hour reserve and 5% margin allows 469,840 updates. The measured batch-one p95 remains above the 16 Hz target. No training was launched by the agent.

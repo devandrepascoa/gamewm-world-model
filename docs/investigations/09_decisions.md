@@ -55,3 +55,19 @@ D21. **Sharp turn to a pixel EDM U-Net (DIAMOND-style) after the DiT action fail
      continue the EDM architecture (longer run + generated-history phase) and make it the candidate
      for the mandatory 6–10 h run; the DiT lineage remains the fallback and comparison baseline.
      Details: `docs/investigations/12_sharp_turn_edm.md`.
+
+## 2026-11-29 — latent96 and mirroring
+
+Goal v7 uses a 2× spatial reduction and eight latent channels to protect thin pixel-art detail while fitting 96 tokens per frame. A direct comparison against native shard arrays found that the shared augmentation reversed height while remapping LEFT/RIGHT. Both new trainers use width mirroring after native sampling and verify the remap against independently derived destination IDs. The shared loader was left in its existing state.
+
+## 2026-11-29 — residual prediction and target-only denoising
+
+The v8 proposal keeps RGB8 information in an invertible last-frame residual transform and moves capacity into a 384-token target denoiser. A fitted second-moment basis and scale can reduce component correlations and make changes easier to model than a fixed Haar basis. Its rollout advantage is an empirical question. Generated RGB8 history addresses feedback errors, while the target-only loss puts each supervised window on the inference task. See [goal v8](../goals/2026-11-29_08_residual-world.md).
+
+## 2026-11-29 — convolutional VAE first
+
+Goal v9 uses a frozen 8×16×24 convolutional VAE. The earlier codec's 1.5× reduction saved little capacity relative to its reconstruction cost. At fixed v9 geometry, a small ViT would keep dynamics arithmetic unchanged but use more estimated codec training activations. The local outline prior and lower cost favor a convolutional first trial. Held-out edge PSNR and subsequent rollout fidelity will decide whether to revisit attention. See the [comparison](../vae96_design.md).
+
+## 2026-11-29 — codec production floor by export protocol
+
+The funder accepted the codec after inspecting worst-case reconstructions. Use 30.0 dB as a pooled and fifth-frame floor on the original mirrored Native96 test/valid export protocol. This retains a hard check on test runs and avoids converting a mean per-frame PSNR on validation into a threshold on pooled MSE. Downstream quality and latency targets carry forward. See [goal v10](../goals/2026-11-29_10_vae-codec-admission.md).
