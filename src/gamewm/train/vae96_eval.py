@@ -7,8 +7,9 @@ import torch
 from gamewm.models.residual96_codec import rgb_float
 from gamewm.models.vae96 import PIXEL_SIGMAS
 from gamewm.models.vae96_world import encode_frames, loss, model_compute, next_frame
-from gamewm.train.residual96_eval import EVAL_SEED, psnr, rollout as rgb_rollout, write_media
+from gamewm.train.residual96_eval import EVAL_SEED, psnr, rollout as rgb_rollout
 from gamewm.train.vae96_codec_train import noisy_pixels
+from gamewm.train.vae96_media import write_dashboard_media
 
 DENOISE_DYNAMICS_FLOOR = 35.13
 ROLLOUT_DYNAMICS_FLOORS = (34.5, 33.5, 31.7, 25.2, 23.1)
@@ -96,7 +97,7 @@ def evaluate(model, codec, windows, clip, out, step, guard):
         matched = scores_from_errors(torch.stack(matched_errors, dim=1)).cpu()
         native = scores_from_errors(torch.stack(native_errors, dim=1)).cpu()
 
-    frames, slots, _ = clip
+    frames, slots, clip_info = clip
     generated = rollout(model, codec, frames, slots, guard)
     truth = frames[:, 4:]
     rollout_ceiling = reconstruct_clip(codec, truth, guard)
@@ -104,7 +105,8 @@ def evaluate(model, codec, windows, clip, out, step, guard):
     horizons = [i - 1 for i in ROLLOUT_HORIZONS]
     raw, codec_score, dynamics, headroom = scores_from_errors(
         torch.cat((errors.mean(1, keepdim=True), errors[:, horizons]), dim=1)).tolist()
-    write_media(out, step, truth, generated)
+    write_dashboard_media(out, step, clip_info["data_root"],
+                          lambda frames, slots: rollout(model, codec, frames, slots, guard))
     metrics = {
         "step": step, "val_loss": val_loss, "val_psnr": matched[0].mean().item(),
         **{f"val_h{i}": score for i, score in enumerate(matched[0].tolist(), 1)},

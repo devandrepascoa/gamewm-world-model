@@ -117,3 +117,11 @@ The 500 production rows ending at step 2,974 showed 0.114 s active and 0.136 s w
 ## 2026-11-29 — evaluation protocol v11
 
 The pre-change reports contain raw RGB metrics only. A new report includes per-clip codec ceiling, codec-relative dynamics PSNR, headroom and the normalized gate flags. The measured codec reference cited for the change was roughly 32 dB on pooled held-out test frames and 35.08 dB on the train-split comparison. The exact new ceilings are computed on the actual evaluated windows. The first resumed GPU report under this protocol is pending.
+
+## 2026-11-29 — pre-restart baseline for v12
+
+The existing paced v11 production run averaged 0.11178 s active and 0.27390 s wall per update on steps 10,001–10,500. The step-10,500 report took 6.618 s. With clock speed and report cost held fixed, removing the waits projects about 0.125 s/update including reports for this early-phase mix, versus the measured paced 0.287 s/update including reports. This is an estimate from the live run, pending the first unpaced GPU report. Removing only the former 85% duty delay implies 15% less update wall time or 17.6% more updates per second when cooldown is absent.
+
+## 2026-11-29 — five-context dashboard parity
+
+The scratch VAE renderer matched all 38 filenames from `edm96_bal` step 2,000, including the current manifest and legacy aliases. Preview and train GT run/start pairs matched the legacy manifest. FFprobe verified every MP4 at 16 Hz, with 48 frames for full clips and 12 for shorts. CPU data loading and writing with stub predictions took 5.0 s. Full GPU report cost remains unmeasured. See [the media protocol](../vae96_design.md#five-context-dashboard-media).

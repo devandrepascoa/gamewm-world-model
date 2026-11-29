@@ -31,6 +31,7 @@ add a NEW file; do not rewrite history.
 | `2026-11-29_08_residual-world.md` | superseded | scratch residual world model and 48–72 h quality campaign |
 | `2026-11-29_09_vae-latent-world.md` | superseded | learned VAE and 96-token absolute-latent dynamics |
 | `2026-11-29_10_vae-codec-admission.md` | superseded | 30 dB on the existing mirrored codec export protocol |
-| `2026-11-29_11_codec-relative-evaluation.md` | **ACTIVE** | codec ceiling, dynamics PSNR and headroom |
+| `2026-11-29_11_codec-relative-evaluation.md` | superseded | codec ceiling, dynamics PSNR and headroom |
+| `2026-11-29_12_passive-gpu-monitoring.md` | **ACTIVE** | passive GPU telemetry with training governed by deadline and step count |
 
-Active goal: `2026-11-29_11_codec-relative-evaluation.md`.
+Active goal: `2026-11-29_12_passive-gpu-monitoring.md`.

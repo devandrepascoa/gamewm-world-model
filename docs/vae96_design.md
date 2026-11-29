@@ -44,10 +44,10 @@ The CPU CLI test runs the production entry point with synthetic data, a tiny mod
 
 The VAE detach path gives the trainer the process-log filename. The trainer checks the run directory before opening a log and checks again under its run lock. Launch rejection goes to stderr. Admitted launches append to the process log. Resume reconciles CSV and sample rows to the last checkpoint. Save a copy of the current logs before stopping a run if you want to retain the uncheckpointed tail for diagnosis.
 
-After the old trainer exits, resume with the same run directory, deadline, codec, optimizer and update budget. `--skip-preflight` skips timing admission and keeps normal thermal and deadline enforcement. `--force` only affects throughput admission when preflight runs.
+After the old trainer exits, resume with the same run directory, deadline, codec, optimizer and update budget. `--skip-preflight` skips timing admission and keeps deadline and step-budget enforcement. `--force` only affects throughput admission when preflight runs.
 
 ```bash
-cd /tmp/gw-edm96 && env PYTHONPATH=src scripts/detach.sh /tmp/vae96-world-v10-resume.log \
+cd /tmp/gw-edm96 && env PYTHONPATH=src scripts/detach.sh /tmp/vae96-world-v12-resume.log \
   "$HOME/Documents/deepseek-harness/default-workspace/gamewm/.venv/bin/python" \
   -m gamewm.train.vae96_train \
   --root "$HOME/Documents/deepseek-harness/default-workspace/gamewm" \
@@ -55,11 +55,11 @@ cd /tmp/gw-edm96 && env PYTHONPATH=src scripts/detach.sh /tmp/vae96-world-v10-re
   --resume --skip-preflight --force
 ```
 
-`log.csv` keeps its original six columns. At each 500-update or final report, appended columns show the mean per-update time in staging, codec encode and corruption, self-forcing, denoiser forward and backward, gradient clipping and optimizer step, and EMA. Staging includes exposed CPU wait and H2D stream time. GPU stages use CUDA event elapsed time and can include idle gaps within a stage. `host_gap_s_per_update` is remaining active wall time outside the measured stages. This is a residual and does not measure all CPU launch overhead. `report_wall_s` covers evaluation, media, metrics, checkpoint and runtime writes. `timing_updates` counts new updates since the last timed report, so the first row after a restart can summarize a partial interval. Check per-window `effective_update_duty` and wait columns, or session-wide `guarded_effective_duty` in `runtime.json`.
+`log.csv` keeps its original six columns. At each 500-update or final report, appended columns show the mean per-update time in staging, codec encode and corruption, self-forcing, denoiser forward and backward, gradient clipping and optimizer step, and EMA. Staging includes exposed CPU wait and H2D stream time. GPU stages use CUDA event elapsed time and can include idle gaps within a stage. `host_gap_s_per_update` is remaining active wall time outside the measured stages. This is a residual and does not measure all CPU launch overhead. `report_wall_s` covers evaluation, media, metrics, checkpoint and runtime writes. `timing_updates` counts new updates since the last timed report, so the first row after a restart can summarize a partial interval. Use `wall_with_reporting_s_per_update` from a full timed window to size a new run. This measures elapsed wall time through report and checkpoint serialization. The old CSV wait columns remain and read zero on new rows.
 
-One CPU worker fills the other pinned slab while the current batch runs, preserving the sampler and recording NumPy RNG only through consumed batches. It adds about 4.9 MiB of pinned host memory. Expect up to roughly 10 ms saved per active update if the old staging wait was at least that long. That corresponds to roughly 12 ms of wall time at 85% duty before cooldown and reporting. The GPU savings remain unmeasured.
+One CPU worker fills the other pinned slab while the current batch runs, preserving the sampler and recording NumPy RNG only through consumed batches. It adds about 4.9 MiB of pinned host memory. Expect up to roughly 10 ms saved per active update if the old staging wait was at least that long. Under the previous 85% duty policy that would have saved about 12 ms of wall time before cooldown and reporting. The GPU savings remain unmeasured.
 
-Thermal options are `--duty-cycle` (default 0.85), `--pause-temp` (75 °C) and `--resume-temp` (70 °C). Later resumes inherit checkpoint settings unless explicitly overridden. Pause must be below the fixed sampled stop at 80 °C and above resume. The guard samples temperature in software. The effective duty includes extra cooldown and can be considerably below the configured duty. Compare measured wall time and cooldown with the same workload and ambient conditions before any tuning.
+[Goal v12](goals/2026-11-29_12_passive-gpu-monitoring.md) observes GPU temperature and memory through NVML. The driver and firmware own hardware protection because they directly control clocks and emergency thresholds. The trainer has no temperature abort, cooldown waits, duty-cycle sleeps or thermal tuning flags. Warnings use the driver’s thermal clock reasons, with a host-specific 87 °C warning reference if those reasons are unavailable. Missing NVML telemetry is logged and training continues. Resume ignores temperature-pacing settings in older checkpoints.
 
 ## Codec-relative step reports
 
@@ -70,3 +70,11 @@ Thermal options are `--duty-cycle` (default 0.85), `--pause-temp` (75 °C) and `
 - `val_dynamics_gate_pass` requires 35.13 dB averaged over the four matched noise probes. `rollout_dynamics_gate_pass` requires 34.5, 33.5, 31.7, 25.2, and 23.1 dB at free-rollout frames 1–5. Both flags use PSNR against codec-reconstructed GT and are reported as 0 or 1. They do not stop training.
 - The ceiling is PSNR of codec GT against raw GT. Headroom is `10 log10(1 + dynamics MSE / max(codec MSE, 1e-12))`. Lower is better, with 0 dB for a perfect codec-target prediction and about 3.01 dB when dynamics and codec MSE are equal. PSNR caps zero error at a finite 126.02 dB.
 - Raw scores support an end-to-end RGB comparison. A direct comparison of codec-relative scores requires rescoring the U-Net predictions against the same codec GT on the same inputs. The published U-Net PSNR cannot be converted by subtracting a ceiling in dB.
+
+## Five-context dashboard media
+
+The VAE world trainer writes the full EDM preview set every 500 updates. Media uses the same selector as `edm96_bal`: take the first five usable runs from the reserved test preview cohort in cohort order, or sorted test names when the cohort is absent. Pick the earliest in-range start with mixed slots allowed. The training GT clips use the first five usable sorted training runs. The scored VAE rollout keeps its own existing window, sampler seed, and metrics.
+
+Each preview context writes a labelled `compare_stepNNNNNNN_ctxK_3s.mp4`, test `gt_NNNNNNN_ctxK_3s.mp4`, model `long_NNNNNNN_ctxK_3s.mp4`, `short_NNNNNNN_ctxK_12f.mp4`, `short_model_NNNNNNN_ctxK_12f.mp4`, `stepNNNNNNN_ctxK_3s_grid.png`, and the separate `train_gt_NNNNNNN_ctxK_3s.mp4`. Context 0 supplies `step_NNNNNNN_s0.mp4` and `.png` aliases. The latest `media_manifest.json` records run and action-window provenance. A scratch render matched all 38 filenames from `edm96_bal` step 2,000 and selected the same ten run/start pairs.
+
+The renderer batches the five preview contexts at each of the 48 rollout steps. Both shorts are cut from existing frames, and the GT-only files require no model calls. CPU reading and encoding of the full set with stub predictions took 5.0 s. A conservative planning estimate for the full trainer report is about 39 s, based on the previous 11 s report plus 5 s writing and five serial 48-frame rollouts at the recorded 94.5 ms batch-one p95. Real batched GPU cost is pending the next restarted report.

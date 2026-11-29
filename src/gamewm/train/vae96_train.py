@@ -27,7 +27,7 @@ from gamewm.models.vae96_world import (
 )
 from gamewm.train.residual96_eval import check_media, fixed_windows, frozen_rollout
 from gamewm.train.residual96_runtime import (
-    DUTY, PAUSE_TEMP, RESUME_TEMP, THERMAL_LIMIT, BudgetExpired, ThermalGuard, ThermalStop, atomic_json,
+    BudgetExpired, RunMonitor, atomic_json,
     atomic_text, csv_row, ensure_csv_columns, recover, run_lock, save_checkpoint,
 )
 from gamewm.train.vae96_codec_train import RECONSTRUCTION_FLOOR, load_codec
@@ -44,7 +44,7 @@ STEP_COLUMNS = ("step", "loss", "lr", "s_per_step", "active_s_per_step", "temp")
 TIMING_COLUMNS = (
     "timing_updates", *(f"{name}_s_per_update" for name in STAGES),
     "host_gap_s_per_update", "duty_wait_s_per_update", "cooldown_wait_s_per_update", "report_wall_s",
-    "effective_update_duty",
+    "effective_update_duty", "wall_with_reporting_s_per_update",
 )
 
 
@@ -164,7 +164,6 @@ class Trainer:
 
     def update(self, counts, lr, *, measure=False, prefetch=None, following=None):
         timings = StageTimings(measure, self.parameters[0].is_cuda)
-        duty, cooldown = self.guard.duty_wait, self.guard.cooldown_wait
         before = time.monotonic()
         with self.guard.burst():
             active = time.monotonic()
@@ -190,8 +189,6 @@ class Trainer:
             self.opt.zero_grad(set_to_none=True)
         end = time.monotonic()
         measured = timings.result(end - active) if measure else {}
-        if measure:
-            measured.update(duty_wait=self.guard.duty_wait - duty, cooldown_wait=self.guard.cooldown_wait - cooldown)
         return scalar, end - active, end - before, measured
 
 
@@ -199,7 +196,7 @@ def profile(trainer, windows, clip, args, payload, start_step, total, cutoff, ea
     guard = trainer.guard
     state = trainer.rng_state()
     torch.cuda.reset_peak_memory_stats()
-    # Bring kernels, AdamW state and the thermal guard up to steady load with the late mix.
+    # Bring kernels and AdamW state up to steady load with the late mix.
     warm_start = time.monotonic()
     i = 0
     while i < len(late) or time.monotonic() - warm_start < args.profile_seconds:
@@ -207,12 +204,11 @@ def profile(trainer, windows, clip, args, payload, start_step, total, cutoff, ea
         i += 1
     results = {}
     for label, counts in (("early", early), ("late", late)):
-        waits = guard.duty_wait, guard.cooldown_wait
         measured = [trainer.update(row, lr=0.0)[1:3] for row in counts * 2]
         results[f"{label}_active_s_per_update"], results[f"{label}_wall_s_per_update"] = map(
             statistics.mean, zip(*measured))
-        results[f"{label}_duty_s_per_update"] = (guard.duty_wait - waits[0]) / len(measured)
-        results[f"{label}_cooldown_s_per_update"] = (guard.cooldown_wait - waits[1]) / len(measured)
+        results[f"{label}_duty_s_per_update"] = 0.0
+        results[f"{label}_cooldown_s_per_update"] = 0.0
     remaining = total - start_step
     early_remaining = max(total // 5 - start_step, 0)
     early_share = early_remaining / max(remaining, 1)
@@ -315,14 +311,6 @@ def train(args):
     cutoff = deadline - (1800 if not args.smoke and not final_report_only else 0)
     control = state["gt_history_only"] if state else args.gt_history_only
     early, late = (((BATCH, 0, 0, 0),) * 5,) * 2 if control else (EARLY, LATE)
-    thermal = {"duty": DUTY, "pause_temp": PAUSE_TEMP, "resume_temp": RESUME_TEMP}
-    if state:
-        thermal.update(state.get("thermal", {}))
-    for name, override in (("duty", getattr(args, "duty_cycle", None)),
-                           ("pause_temp", getattr(args, "pause_temp", None)),
-                           ("resume_temp", getattr(args, "resume_temp", None))):
-        if override is not None:
-            thermal[name] = override
     ds = Native96(root=args.root)
     manifest = manifest_digest(ds)
     if state and state["manifest_sha256"] != manifest:
@@ -351,7 +339,7 @@ def train(args):
     pools, audit = build_pools(ds)
     windows, clip = fixed_windows(validation), frozen_rollout(heldout)
 
-    with ThermalGuard(cutoff, **thermal) as guard:
+    with RunMonitor(cutoff) as guard:
         with guard.burst():
             codec = codec.cuda()
         with guard.burst():
@@ -366,7 +354,6 @@ def train(args):
                 "kind": KIND, "step": step, "steps": total, "deadline": deadline, "smoke": args.smoke,
                 "manifest_sha256": manifest, "gt_history_only": control, "codec": codec.state_dict(),
                 "codec_report": codec_report, "codec_step": codec_step,
-                "thermal": thermal,
                 "model": trainer.model.state_dict(), "ema": trainer.ema.state_dict(),
                 "optimizer": trainer.opt.state_dict(), **trainer.rng_state(),
             }
@@ -377,10 +364,8 @@ def train(args):
             # Preserve the final evaluation reserve when forecasting optimizer steps.
             forecast_cutoff = min(cutoff, deadline - 3600 + time.time() - start_time) if not args.smoke else cutoff
             if getattr(args, "skip_preflight", False):
-                previous_profile = out / "profile.json"
-                timing = json.loads(previous_profile.read_text()) if args.resume and previous_profile.is_file() else {}
-                timing.update(skipped_preflight=True, parameters=sum(p.numel() for p in trainer.parameters),
-                              tokens_per_prediction=TOKENS)
+                timing = {"skipped_preflight": True, "parameters": sum(p.numel() for p in trainer.parameters),
+                          "tokens_per_prediction": TOKENS}
                 print(json.dumps(timing), flush=True)
             else:
                 timing = profile(trainer, windows, clip, args, payload, step, total, forecast_cutoff, early, late)
@@ -392,12 +377,11 @@ def train(args):
             del state
         else:
             atomic_text(out / "config.yaml", yaml.safe_dump({
-                "goal": "2026-11-29_11_codec-relative-evaluation", "model": KIND,
+                "goal": "2026-11-29_12_passive-gpu-monitoring", "model": KIND,
                 "params": timing["parameters"], "tokens": TOKENS, "deadline": deadline, "manifest_sha256": manifest,
                 "data": {"context": 4, "target": 1, "root": str(ds.data), "frozen_rollout": clip[2]},
                 "train": {"steps": total, "batch_size": BATCH, "accumulation": 1, "smoke": args.smoke,
                           "gt_history_only": control},
-                "thermal": thermal,
             }))
             atomic_json(out / "codec_report.json", {"step": codec_step, **codec_report})
             atomic_text(out / "manifest.json", (ds.data / "manifest.json").read_text())
@@ -414,15 +398,12 @@ def train(args):
 
         def runtime():
             memory = guard.memory()
-            guarded = guard.burst_seconds + guard.duty_wait + guard.cooldown_wait
             atomic_json(out / "runtime.json", {
                 "step": step, "ts": time.time(), "total_steps": total, "loss": loss_value,
                 "s_per_step": statistics.mean(wall_times) if wall_times else timing.get("wall_s_per_update_with_reporting"),
                 "active_s_per_step": statistics.mean(active_times) if active_times else timing.get("active_s_per_update"),
-                "temp": guard.temperature, "max_sampled_temp": guard.max_temperature,
-                "duty_wait_s": guard.duty_wait, "thermal_wait_s": guard.cooldown_wait,
-                "guarded_effective_duty": guard.burst_seconds / guarded if guarded else None,
-                "thermal": {**thermal, "limit_temp": THERMAL_LIMIT},
+                **guard.telemetry(),
+                "duty_wait_s": 0.0, "thermal_wait_s": 0.0,
                 "mem_used_mb": torch.cuda.memory_allocated() // 2**20,
                 "mem_reserved_mb": memory["peak_reserved_mib"], **memory,
             })
@@ -445,6 +426,7 @@ def train(args):
 
                 with ThreadPoolExecutor(max_workers=1, thread_name_prefix="native96-staging") as worker:
                     prefetch = WindowPrefetch(trainer.staging, Staging(ds, pools, BATCH), worker)
+                    window_started = time.monotonic()
                     prefetch.submit(counts_at(step), trainer.rng)
                     while step < total:
                         lr = learning_rate(step + 1, total)
@@ -462,10 +444,13 @@ def train(args):
                         if step % REPORT_EVERY == 0 or step == total:
                             start = time.monotonic()
                             def append_timing_row():
+                                now = time.monotonic()
                                 row.update({f"{name}_s_per_update": statistics.mean(t[name] for t in timing_window)
                                             for name in timing_window[0]})
-                                row.update(timing_updates=len(timing_window), report_wall_s=time.monotonic() - start,
-                                           effective_update_duty=window_active / window_wall)
+                                row.update(timing_updates=len(timing_window), report_wall_s=now - start,
+                                           effective_update_duty=window_active / window_wall,
+                                           wall_with_reporting_s_per_update=(now - window_started) / len(timing_window),
+                                           duty_wait_s_per_update=0.0, cooldown_wait_s_per_update=0.0)
                                 timing_window.clear()
                                 csv_row(log_path, row, columns)
 
@@ -475,12 +460,13 @@ def train(args):
                                 if timing_window:
                                     append_timing_row()
                             window_active = window_wall = 0.0
+                            window_started = time.monotonic()
                         else:
                             csv_row(log_path, row, columns)
                             if step % 25 == 0:
                                 runtime()
             guard.check()
-        except (BudgetExpired, ThermalStop):
+        except BudgetExpired:
             # Preserve optimizer/RNG state at the last acknowledged update.
             save_checkpoint(out / "latest.pt", payload())
             runtime()
@@ -496,9 +482,6 @@ def main():
                         help="matched stability control using clean GT context throughout")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--process-log", type=Path, help="append after run admission, rotating at 16 MiB on start")
-    parser.add_argument("--duty-cycle", type=float, help="guard burst duty, defaults to checkpoint or 0.85")
-    parser.add_argument("--pause-temp", type=int, help="cooldown trigger in °C, defaults to checkpoint or 75")
-    parser.add_argument("--resume-temp", type=int, help="cooldown exit in °C, defaults to checkpoint or 70")
     parser.add_argument("--smoke", action="store_true", help=f"run {SMOKE_STEPS} updates and dashboard reports")
     parser.add_argument("--hours", type=float, help="dynamics budget from 44 through 72 hours")
     parser.add_argument("--steps", type=int, help="minimum optimizer updates the campaign must fit")

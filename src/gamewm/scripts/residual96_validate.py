@@ -13,7 +13,7 @@ from gamewm.train.residual96_eval import (
     EVAL_SEED, PIXEL_SIGMAS, ROLLOUT_SEED, check_media, evaluate, fixed_windows, frozen_rollout,
     psnr, rollout, write_media,
 )
-from gamewm.train.residual96_runtime import ThermalGuard, atomic_json
+from gamewm.train.residual96_runtime import RunMonitor, atomic_json
 
 DENOISE_FLOOR = 35.13
 ROLLOUT_FLOOR = (34.5, 33.5, 31.7, 25.2, 23.1)
@@ -93,7 +93,7 @@ def main():
         model, codec, step = load_world(args.ckpt)
         check_media()
         args.out.mkdir(parents=True, exist_ok=True)
-        with ThermalGuard(None) as guard:
+        with RunMonitor(None) as guard:
             validation = Native96("train", "val", root=args.root)
             test = Native96("test", "train", root=args.root)
             windows, long = fixed_windows(validation), frozen_rollout(test, length=84)

@@ -31,7 +31,8 @@ def frozen_rollout(dataset, length=52):
             if all(dataset.is_eligible(run, start + offset, 5) for offset in offsets):
                 frames = torch.from_numpy(np.array(shard[start:start + length])).permute(0, 3, 1, 2)
                 slots = torch.from_numpy(dataset.actions(run)[start - 1:start + length - 1].copy())
-                return frames[None], slots[None], {"run": dataset.names[run], "start": int(start)}
+                return frames[None], slots[None], {"run": dataset.names[run], "start": int(start),
+                                                  "data_root": str(dataset.data.resolve())}
     raise RuntimeError(f"No eligible {length}-frame frozen rollout in {dataset.split}/{dataset.which}")
 
 

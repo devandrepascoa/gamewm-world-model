@@ -8,7 +8,7 @@ import torch
 from gamewm.data.native96 import Native96
 from gamewm.models.residual96_world import latency, load_world, next_frame
 from gamewm.train.residual96_eval import frozen_rollout
-from gamewm.train.residual96_runtime import ThermalGuard
+from gamewm.train.residual96_runtime import RunMonitor
 
 
 def play(model, codec, frames, slots, step, guard):
@@ -52,7 +52,7 @@ def main():
     args = parser.parse_args()
     try:
         model, codec, step = load_world(args.ckpt)
-        with ThermalGuard(None) as guard:
+        with RunMonitor(None) as guard:
             clip, actions, meta = frozen_rollout(Native96("test", "train", root=args.root))
             history, slots = clip[:, :4].cuda(), actions[:, :5].cuda()
             measurements = latency(model, codec, history, slots, guard)

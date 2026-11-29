@@ -20,7 +20,7 @@ from gamewm.models.residual96_codec import ResidualCodec, fit_codec, manifest_di
 from gamewm.models.residual96_world import KIND, PARAMETERS, ResidualWorld96, latency, loss, next_frame, require_cuda
 from gamewm.train.residual96_eval import check_media, evaluate, fixed_windows, frozen_rollout
 from gamewm.train.residual96_runtime import (
-    BudgetExpired, DUTY, ThermalGuard, ThermalStop, atomic_json, atomic_text, csv_row, recover,
+    BudgetExpired, RunMonitor, atomic_json, atomic_text, csv_row, recover,
     run_lock, save_checkpoint,
 )
 
@@ -118,12 +118,11 @@ def profile(trainer, windows, clip, args, payload, start_step, total, cutoff):
         i += 1
     results = {}
     for label, counts in (("early", EARLY), ("late", LATE)):
-        waits = guard.duty_wait, guard.cooldown_wait
         measured = [trainer.update(row, lr=0.0)[1:] for row in counts * 2]
         results[f"{label}_active_s_per_update"], results[f"{label}_wall_s_per_update"] = map(
             statistics.mean, zip(*measured))
-        results[f"{label}_duty_s_per_update"] = (guard.duty_wait - waits[0]) / len(measured)
-        results[f"{label}_cooldown_s_per_update"] = (guard.cooldown_wait - waits[1]) / len(measured)
+        results[f"{label}_duty_s_per_update"] = 0.0
+        results[f"{label}_cooldown_s_per_update"] = 0.0
     remaining = total - start_step
     early_remaining = max(total // 5 - start_step, 0)
     early_share = early_remaining / max(remaining, 1)
@@ -184,8 +183,8 @@ def train(args):
     else:
         codec, pairs = fit_codec(ds)
 
-    with ThermalGuard(cutoff) as guard:
-        guard.before()
+    with RunMonitor(cutoff) as guard:
+        guard.check()
         codec = codec.cuda()
         codec_report = {"fit_pairs": pairs, **self_test(codec, heldout)}
         trainer = Trainer(Staging(ds, pools, BATCH), codec, guard, args.seed)
@@ -236,8 +235,8 @@ def train(args):
                 "step": step, "ts": time.time(), "total_steps": total, "loss": loss_value,
                 "s_per_step": statistics.mean(wall_times) if wall_times else timing["wall_s_per_update_with_reporting"],
                 "active_s_per_step": statistics.mean(active_times) if active_times else timing["active_s_per_update"],
-                "temp": guard.temperature, "max_sampled_temp": guard.max_temperature,
-                "duty_wait_s": guard.duty_wait, "thermal_wait_s": guard.cooldown_wait,
+                **guard.telemetry(),
+                "duty_wait_s": 0.0, "thermal_wait_s": 0.0,
                 "mem_used_mb": torch.cuda.memory_allocated() // 2**20,
                 "mem_reserved_mb": memory["peak_reserved_mib"], **memory,
             })
@@ -272,7 +271,7 @@ def train(args):
                 elif step % 25 == 0:
                     runtime()
             guard.check()
-        except (BudgetExpired, ThermalStop):
+        except BudgetExpired:
             # Preserve optimizer/RNG state at the last acknowledged update.
             save_checkpoint(out / "latest.pt", payload())
             runtime()

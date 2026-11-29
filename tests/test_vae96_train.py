@@ -2,6 +2,7 @@
 import csv
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -18,8 +19,8 @@ from torch.nn import functional as F
 from gamewm.models import vae96_world as world
 from gamewm.data.residual96 import Staging
 from gamewm.train import vae96_eval as evaluation, vae96_train as trainer
-from gamewm.train.residual96_eval import check_media
-from gamewm.train.residual96_runtime import ThermalGuard
+from gamewm.train.residual96_eval import check_media, write_media
+from gamewm.train import residual96_runtime as runtime
 
 
 class TinyDenoiser(nn.Module):
@@ -46,27 +47,54 @@ class TinyCodec(nn.Module):
         return world.rgb8(F.interpolate(latent[:, :3], scale_factor=4))
 
 
-class CPUAdmission:
-    temperature = max_temperature = 0
-    duty_wait = cooldown_wait = 0.0
-    burst_seconds = 0.0
+class FakeNVML:
+    def __init__(self, temperature=91, reasons=0x40, fail_temperature=False):
+        self.temperature = temperature
+        self.reasons = reasons
+        self.fail_temperature = fail_temperature
 
-    def __init__(self, deadline, **_):
-        self.deadline = deadline
+    def nvmlInit_v2(self):
+        return 0
 
-    def __enter__(self):
-        return self
+    def nvmlShutdown(self):
+        return 0
 
-    def __exit__(self, *_):
-        pass
+    def nvmlDeviceGetCount_v2(self, out):
+        out._obj.value = 1
+        return 0
 
-    burst = staticmethod(nullcontext)
+    def nvmlDeviceGetHandleByIndex_v2(self, index, out):
+        return 0
 
-    def memory(self):
-        return dict(peak_allocated_mib=0, peak_reserved_mib=0, peak_device_sampled_mib=0)
+    def nvmlDeviceGetTemperature(self, device, sensor, out):
+        if self.fail_temperature:
+            return 3
+        out._obj.value = self.temperature
+        return 0
 
-    def check(self):
-        pass
+    def nvmlDeviceGetCurrentClocksEventReasons(self, device, out):
+        if self.reasons is None:
+            return 3
+        out._obj.value = self.reasons
+        return 0
+
+    def nvmlDeviceGetMemoryInfo(self, device, out):
+        out._obj.used = 123 * 2**20
+        return 0
+
+
+def stub_nvml(monkeypatch, device):
+    loader = ctypes.CDLL
+
+    def load(path, *args, **kwargs):
+        if path == "libnvidia-ml.so.1":
+            if isinstance(device, OSError):
+                raise device
+            return device
+        return loader(path, *args, **kwargs)
+
+    monkeypatch.setattr(ctypes, "CDLL", load)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
 
 
 class SyntheticStaging(Staging):
@@ -130,9 +158,8 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
         "Native96": Dataset,
         "build_pools": lambda _: ({}, {"synthetic": True}),
         "fixed_windows": lambda _: (clip[:, :5], slots[:, :5]),
-        "frozen_rollout": lambda _: (clip, slots, {"run": "synthetic", "start": 1}),
+        "frozen_rollout": lambda _: (clip, slots, {"run": "synthetic", "start": 1, "data_root": str(tmp_path)}),
         "load_codec": load_test_codec,
-        "ThermalGuard": CPUAdmission,
         "Staging": SyntheticStaging,
         "VAE96": TinyCodec,
         "VAEWorld96": TinyDenoiser,
@@ -140,9 +167,12 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
         "require_cuda": lambda: None,
         "latency": lambda *_: {"batch1_p95_ms": 0.0},
     }
+    stub_nvml(monkeypatch, FakeNVML())
     for name, value in hooks.items():
         monkeypatch.setattr(trainer, name, value)
     monkeypatch.setattr(evaluation, "next_frame", cpu_next)
+    monkeypatch.setattr(evaluation, "write_dashboard_media",
+                        lambda out, step, root, generate: write_media(out, step, clip[:, 4:], generate(clip, slots)))
     monkeypatch.setattr(evaluation, "model_compute", cpu_compute)
     monkeypatch.setattr(world, "model_compute", cpu_compute)
     monkeypatch.setattr(torch, "autocast", cpu_autocast)
@@ -187,6 +217,13 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
         assert [int(row["step"]) for row in log] == [1, 2]
         assert log[0]["staging_s_per_update"] == "" and int(log[1]["timing_updates"]) == 2
         assert all(float(log[1][field]) >= 0 for field in trainer.TIMING_COLUMNS)
+        assert all(row["temp"] == "91" for row in log)
+        assert float(log[1]["duty_wait_s_per_update"]) == float(log[1]["cooldown_wait_s_per_update"]) == 0
+        assert float(log[1]["wall_with_reporting_s_per_update"]) > 0
+        telemetry = json.loads((out / "runtime.json").read_text())
+        assert telemetry["max_sampled_temp"] == 91
+        assert telemetry["peak_device_sampled_mib"] == 123
+        assert "HW thermal slowdown" in telemetry["thermal_warning"]
     with (out / "metrics.csv").open(newline="") as stream:
         scores = list(csv.DictReader(stream))
     assert [int(row["step"]) for row in scores] == [0, 2]
@@ -199,7 +236,7 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     assert checkpoint["kind"] == world.KIND and checkpoint["step"] == 2
     assert checkpoint["optimizer"]["state"][0]["step"].item() == 2
     assert {"config.yaml", "runtime.json", "profile.json"} <= {path.name for path in out.iterdir()}
-    assert "2026-11-29_11_codec-relative-evaluation" in (out / "config.yaml").read_text()
+    assert "2026-11-29_12_passive-gpu-monitoring" in (out / "config.yaml").read_text()
     names = {
         "compare_step0000002_ctx0_3s.mp4", "long_0000002_ctx0_3s.mp4", "step0000002_ctx0_3s_grid.png",
     }
@@ -231,7 +268,7 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     print("Verified final-report resume: restored missing metrics and media with zero optimizer updates.")
 
     # Legacy checkpoint and log schema, with an update beyond the saved checkpoint.
-    resumed.pop("thermal")
+    resumed["thermal"] = {"pause_temp": 1, "resume_temp": 0, "duty": 0.01}
     resumed["steps"] = 4
     torch.save(resumed, out / "latest.pt")
     raw_columns = list(scores[0])[:list(scores[0]).index("val_codec_ceiling_psnr")]
@@ -265,6 +302,7 @@ def test_two_update_cpu_cli(tmp_path, monkeypatch):
     assert old["rollout_dynamics_psnr"] == "" and np.isfinite(float(new["rollout_dynamics_psnr"]))
     checkpoint = torch.load(out / "latest.pt", weights_only=True)
     assert checkpoint["step"] == 4 and checkpoint["optimizer"]["state"][0]["step"].item() == 4
+    assert "thermal" not in checkpoint
 
 
 @pytest.mark.parametrize("interpreter_args", [
@@ -387,31 +425,41 @@ def test_prefetch_does_not_commit_unconsumed_rng():
         assert pointers[0] == pointers[2] and pointers[0] != pointers[1]
 
 
-def test_tunable_guard_policy(monkeypatch):
-    with pytest.raises(ValueError, match="pause < 80"):
-        ThermalGuard(None, pause_temp=80)
+@pytest.mark.parametrize(("device", "warning", "temperature"), [
+    (FakeNVML(reasons=0x20), "SW thermal slowdown", 91),
+    (FakeNVML(reasons=None), "87 °C warning reference", 91),
+    (FakeNVML(reasons=0), None, 91),
+    (FakeNVML(fail_temperature=True), "temperature telemetry unavailable", None),
+    (OSError("test library missing"), "temperature telemetry unavailable", None),
+])
+def test_gpu_telemetry_never_paces_steps(monkeypatch, capsys, device, warning, temperature):
+    stub_nvml(monkeypatch, device)
+    def no_sleep(_):
+        pytest.fail("GPU temperatures must never sleep or pace a training step")
 
-    guard = ThermalGuard.__new__(ThermalGuard)
-    guard.duty, guard.pause_temp, guard.resume_temp = 0.8, 76, 73
-    guard.duty_wait = guard.cooldown_wait = guard.burst_seconds = guard.eligible_at = 0.0
-    guard.temperature, guard.deadline, guard.error = 76, None, None
-    clock = [0.0]
+    monkeypatch.setattr(runtime.time, "sleep", no_sleep)
+    with runtime.RunMonitor(None) as monitor:
+        executed = []
+        for step in range(2):
+            with monitor.burst():
+                executed.append(step)
+        assert executed == [0, 1]
+        assert monitor.telemetry()["temp"] == monitor.telemetry()["max_sampled_temp"] == temperature
+        if temperature is None:
+            assert monitor.telemetry()["nvml_temperature_error"]
+    stderr = capsys.readouterr().err
+    if warning is not None:
+        assert warning in stderr
+    else:
+        assert not stderr
 
-    def wait(seconds):
-        clock[0] += seconds
-        if seconds == 0.25:
-            guard.temperature -= 1
 
-    monkeypatch.setattr(guard, "wait", wait)
-    monkeypatch.setattr(guard, "sample", lambda: None)
-    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
-    monkeypatch.setattr("gamewm.train.residual96_runtime.time.monotonic", lambda: clock[0])
-    with guard.burst():
-        clock[0] += 0.4
-    assert guard.temperature == 73 and guard.cooldown_wait == pytest.approx(0.75)
-    assert guard.burst_seconds == pytest.approx(0.4) and guard.eligible_at == pytest.approx(1.25)
-    guard.before()
-    assert guard.duty_wait == pytest.approx(0.1)
+def test_wall_clock_deadline_still_blocks_updates(monkeypatch):
+    stub_nvml(monkeypatch, FakeNVML())
+    monkeypatch.setattr(runtime.time, "time", lambda: 10)
+    with runtime.RunMonitor(9) as monitor, pytest.raises(runtime.BudgetExpired):
+        with monitor.burst():
+            pytest.fail("a deadline-expired update was admitted")
 
 
 @pytest.mark.parametrize(("pooled", "fifth", "smoke", "admit"), [

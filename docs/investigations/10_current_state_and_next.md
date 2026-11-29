@@ -101,3 +101,9 @@ The occupied-run logging path is protected, and CPU smoke and legacy-checkpoint 
 ## 2026-11-29 — active v11
 
 The evaluator implements the codec-relative gates from [goal v11](../goals/2026-11-29_11_codec-relative-evaluation.md). Restart from the next saved checkpoint to collect the first report under the new protocol. Older raw records remain available. No production process was stopped or launched by the agent.
+
+## 2026-11-29 — active v12
+
+The production process keeps its loaded v11 behavior until restart. The current source retains NVIDIA telemetry but removes sleeps and stops based on temperature. Resume preserves the recorded deadline and step count. Use the next full report's `wall_with_reporting_s_per_update` to capture the first on-device unpaced result, and measure late self-forcing separately before sizing another campaign.
+
+The VAE media path now writes the entire five-context EDM dashboard set. An existing process continues to use its loaded writer. The expanded set appears at the first scheduled report after restart. The quantitative rollout and its metrics retain their original inputs.

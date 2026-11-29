@@ -79,3 +79,7 @@ The current trainer's active interval combined CPU mmap staging, VAE, EMA genera
 ## 2026-11-29 — codec-relative short-horizon gates
 
 The old raw RGB short-horizon thresholds could reject a perfect latent prediction because test reconstruction is around 32 dB. Keep the same numerical error budgets against reconstructed GT for the VAE dynamics, expose the reconstruction reference and relative MSE, and retain raw RGB scores for the end-to-end comparison. Rescore the U-Net against the same reference for a direct comparison of the new numbers. See [goal v11](../goals/2026-11-29_11_codec-relative-evaluation.md).
+
+## 2026-11-29 — passive GPU telemetry
+
+The operator removed process-side temperature aborts and all thermal pacing. The NVIDIA driver and firmware own hardware protection because they directly control clocks and emergency thresholds. The trainer observes GPU temperature and memory, warns on driver-reported thermal clock slowdown, and never changes the training schedule on that basis. See [goal v12](../goals/2026-11-29_12_passive-gpu-monitoring.md).

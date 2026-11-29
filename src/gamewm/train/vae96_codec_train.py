@@ -14,7 +14,7 @@ from gamewm.models.residual96_world import require_cuda
 from gamewm.models.vae96 import CHANNELS, EDGE_WEIGHT, KIND, KL_WEIGHT, LATENT_STD, LATENT_STD_FLOOR, PIXEL_SIGMAS, VAE96
 from gamewm.train.residual96_eval import check_media, fixed_windows, frozen_rollout, psnr, write_media
 from gamewm.train.residual96_runtime import (
-    BudgetExpired, ThermalGuard, ThermalStop, atomic_text, csv_row, recover, run_lock, save_checkpoint,
+    BudgetExpired, RunMonitor, atomic_text, csv_row, recover, run_lock, save_checkpoint,
 )
 
 BATCH = 32
@@ -205,7 +205,7 @@ def train(args, ds, heldout, manifest, guard):
     def runtime():
         atomic_text(out / "runtime.json", json.dumps({
             "step": step, "ts": time.time(), "total_steps": args.steps,
-            "loss": value, "s_per_step": elapsed, "temp": guard.temperature,
+            "loss": value, "s_per_step": elapsed, **guard.telemetry(),
             "mem_used_mb": torch.cuda.memory_allocated() // 2**20,
             "mem_reserved_mb": guard.memory()["peak_reserved_mib"],
         }))
@@ -246,7 +246,7 @@ def train(args, ds, heldout, manifest, guard):
             if step % REPORT_EVERY == 0 or step == args.steps:
                 report()
         guard.check()
-    except (BudgetExpired, ThermalStop):
+    except BudgetExpired:
         checkpoint()
         raise
 
@@ -289,7 +289,7 @@ def main():
         manifest = manifest_digest(ds)
         if args.self_test:
             codec, state = load_codec(args.self_test, manifest)
-            with ThermalGuard(None) as guard:
+            with RunMonitor(None) as guard:
                 with guard.burst():
                     codec.cuda()
                 windows, _ = fixed_windows(heldout, batch=128)
@@ -298,7 +298,7 @@ def main():
             print(json.dumps({"step": state["step"], **report}, allow_nan=False), flush=True)
         else:
             check_media()
-            with run_lock(args.out, args.resume), ThermalGuard(time.time() + args.hours * 3600) as guard:
+            with run_lock(args.out, args.resume), RunMonitor(time.time() + args.hours * 3600) as guard:
                 train(args, ds, heldout, manifest, guard)
     except (OSError, ValueError, RuntimeError) as exc:
         raise SystemExit(f"Goal v9 codec: {exc}") from exc
