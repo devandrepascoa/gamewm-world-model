@@ -343,7 +343,14 @@ def train(args):
     requested_feedback = args.feedback_frac
     feedback_frac = state.get("feedback_frac") if state else None
     if feedback_frac is not None and requested_feedback not in (None, feedback_frac):
-        raise ValueError("Resume preserves the checkpoint feedback fraction")
+        # An intentional recipe switch is allowed only through the explicit operator override, so a
+        # plain resume can never silently change training. --force is that override.
+        if not getattr(args, "force", False):
+            raise ValueError("Resume preserves the checkpoint feedback fraction "
+                             "(pass --force to override deliberately)")
+        print(json.dumps({"stage": "feedback_override", "checkpoint": feedback_frac,
+                          "requested": requested_feedback}), flush=True)
+        feedback_frac = requested_feedback   # actually apply the override, not just admit it
     if feedback_frac is None:
         feedback_frac = (0.0 if control else 1.0) if requested_feedback is None else requested_feedback
     if control and feedback_frac:
